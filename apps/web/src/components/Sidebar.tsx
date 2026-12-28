@@ -28,7 +28,7 @@ export function Sidebar({ project, channels, dms, selection, user, authMode, onS
         <span className="inline-block h-3 w-3 rotate-45 bg-signal" aria-hidden="true" />
         <div>
           <div className="text-sm font-semibold tracking-tight">Viocode</div>
-          <div className="hidden font-mono text-[11px] text-muted md:block">viocode.dev</div>
+          <div className="hidden font-mono text-[11px] text-muted md:block">viocode.elicon.io</div>
         </div>
       </div>
       <div className="px-4 pb-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted">

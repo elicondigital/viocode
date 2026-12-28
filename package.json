@@ -14,11 +14,11 @@
   ],
   "scripts": {
     "dev": "npm run build -w @viocode/core && npm run build -w @viocode/db && node scripts/dev.mjs",
-    "build": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run build -w @viocode/server && npm run build -w @viocode/web && npm run build -w @viocode/desktop",
-    "typecheck": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run typecheck -w @viocode/server && npm run typecheck -w @viocode/web && npm run typecheck -w @viocode/desktop",
+    "build": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run build -w @viocode/server && npm run build -w @viocode/web && npm run build -w @viocode/runner",
+    "typecheck": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run typecheck -w @viocode/server && npm run typecheck -w @viocode/web && npm run typecheck -w @viocode/runner",
     "test": "vitest run",
     "start": "node apps/server/dist/index.js",
-    "desktop": "npm run build && VIOCODE_WEB_URL=http://127.0.0.1:8787 npm run start -w @viocode/desktop",
+    "runner": "node scripts/runner.mjs",
     "migrate": "npx tsx scripts/migrate.ts"
   },
   "devDependencies": {

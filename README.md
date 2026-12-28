@@ -1,17 +1,17 @@
 # Viocode
 
-Open-source agentic development environment. [viocode.dev](https://viocode.dev)
+Open-source agentic development environment. [viocode.elicon.io](https://viocode.elicon.io)
 
 Viocode is a self-hosted workspace where people and coding agents share one timeline. A guardrailed software factory runs the agent. A review-first diff sits beside the conversation. A native Kanban board tracks the work, with Jira available as an optional adapter.
 
-This repository is the Milestone 3 control plane: GitHub and Bitbucket pull requests, approval-gated push, optional two-way Jira sync, and user accounts. It is meant to be run by you, not as a hosted Grok Build app.
+This repository is the control plane plus a lightweight local CLI runner. It is meant to be run by you, not as a hosted Grok Build app. The future paid and enterprise hosted version is planned for [viocode.dev](https://viocode.dev).
 
 ## Two layers
 
-1. **Desktop app and local runner (`apps/desktop`).** Runs on your computer so it can spawn local CLI agents (Claude Code, Codex, OpenCode), manage isolated `git worktree`s against your repos, and connect to any Viocode control plane URL.
-2. **Self-hostable control plane (`apps/server`).** Stores accounts, provider settings, agent profiles, rooms, kanban boards, diffs, reviews, and semantic memories. Use SQLite for zero-config local dev, or Postgres plus Qdrant in Docker.
+1. **Web control plane (`apps/server` and `apps/web`).** A pure web app that works in desktop and mobile browsers. It stores accounts, provider settings, agent profiles, rooms, kanban boards, diffs, reviews, and semantic memories. Use SQLite for zero-config local dev, or Postgres plus Qdrant in Docker.
+2. **Local CLI runner (`packages/runner`).** A small Node daemon, `viocode-runner`, that you start on the machine that already has Claude Code, Codex, or OpenCode. It opens an outbound WebSocket to the control plane, so you do not need port forwarding. It uses your own local subscriptions and never sends those subscription tokens to a remote server.
 
-You can run everything on one machine, or later point the desktop app at a hosted Viocode cloud.
+You can run everything on one machine with `npm run dev`. When a runner is connected, CLI jobs go to that runner. When no runner is connected, the control plane keeps the existing in-process local execution fallback.
 
 ## Pillars
 
@@ -34,18 +34,22 @@ Backlog, In Progress, Review, and Done live in Viocode. The board is the source 
 ## Architecture
 
 ```
-desktop app (optional)
-  |  local CLI spawn, folder picker, control plane URL
-  v
-browser or Electron
+browser (desktop or mobile)
   |  HTTP /api   WebSocket /ws
   v
-apps/server  (control plane + local runner)
+apps/server  (control plane)
   |-- Room hub
+  |-- Runner registry (/ws/runner)
   |-- Agent registry (mock, CLI, API)
   |-- Worktree manager
   |-- Memory store (Qdrant or cosine fallback)
   |-- Guardrail evaluator
+  ^
+  |  outbound WebSocket /ws/runner
+viocode-runner  (packages/runner)
+  |-- detect claude, codex, opencode, git
+  |-- local git worktree viocode/card-<id>
+  |-- spawn the user's local CLI subscription
   v
 SQLite                 or Postgres + Qdrant
 ```
@@ -56,11 +60,11 @@ The full spec is in [docs/architecture.md](docs/architecture.md).
 
 | Path | Role |
 | --- | --- |
-| `packages/core` | Types, Zod schemas, mention router, guardrail evaluator, diff parser, provider interfaces |
+| `packages/core` | Types, Zod schemas, mention router, guardrail evaluator, diff parser, provider interfaces, runner protocol |
 | `packages/db` | Drizzle schema for SQLite, matching Postgres schema, SQLite and Postgres clients |
-| `apps/server` | HTTP and WebSocket API, agent runner, worktrees, memory, seeded local workspace |
+| `packages/runner` | Lightweight `viocode-runner` CLI daemon |
+| `apps/server` | HTTP and WebSocket API, runner registry, agent runner, worktrees, memory, seeded local workspace |
 | `apps/web` | React, Vite, and Tailwind UI |
-| `apps/desktop` | Electron shell around the web UI, with local folder picking and CLI detection |
 | `guardrails.example.yaml` | Copy-ready factory policy |
 
 ## Quickstart
@@ -79,15 +83,18 @@ npm run dev
 
 This path is zero-config. SQLite is the database. `VIOCODE_AUTH_MODE` defaults to `local`, so the local owner is signed in automatically. Semantic search uses a local hash embedding and in-database cosine similarity when Qdrant is not running.
 
-Open Settings to attach a local git repository, detect CLIs, and store API keys. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
+Open Settings to attach a local git repository, detect CLIs, connect a runner, and store API keys. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
 
-### Desktop
+### Local runner
 
 ```bash
-npm run desktop
+npm run runner -- detect
+npm run runner -- connect --server http://127.0.0.1:8787 --repo /path/to/repo
 ```
 
-`make desktop` does the same. The Electron shell wraps the web UI, can boot the local server, and exposes a folder picker plus CLI detection. `npm run dev`, `npm run build`, and `npm test` stay headless-safe and do not launch Electron.
+`make runner ARGS="detect"` does the same. Settings shows a copyable connect command, including a Bearer token when you want one. In `VIOCODE_AUTH_MODE=required`, pass `--token` from Settings or `/api/auth/tokens`.
+
+The runner registers with `runner:hello`, heartbeats, reconnects with exponential backoff, creates or reuses `viocode/card-<id>` worktrees, streams CLI output, and returns `git status` plus `git diff`.
 
 ### Checks
 
@@ -106,7 +113,7 @@ npm start
 make up
 ```
 
-This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787.
+This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787. Connect a runner from the host with the command in Settings.
 
 ```bash
 make logs
@@ -135,16 +142,17 @@ Copy `.env.example` if you want to override the host, port, data directory, or p
 | `BITBUCKET_*` / `BITBUCKET_SERVER_*` | Optional Bitbucket Cloud or Server diffs. |
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | Optional Jira fallback. Prefer per-project Jira settings in the UI. |
 
-CLI adapters do not shell out through a string. They spawn `claude`, `codex`, or `opencode` when that binary is on `PATH`. If it is missing, the room gets a clear failure instead of a fake reply. API adapters stream from Anthropic or OpenAI-compatible endpoints when a key is stored in Settings.
+CLI adapters do not shell out through a string. They spawn `claude`, `codex`, or `opencode` when that binary is on `PATH`, either in process or on a connected runner. If it is missing, the room gets a clear failure instead of a fake reply. API adapters stream from Anthropic or OpenAI-compatible endpoints when a key is stored in Settings.
 
-Secrets are never returned raw. The API sends masked previews only.
+Secrets are never returned raw. The API sends masked previews only. Local CLI subscription tokens stay on the runner machine.
 
 ## Milestone roadmap
 
 1. **Scaffold.** Rooms, board, mock streaming, guardrail evaluator, provider interfaces, SQLite.
-2. **Factory execution (this milestone).** Worktrees, local and API providers, agent profiles, semantic memory, real diffs, inline review, desktop shell, Docker Postgres and Qdrant.
-3. **Live review, Jira, and accounts (this milestone).** Approval-gated GitHub and Bitbucket push and pull requests, optional two-way Jira sync, and local or required auth.
-4. **Hosted cloud.** Organizations on `organization_id`, and hosted runners. The self-hosted path stays the default for this repo.
+2. **Factory execution.** Worktrees, local and API providers, agent profiles, semantic memory, real diffs, inline review, Docker Postgres and Qdrant.
+3. **Live review, Jira, and accounts.** Approval-gated GitHub and Bitbucket push and pull requests, optional two-way Jira sync, and local or required auth.
+4. **Local runner.** Replace the Electron shell with `viocode-runner`, an outbound WebSocket daemon that uses the user's own CLI subscriptions.
+5. **Hosted cloud.** Organizations on `organization_id`, and hosted runners on [viocode.dev](https://viocode.dev). The self-hosted path stays the default for this repo.
 
 ## License
 

@@ -203,7 +203,9 @@ describe("server API", () => {
     const created = app();
     const server = serve({ fetch: created.app.fetch, port: 0, hostname: "127.0.0.1" });
     created.attachWebSocket(server);
-    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    if (!server.listening) {
+      await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+    }
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     try {
