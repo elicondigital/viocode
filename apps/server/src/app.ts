@@ -427,6 +427,11 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       return c.json(await store.updateProject(project.id, { repoRoot: repoRootPath }));
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not attach the repository.";
+      const requested = parsed.data.repoPath;
+      const missingLocally = !existsSync(path.resolve(requested));
+      if (missingLocally && canAttachRunnerRepo(runners, requested)) {
+        return c.json(await store.updateProject(project.id, { repoRoot: requested }));
+      }
       return c.json({ error: { code: "invalid", message } }, 400);
     }
   });
@@ -877,6 +882,18 @@ function resolveSocketUser(
     authorization:
       request.headers.authorization ?? (url.searchParams.get("token") ? `Bearer ${url.searchParams.get("token")}` : undefined),
   });
+}
+
+function looksLikeAbsolutePath(repoPath: string): boolean {
+  return path.isAbsolute(repoPath) || repoPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(repoPath);
+}
+
+function canAttachRunnerRepo(runners: RunnerRegistry, repoPath: string): boolean {
+  const online = runners.list();
+  if (online.length === 0) return false;
+  const resolved = path.resolve(repoPath);
+  if (online.some((runner) => runner.repos.includes(repoPath) || runner.repos.includes(resolved))) return true;
+  return looksLikeAbsolutePath(repoPath);
 }
 
 function loadPolicy(repoRoot: string): GuardrailPolicy {
