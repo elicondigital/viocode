@@ -48,6 +48,7 @@ interface RunnerSession {
   lastSeen: number;
   socket: WebSocket;
   userId: string;
+  organizationId: string;
 }
 
 export class RunnerRegistry {
@@ -62,7 +63,7 @@ export class RunnerRegistry {
     this.pingTimer.unref?.();
   }
 
-  attach(socket: WebSocket, userId: string): void {
+  attach(socket: WebSocket, userId: string, organizationId: string): void {
     let runnerId: string | null = null;
     socket.on("message", (data) => {
       const message = parseClientMessage(String(data));
@@ -78,6 +79,7 @@ export class RunnerRegistry {
           lastSeen: Date.now(),
           socket,
           userId,
+          organizationId,
         });
         this.send(socket, { type: "runner:welcome", runnerId: message.runnerId });
         return;
@@ -132,24 +134,28 @@ export class RunnerRegistry {
     });
   }
 
-  list(): ConnectedRunnerInfo[] {
+  list(organizationId?: string): ConnectedRunnerInfo[] {
     this.dropStale();
-    return [...this.sessions.values()].map((session) => ({
-      id: session.id,
-      name: session.name,
-      hostname: session.hostname,
-      status: "online" as const,
-      clis: session.clis,
-      repos: session.repos,
-      lastSeen: new Date(session.lastSeen).toISOString(),
-    }));
+    return [...this.sessions.values()]
+      .filter((session) => !organizationId || session.organizationId === organizationId)
+      .map((session) => ({
+        id: session.id,
+        name: session.name,
+        hostname: session.hostname,
+        status: "online" as const,
+        clis: session.clis,
+        repos: session.repos,
+        lastSeen: new Date(session.lastSeen).toISOString(),
+      }));
   }
 
-  findMatch(adapterId: string, repoPath?: string | null): RunnerSession | null {
+  findMatch(adapterId: string, repoPath?: string | null, organizationId?: string): RunnerSession | null {
     this.dropStale();
     const command = cliCommandForAdapter(adapterId);
     if (!command || command === "mock") return null;
-    const online = [...this.sessions.values()].filter((session) => session.clis[command]);
+    const online = [...this.sessions.values()].filter(
+      (session) => session.clis[command] && (!organizationId || session.organizationId === organizationId),
+    );
     if (online.length === 0) return null;
     if (repoPath) {
       const matched = online.find((session) => session.repos.length === 0 || session.repos.includes(repoPath));
@@ -158,9 +164,9 @@ export class RunnerRegistry {
     return online[0] ?? null;
   }
 
-  findForDiff(repoPath?: string | null): RunnerSession | null {
+  findForDiff(repoPath?: string | null, organizationId?: string): RunnerSession | null {
     this.dropStale();
-    const online = [...this.sessions.values()];
+    const online = [...this.sessions.values()].filter((session) => !organizationId || session.organizationId === organizationId);
     if (online.length === 0) return null;
     if (repoPath) {
       const matched = online.find((session) => session.repos.length === 0 || session.repos.includes(repoPath));
@@ -169,10 +175,11 @@ export class RunnerRegistry {
     return online[0] ?? null;
   }
 
-  detectedClis(): RunnerCliDetection {
+  detectedClis(organizationId?: string): RunnerCliDetection {
     this.dropStale();
     const detected: RunnerCliDetection = { claude: false, codex: false, opencode: false, git: false };
     for (const session of this.sessions.values()) {
+      if (organizationId && session.organizationId !== organizationId) continue;
       detected.claude ||= session.clis.claude;
       detected.codex ||= session.clis.codex;
       detected.opencode ||= session.clis.opencode;
@@ -237,8 +244,9 @@ export class RunnerRegistry {
     repoPath: string;
     branchName: string;
     worktreePath: string;
+    organizationId?: string;
   }): Promise<RunnerDiffResult | null> {
-    const session = this.findForDiff(options.repoPath);
+    const session = this.findForDiff(options.repoPath, options.organizationId);
     if (!session) return this.cachedDiffs.get(options.cardId) ?? null;
     const requestId = `dif_${randomBytes(8).toString("hex")}`;
     try {

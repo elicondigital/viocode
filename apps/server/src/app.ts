@@ -56,6 +56,8 @@ import {
   publicPath,
   resolveAuthMode,
   resolveRequestUser,
+  resolveRunnerAuth,
+  RUNNER_TOKEN_REJECTED,
   sessionCookie,
   sessionExpiry,
   verifyPassword,
@@ -286,14 +288,25 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       authorization: c.req.header("authorization"),
     });
     if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
+    const tenant = await resolveTenant({
+      store,
+      user,
+      headerOrgId: c.req.header("x-viocode-org"),
+    });
     const token = newSessionToken();
-    await store.createSession({ userId: user.id, tokenHash: hashToken(token), kind: "bearer", expiresAt: sessionExpiry() });
-    return c.json({ token, tokenType: "Bearer", user }, 201);
+    await store.createSession({
+      userId: user.id,
+      tokenHash: hashToken(token),
+      kind: "bearer",
+      organizationId: tenant.organization.id,
+      expiresAt: sessionExpiry(),
+    });
+    return c.json({ token, tokenType: "Bearer", user, organizationId: tenant.organization.id }, 201);
   });
 
   app.get("/api/agents", async (c) => c.json(await describeRegistry(registry)));
 
-  app.get("/api/runners", (c) => c.json(runners.list()));
+  app.get("/api/runners", (c) => c.json(runners.list(c.get("tenant").organization.id)));
 
   app.get("/api/organizations", async (c) => {
     return c.json(await store.listOrganizationsForUser(c.get("user").id));
@@ -404,7 +417,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/providers/detect", async (c) => {
-    const remote = runners.detectedClis();
+    const remote = runners.detectedClis(c.get("tenant").organization.id);
     const detected = [];
     for (const spec of CLI_AGENT_SPECS) {
       const remoteAvailable =
@@ -669,7 +682,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       const message = error instanceof Error ? error.message : "Could not attach the repository.";
       const requested = parsed.data.repoPath;
       const missingLocally = !existsSync(path.resolve(requested));
-      if (missingLocally && canAttachRunnerRepo(runners, requested)) {
+      if (missingLocally && canAttachRunnerRepo(runners, requested, c.get("tenant").organization.id)) {
         return c.json(await store.updateProject(project.id, { repoRoot: requested }));
       }
       return c.json({ error: { code: "invalid", message } }, 400);
@@ -911,7 +924,19 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!card) return missing(c, "Card not found.");
     const project = await requireProject(store, c.get("tenant").organization.id, card.projectId);
     if (!project) return missing(c, "Project not found.");
-    return c.json(await buildReview({ store, project, cardId: card.id, policy, worktrees, secretBox, fetchImpl, runners }));
+    return c.json(
+      await buildReview({
+        store,
+        project,
+        cardId: card.id,
+        policy,
+        worktrees,
+        secretBox,
+        fetchImpl,
+        runners,
+        organizationId: c.get("tenant").organization.id,
+      }),
+    );
   });
 
   app.get("/api/cards/:cardId/comments", async (c) => {
@@ -1307,13 +1332,19 @@ function attachWebSocket(
       pending.push(String(data));
     };
     socket.on("message", buffer);
-    void resolveSocketUser(store, authMode, request).then((user) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    void resolveRunnerAuth({
+      store,
+      authMode,
+      authorization: request.headers.authorization,
+      queryToken: url.searchParams.get("token"),
+    }).then((auth) => {
       socket.off("message", buffer);
-      if (!user) {
-        socket.close(1008, "Sign in required");
+      if (!auth) {
+        socket.close(1008, RUNNER_TOKEN_REJECTED);
         return;
       }
-      runners.attach(socket, user.id);
+      runners.attach(socket, auth.user.id, auth.organizationId);
       for (const raw of pending) socket.emit("message", raw);
     });
   });
@@ -1357,8 +1388,8 @@ function looksLikeAbsolutePath(repoPath: string): boolean {
   return path.isAbsolute(repoPath) || repoPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(repoPath);
 }
 
-function canAttachRunnerRepo(runners: RunnerRegistry, repoPath: string): boolean {
-  const online = runners.list();
+function canAttachRunnerRepo(runners: RunnerRegistry, repoPath: string, organizationId: string): boolean {
+  const online = runners.list(organizationId);
   if (online.length === 0) return false;
   const resolved = path.resolve(repoPath);
   if (online.some((runner) => runner.repos.includes(repoPath) || runner.repos.includes(resolved))) return true;

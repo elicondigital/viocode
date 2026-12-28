@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
+import { SCHEMA_MIGRATION_IDS, type SchemaMigrationId } from "./schema-migrations.js";
 
-const SQL = `
+const CREATE_TABLES_SQL = `
 CREATE TABLE IF NOT EXISTS organizations (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -19,10 +21,6 @@ CREATE TABLE IF NOT EXISTS organization_members (
   role TEXT NOT NULL DEFAULT 'member',
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS organization_members_org ON organization_members(organization_id);
-CREATE INDEX IF NOT EXISTS organization_members_user ON organization_members(user_id);
-CREATE UNIQUE INDEX IF NOT EXISTS organization_members_org_user ON organization_members(organization_id, user_id);
 
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
@@ -48,9 +46,6 @@ CREATE TABLE IF NOT EXISTS board_columns (
   created_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS board_columns_project ON board_columns(project_id);
-CREATE UNIQUE INDEX IF NOT EXISTS board_columns_project_key ON board_columns(project_id, key);
-
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),
@@ -72,9 +67,6 @@ CREATE TABLE IF NOT EXISTS cards (
   updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS cards_project_status ON cards(project_id, status);
-CREATE INDEX IF NOT EXISTS cards_project_external ON cards(project_id, external_key);
-
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),
@@ -87,8 +79,6 @@ CREATE TABLE IF NOT EXISTS rooms (
   updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS rooms_project_kind ON rooms(project_id, kind);
-
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL REFERENCES rooms(id),
@@ -98,10 +88,9 @@ CREATE TABLE IF NOT EXISTS messages (
   body TEXT NOT NULL,
   mentions TEXT NOT NULL DEFAULT '[]',
   agent_run_id TEXT,
+  parent_message_id TEXT,
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS messages_room_created ON messages(room_id, created_at);
 
 CREATE TABLE IF NOT EXISTS agent_runs (
   id TEXT PRIMARY KEY,
@@ -118,8 +107,6 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   created_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS agent_runs_room ON agent_runs(room_id);
-
 CREATE TABLE IF NOT EXISTS guardrail_events (
   id TEXT PRIMARY KEY,
   agent_run_id TEXT NOT NULL REFERENCES agent_runs(id),
@@ -130,8 +117,6 @@ CREATE TABLE IF NOT EXISTS guardrail_events (
   detail TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id);
 
 CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
@@ -168,8 +153,6 @@ CREATE TABLE IF NOT EXISTS agent_env_vars (
   updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
-
 CREATE TABLE IF NOT EXISTS agent_memories (
   id TEXT PRIMARY KEY,
   organization_id TEXT,
@@ -190,11 +173,6 @@ CREATE TABLE IF NOT EXISTS agent_memories (
   updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
-CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
-CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
-CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
-
 CREATE TABLE IF NOT EXISTS project_agent_roles (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
@@ -205,10 +183,6 @@ CREATE TABLE IF NOT EXISTS project_agent_roles (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id);
-CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id);
-CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id);
 
 CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY,
@@ -224,8 +198,6 @@ CREATE TABLE IF NOT EXISTS review_comments (
   external_id TEXT,
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
 
 CREATE TABLE IF NOT EXISTS app_settings (
   organization_id TEXT NOT NULL DEFAULT '',
@@ -253,11 +225,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id TEXT NOT NULL REFERENCES users(id),
   token_hash TEXT NOT NULL UNIQUE,
   kind TEXT NOT NULL DEFAULT 'cookie',
+  organization_id TEXT,
   expires_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS project_members (
   id TEXT PRIMARY KEY,
@@ -266,9 +237,6 @@ CREATE TABLE IF NOT EXISTS project_members (
   role TEXT NOT NULL DEFAULT 'member',
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS project_members_project ON project_members(project_id);
-CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
 
 CREATE TABLE IF NOT EXISTS project_git_integrations (
   project_id TEXT PRIMARY KEY REFERENCES projects(id),
@@ -316,9 +284,6 @@ CREATE TABLE IF NOT EXISTS approval_requests (
   updated_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
-CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
-
 CREATE TABLE IF NOT EXISTS message_reactions (
   id TEXT PRIMARY KEY,
   message_id TEXT NOT NULL REFERENCES messages(id),
@@ -326,9 +291,6 @@ CREATE TABLE IF NOT EXISTS message_reactions (
   emoji TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(message_id);
-CREATE UNIQUE INDEX IF NOT EXISTS message_reactions_unique ON message_reactions(message_id, user_id, emoji);
 
 CREATE TABLE IF NOT EXISTS saved_messages (
   id TEXT PRIMARY KEY,
@@ -338,9 +300,6 @@ CREATE TABLE IF NOT EXISTS saved_messages (
   room_id TEXT NOT NULL REFERENCES rooms(id),
   created_at INTEGER NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, organization_id);
-CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
 
 CREATE TABLE IF NOT EXISTS message_attachments (
   id TEXT PRIMARY KEY,
@@ -353,9 +312,44 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   storage_path TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+`;
 
+const INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS organization_members_org ON organization_members(organization_id);
+CREATE INDEX IF NOT EXISTS organization_members_user ON organization_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_members_org_user ON organization_members(organization_id, user_id);
+CREATE INDEX IF NOT EXISTS board_columns_project ON board_columns(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS board_columns_project_key ON board_columns(project_id, key);
+CREATE INDEX IF NOT EXISTS cards_project_status ON cards(project_id, status);
+CREATE INDEX IF NOT EXISTS cards_project_external ON cards(project_id, external_key);
+CREATE INDEX IF NOT EXISTS rooms_project_kind ON rooms(project_id, kind);
+CREATE INDEX IF NOT EXISTS messages_room_created ON messages(room_id, created_at);
+CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id);
+CREATE INDEX IF NOT EXISTS agent_runs_room ON agent_runs(room_id);
+CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id);
+CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
+CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
+CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
+CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
+CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
+CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id);
+CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id);
+CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS project_members_project ON project_members(project_id);
+CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
+CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
+CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
+CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS message_reactions_unique ON message_reactions(message_id, user_id, emoji);
+CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, organization_id);
+CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
 CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
 CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug);
+CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle);
+CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind);
 `;
 
 const DEFAULT_COLUMNS = [
@@ -383,74 +377,179 @@ function ensureColumn(sqlite: Database.Database, table: string, column: string, 
 function rebuildTable(sqlite: Database.Database, table: string, createSql: string, columns: string[]): void {
   const existing = columnNames(sqlite, table);
   const copy = columns.filter((column) => existing.includes(column));
-  sqlite.exec(`ALTER TABLE ${table} RENAME TO ${table}_old`);
-  sqlite.exec(createSql);
+  const next = `${table}_new`;
+  sqlite.exec(`DROP TABLE IF EXISTS ${next}`);
+  sqlite.exec(createSql.replace(`CREATE TABLE ${table}`, `CREATE TABLE ${next}`));
   if (copy.length > 0) {
-    sqlite.exec(`INSERT INTO ${table} (${copy.join(", ")}) SELECT ${copy.join(", ")} FROM ${table}_old`);
+    sqlite.exec(`INSERT INTO ${next} (${copy.join(", ")}) SELECT ${copy.join(", ")} FROM ${table}`);
   }
-  sqlite.exec(`DROP TABLE ${table}_old`);
+  sqlite.exec(`DROP TABLE ${table}`);
+  sqlite.exec(`ALTER TABLE ${next} RENAME TO ${table}`);
 }
 
-function seedBoardColumns(sqlite: Database.Database): void {
-  const projects = sqlite.prepare(`SELECT id FROM projects`).all() as Array<{ id: string }>;
-  const existing = sqlite.prepare(`SELECT project_id FROM board_columns`);
-  const have = new Set((existing.all() as Array<{ project_id: string }>).map((row) => row.project_id));
-  const insert = sqlite.prepare(
-    `INSERT INTO board_columns (id, project_id, key, label, position, color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const now = Date.now();
-  for (const project of projects) {
-    if (have.has(project.id)) continue;
-    DEFAULT_COLUMNS.forEach((column, index) => {
-      insert.run(`bcl_${project.id}_${column.key}`, project.id, column.key, column.label, index, column.color, now);
-    });
-  }
+function createId(prefix: string): string {
+  return `${prefix}_${randomBytes(8).toString("hex")}`;
 }
 
-export function migrate(sqlite: Database.Database): void {
-  sqlite.pragma("foreign_keys = OFF");
-  sqlite.exec(SQL);
-
+function addColumns(sqlite: Database.Database): void {
   ensureColumn(sqlite, "cards", "pull_request_status", "ALTER TABLE cards ADD COLUMN pull_request_status TEXT");
   ensureColumn(sqlite, "cards", "external_tracker", "ALTER TABLE cards ADD COLUMN external_tracker TEXT");
   ensureColumn(sqlite, "cards", "external_url", "ALTER TABLE cards ADD COLUMN external_url TEXT");
   ensureColumn(sqlite, "cards", "spec", "ALTER TABLE cards ADD COLUMN spec TEXT NOT NULL DEFAULT ''");
   ensureColumn(sqlite, "cards", "plan", "ALTER TABLE cards ADD COLUMN plan TEXT NOT NULL DEFAULT ''");
-  sqlite.exec(`UPDATE cards SET spec = '' WHERE spec IS NULL`);
-  sqlite.exec(`UPDATE cards SET plan = '' WHERE plan IS NULL`);
   ensureColumn(sqlite, "review_comments", "author_id", "ALTER TABLE review_comments ADD COLUMN author_id TEXT");
   ensureColumn(sqlite, "review_comments", "external_id", "ALTER TABLE review_comments ADD COLUMN external_id TEXT");
   ensureColumn(sqlite, "rooms", "working_dir", "ALTER TABLE rooms ADD COLUMN working_dir TEXT");
   ensureColumn(sqlite, "projects", "organization_id", "ALTER TABLE projects ADD COLUMN organization_id TEXT");
   ensureColumn(sqlite, "agents", "organization_id", "ALTER TABLE agents ADD COLUMN organization_id TEXT");
+  ensureColumn(sqlite, "agents", "avatar_url", "ALTER TABLE agents ADD COLUMN avatar_url TEXT");
   ensureColumn(sqlite, "provider_configs", "organization_id", "ALTER TABLE provider_configs ADD COLUMN organization_id TEXT");
   ensureColumn(sqlite, "agent_memories", "organization_id", "ALTER TABLE agent_memories ADD COLUMN organization_id TEXT");
-  ensureColumn(sqlite, "users", "active_organization_id", "ALTER TABLE users ADD COLUMN active_organization_id TEXT");
-  ensureColumn(sqlite, "messages", "parent_message_id", "ALTER TABLE messages ADD COLUMN parent_message_id TEXT");
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id)`);
-  ensureColumn(sqlite, "agents", "avatar_url", "ALTER TABLE agents ADD COLUMN avatar_url TEXT");
   ensureColumn(sqlite, "agent_memories", "tier", "ALTER TABLE agent_memories ADD COLUMN tier TEXT NOT NULL DEFAULT 'memory'");
   ensureColumn(sqlite, "agent_memories", "contributor_type", "ALTER TABLE agent_memories ADD COLUMN contributor_type TEXT");
   ensureColumn(sqlite, "agent_memories", "contributor_id", "ALTER TABLE agent_memories ADD COLUMN contributor_id TEXT");
   ensureColumn(sqlite, "agent_memories", "contributor_name", "ALTER TABLE agent_memories ADD COLUMN contributor_name TEXT");
-  sqlite.exec(`UPDATE agent_memories SET tier = 'memory' WHERE tier IS NULL OR tier = ''`);
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier)`);
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS project_agent_roles (
-      id TEXT PRIMARY KEY,
-      organization_id TEXT NOT NULL,
-      project_id TEXT NOT NULL REFERENCES projects(id),
-      agent_id TEXT NOT NULL REFERENCES agents(id),
-      role TEXT NOT NULL,
-      responsibilities TEXT NOT NULL DEFAULT '',
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    )
-  `);
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id)`);
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id)`);
-  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id)`);
+  ensureColumn(sqlite, "users", "active_organization_id", "ALTER TABLE users ADD COLUMN active_organization_id TEXT");
+  ensureColumn(sqlite, "messages", "parent_message_id", "ALTER TABLE messages ADD COLUMN parent_message_id TEXT");
+  ensureColumn(sqlite, "app_settings", "organization_id", "ALTER TABLE app_settings ADD COLUMN organization_id TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "sessions", "organization_id", "ALTER TABLE sessions ADD COLUMN organization_id TEXT");
+}
 
+function bindSessionOrganizations(sqlite: Database.Database): void {
+  if (!columnNames(sqlite, "sessions").includes("organization_id")) return;
+  sqlite.exec(`
+    UPDATE sessions
+    SET organization_id = (
+      SELECT users.active_organization_id FROM users WHERE users.id = sessions.user_id
+    )
+    WHERE organization_id IS NULL
+      AND EXISTS (
+        SELECT 1 FROM users
+        WHERE users.id = sessions.user_id
+          AND users.active_organization_id IS NOT NULL
+      )
+  `);
+}
+
+function seedBoardColumns(sqlite: Database.Database): void {
+  const projects = sqlite.prepare(`SELECT id FROM projects`).all() as Array<{ id: string }>;
+  const existing = sqlite.prepare(`SELECT project_id, key FROM board_columns`).all() as Array<{ project_id: string; key: string }>;
+  const have = new Map<string, Set<string>>();
+  for (const row of existing) {
+    const keys = have.get(row.project_id) ?? new Set<string>();
+    keys.add(row.key);
+    have.set(row.project_id, keys);
+  }
+  const insert = sqlite.prepare(
+    `INSERT INTO board_columns (id, project_id, key, label, position, color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const now = Date.now();
+  for (const project of projects) {
+    const keys = have.get(project.id);
+    if (!keys) {
+      DEFAULT_COLUMNS.forEach((column, index) => {
+        insert.run(`bcl_${project.id}_${column.key}`, project.id, column.key, column.label, index, column.color, now);
+      });
+      continue;
+    }
+    if (!keys.has("backlog")) continue;
+    DEFAULT_COLUMNS.forEach((column, index) => {
+      if (!keys.has(column.key)) {
+        insert.run(`bcl_${project.id}_${column.key}`, project.id, column.key, column.label, index, column.color, now);
+      }
+    });
+  }
+}
+
+function pickOwner(sqlite: Database.Database): { id: string; handle: string; display_name: string } | undefined {
+  const human = sqlite
+    .prepare(
+      `SELECT id, handle, display_name FROM users WHERE id <> 'local' ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`,
+    )
+    .get() as { id: string; handle: string; display_name: string } | undefined;
+  if (human) return human;
+  return sqlite
+    .prepare(`SELECT id, handle, display_name FROM users ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`)
+    .get() as { id: string; handle: string; display_name: string } | undefined;
+}
+
+function backfill(sqlite: Database.Database): void {
+  sqlite.exec(`UPDATE cards SET spec = '' WHERE spec IS NULL`);
+  sqlite.exec(`UPDATE cards SET plan = '' WHERE plan IS NULL`);
+  sqlite.exec(`UPDATE agent_memories SET tier = 'memory' WHERE tier IS NULL OR tier = ''`);
+
+  const owner = pickOwner(sqlite);
+  if (owner) {
+    const existing = sqlite
+      .prepare(
+        `SELECT o.id AS id
+         FROM organizations o
+         JOIN organization_members m ON m.organization_id = o.id
+         WHERE m.user_id = ? AND o.kind = 'personal' AND o.created_by_user_id = ?
+         ORDER BY o.created_at ASC
+         LIMIT 1`,
+      )
+      .get(owner.id, owner.id) as { id: string } | undefined;
+
+    let organizationId = existing?.id;
+    const now = Date.now();
+    if (!organizationId) {
+      organizationId = createId("org");
+      let slug = owner.id === "local" ? "personal-local" : `personal-${owner.handle || "owner"}`;
+      const slugTaken = sqlite.prepare(`SELECT 1 FROM organizations WHERE slug = ?`).get(slug);
+      if (slugTaken) slug = `${slug}-${organizationId.slice(-6)}`;
+      sqlite
+        .prepare(
+          `INSERT INTO organizations (id, name, slug, kind, invite_code, created_by_user_id, created_at, updated_at)
+           VALUES (?, ?, ?, 'personal', ?, ?, ?, ?)`,
+        )
+        .run(
+          organizationId,
+          owner.id === "local" ? "Personal" : `${owner.display_name}'s workspace`,
+          slug,
+          `migrated-${organizationId.slice(-8)}`,
+          owner.id,
+          now,
+          now,
+        );
+      sqlite
+        .prepare(
+          `INSERT INTO organization_members (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`,
+        )
+        .run(createId("omb"), organizationId, owner.id, now);
+    }
+
+    sqlite.prepare(`UPDATE projects SET organization_id = ? WHERE organization_id IS NULL`).run(organizationId);
+    sqlite.prepare(`UPDATE agents SET organization_id = ? WHERE organization_id IS NULL`).run(organizationId);
+    sqlite.prepare(`UPDATE provider_configs SET organization_id = ? WHERE organization_id IS NULL`).run(organizationId);
+    sqlite.prepare(`UPDATE agent_memories SET organization_id = ? WHERE organization_id IS NULL`).run(organizationId);
+
+    if (columnNames(sqlite, "app_settings").includes("organization_id")) {
+      sqlite
+        .prepare(`UPDATE app_settings SET organization_id = ? WHERE organization_id IS NULL OR organization_id = ''`)
+        .run(organizationId);
+    }
+
+    sqlite
+      .prepare(
+        `UPDATE users SET active_organization_id = ? WHERE id = ? AND (active_organization_id IS NULL OR active_organization_id = '')`,
+      )
+      .run(organizationId, owner.id);
+
+    const projects = sqlite.prepare(`SELECT id FROM projects`).all() as Array<{ id: string }>;
+    const member = sqlite.prepare(`SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?`);
+    const insertMember = sqlite.prepare(
+      `INSERT INTO project_members (id, project_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`,
+    );
+    for (const project of projects) {
+      if (!member.get(project.id, owner.id)) insertMember.run(createId("pmb"), project.id, owner.id, now);
+    }
+  }
+
+  seedBoardColumns(sqlite);
+}
+
+function applyConstraints(sqlite: Database.Database): void {
   const projectsSql = tableSql(sqlite, "projects");
   if (projectsSql.includes("slug TEXT NOT NULL UNIQUE") || projectsSql.includes("slug TEXT UNIQUE")) {
     rebuildTable(
@@ -484,7 +583,6 @@ export function migrate(sqlite: Database.Database): void {
       ],
     );
   }
-  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug)`);
 
   const agentsSql = tableSql(sqlite, "agents");
   if (agentsSql.includes("handle TEXT NOT NULL UNIQUE") || agentsSql.includes("handle TEXT UNIQUE")) {
@@ -506,7 +604,6 @@ export function migrate(sqlite: Database.Database): void {
       ["id", "organization_id", "name", "handle", "provider", "model", "instructions", "avatar_url", "created_at", "updated_at"],
     );
   }
-  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle)`);
 
   const providersSql = tableSql(sqlite, "provider_configs");
   if (providersSql.includes("kind TEXT NOT NULL UNIQUE") || providersSql.includes("kind TEXT UNIQUE")) {
@@ -539,7 +636,6 @@ export function migrate(sqlite: Database.Database): void {
       ],
     );
   }
-  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind)`);
 
   const settingsSql = tableSql(sqlite, "app_settings");
   if (!columnNames(sqlite, "app_settings").includes("organization_id") || settingsSql.includes("key TEXT PRIMARY KEY")) {
@@ -557,7 +653,39 @@ export function migrate(sqlite: Database.Database): void {
     );
   }
 
-  sqlite.exec(`CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id)`);
-  seedBoardColumns(sqlite);
+  sqlite.exec(INDEXES_SQL);
+}
+
+function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
+  if (id === "001_create_tables") sqlite.exec(CREATE_TABLES_SQL);
+  else if (id === "002_add_columns") addColumns(sqlite);
+  else if (id === "003_backfill") backfill(sqlite);
+  else if (id === "004_indexes_and_constraints") applyConstraints(sqlite);
+  else bindSessionOrganizations(sqlite);
+}
+
+export function migrate(sqlite: Database.Database): void {
+  sqlite.pragma("foreign_keys = OFF");
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at INTEGER NOT NULL
+    )
+  `);
+
+  const applied = new Set(
+    (sqlite.prepare(`SELECT id FROM schema_migrations`).all() as Array<{ id: string }>).map((row) => row.id),
+  );
+  const insert = sqlite.prepare(`INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)`);
+
+  for (const id of SCHEMA_MIGRATION_IDS) {
+    if (applied.has(id)) continue;
+    const apply = sqlite.transaction(() => {
+      runStep(sqlite, id);
+      insert.run(id, Date.now());
+    });
+    apply();
+  }
+
   sqlite.pragma("foreign_keys = ON");
 }

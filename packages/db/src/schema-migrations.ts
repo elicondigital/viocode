@@ -1,0 +1,10 @@
+/** Ordered schema steps. Each id is recorded in schema_migrations after it succeeds. */
+export const SCHEMA_MIGRATION_IDS = [
+  "001_create_tables",
+  "002_add_columns",
+  "003_backfill",
+  "004_indexes_and_constraints",
+  "005_session_organization",
+] as const;
+
+export type SchemaMigrationId = (typeof SCHEMA_MIGRATION_IDS)[number];

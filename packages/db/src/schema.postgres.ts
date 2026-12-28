@@ -341,6 +341,7 @@ export const sessions = pgTable(
       .references(() => users.id),
     tokenHash: text("token_hash").notNull().unique(),
     kind: text("kind").notNull().default("cookie"),
+    organizationId: text("organization_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
   },

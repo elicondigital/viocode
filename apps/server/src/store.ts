@@ -1611,7 +1611,13 @@ export class Store {
     return user;
   }
 
-  async createSession(input: { userId: string; tokenHash: string; kind: "cookie" | "bearer"; expiresAt: Date }): Promise<string> {
+  async createSession(input: {
+    userId: string;
+    tokenHash: string;
+    kind: "cookie" | "bearer";
+    expiresAt: Date;
+    organizationId?: string | null;
+  }): Promise<string> {
     const { sessions } = this.t();
     const id = createId("ses");
     await run(
@@ -1621,6 +1627,7 @@ export class Store {
         userId: input.userId,
         tokenHash: input.tokenHash,
         kind: input.kind,
+        organizationId: input.organizationId ?? null,
         expiresAt: input.expiresAt,
         createdAt: new Date(),
       }),
@@ -1628,14 +1635,22 @@ export class Store {
     return id;
   }
 
-  async getSessionByTokenHash(tokenHash: string): Promise<{ id: string; userId: string; expiresAt: Date } | null> {
+  async getSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<{ id: string; userId: string; kind: string; organizationId: string | null; expiresAt: Date } | null> {
     const { sessions } = this.t();
     const row = await one<typeof sessions.$inferSelect>(
       this.dialect,
       this.db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)),
     );
     if (!row) return null;
-    return { id: row.id, userId: row.userId, expiresAt: row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt) };
+    return {
+      id: row.id,
+      userId: row.userId,
+      kind: row.kind,
+      organizationId: row.organizationId ?? null,
+      expiresAt: row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt),
+    };
   }
 
   async deleteSessionByTokenHash(tokenHash: string): Promise<void> {

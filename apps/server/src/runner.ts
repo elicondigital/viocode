@@ -140,7 +140,7 @@ async function runAdapter(
   const effectiveRepo = options.room.workingDir || project?.repoRoot || null;
   const remoteRunner =
     isLocalCliAdapter(adapterId) && options.runners
-      ? options.runners.findMatch(adapterId, effectiveRepo)
+      ? options.runners.findMatch(adapterId, effectiveRepo, options.organizationId)
       : null;
   let cwd: string | undefined = !remoteRunner && effectiveRepo ? effectiveRepo : undefined;
   if (!remoteRunner && options.materializeWorktrees && effectiveRepo && card) {

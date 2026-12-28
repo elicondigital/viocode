@@ -65,19 +65,24 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (parsed.command === "connect") {
     const server = parsed.server ?? process.env.VIOCODE_CONTROL_PLANE_URL ?? "http://127.0.0.1:8787";
     const token = parsed.token ?? process.env.VIOCODE_RUNNER_TOKEN;
-    const connection = startRunnerConnection({
-      server,
-      token,
-      repos: parsed.repo ? [parsed.repo] : [],
-      name: parsed.name,
+    return await new Promise((resolve) => {
+      const connection = startRunnerConnection({
+        server,
+        token,
+        repos: parsed.repo ? [parsed.repo] : [],
+        name: parsed.name,
+        onAuthRejected: () => {
+          connection.close();
+          resolve(1);
+        },
+      });
+      const shutdown = () => {
+        connection.close();
+        resolve(0);
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
     });
-    const shutdown = () => {
-      connection.close();
-      process.exit(0);
-    };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
-    return await new Promise(() => undefined);
   }
   console.error(`Unknown command: ${parsed.command}`);
   printHelp();

@@ -16,6 +16,20 @@ export interface ConnectOptions {
   heartbeatMs?: number;
   reconnect?: boolean;
   log?: (line: string) => void;
+  onAuthRejected?: (reason: string) => void;
+}
+
+export const RUNNER_AUTH_REJECTED_MESSAGE =
+  "Runner token rejected; generate a new connect command in Settings -> Local Runners";
+
+function isAuthRejection(code: number, reason: string): boolean {
+  const detail = reason.toLowerCase();
+  return (
+    code === 1008 ||
+    detail.includes("runner token rejected") ||
+    detail.includes("sign in required") ||
+    detail.includes("invalid token")
+  );
 }
 
 export interface RunnerConnection {
@@ -74,6 +88,12 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
       if (closed) return;
       const detail = reason.toString() || `code ${code}`;
       log(`Disconnected from control plane (${detail}).`);
+      if (isAuthRejection(code, detail)) {
+        log(RUNNER_AUTH_REJECTED_MESSAGE);
+        closed = true;
+        options.onAuthRejected?.(detail);
+        return;
+      }
       if (!reconnect) return;
       const delay = Math.min(30_000, 1000 * 2 ** attempt);
       attempt += 1;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseArgs } from "../src/cli.js";
-import { startRunnerConnection } from "../src/connect.js";
+import { RUNNER_AUTH_REJECTED_MESSAGE, startRunnerConnection } from "../src/connect.js";
 import { formatDetection } from "../src/detect.js";
 import { runnerSocketUrl } from "../src/url.js";
 
@@ -52,5 +52,38 @@ describe("runner CLI helpers", () => {
     }
     connection.close();
     expect(logs.some((line) => line.includes("Reconnecting"))).toBe(true);
+  });
+
+  it("does not reconnect after a runner token rejection", async () => {
+    const { createServer } = await import("node:http");
+    const { WebSocketServer } = await import("ws");
+    const server = createServer();
+    const wss = new WebSocketServer({ server, path: "/ws/runner" });
+    wss.on("connection", (socket) => {
+      socket.close(1008, "Runner token rejected");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const logs: string[] = [];
+    let rejected = false;
+    const connection = startRunnerConnection({
+      server: `http://127.0.0.1:${port}`,
+      token: "bad-token",
+      reconnect: true,
+      log: (line) => logs.push(line),
+      onAuthRejected: () => {
+        rejected = true;
+      },
+    });
+    const started = Date.now();
+    while (Date.now() - started < 2500 && !rejected) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    connection.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    expect(rejected).toBe(true);
+    expect(logs.some((line) => line.includes(RUNNER_AUTH_REJECTED_MESSAGE))).toBe(true);
+    expect(logs.some((line) => line.includes("Reconnecting"))).toBe(false);
   });
 });
