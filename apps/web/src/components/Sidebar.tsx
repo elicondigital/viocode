@@ -4,7 +4,9 @@ import type { Project, Room } from "../api";
 export type Selection =
   | { type: "board" }
   | { type: "card"; cardId: string }
-  | { type: "room"; roomId: string; kind: "channel" | "dm" };
+  | { type: "room"; roomId: string; kind: "channel" | "dm" }
+  | { type: "settings" }
+  | { type: "agents" };
 
 interface SidebarProps {
   project: Project | null;
@@ -31,6 +33,12 @@ export function Sidebar({ project, channels, dms, selection, onSelect, onCreateR
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         <NavButton active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
           Board
+        </NavButton>
+        <NavButton active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
+          Agents
+        </NavButton>
+        <NavButton active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
+          Settings
         </NavButton>
         <Section label="Rooms" />
         {channels.map((room) => (

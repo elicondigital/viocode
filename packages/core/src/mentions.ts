@@ -11,15 +11,22 @@ const HANDLE = /@([A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_-]+)*)/g;
 const AGENT_ALIASES: Record<string, string> = {
   agent: "mock",
   mock: "mock",
-  claude: "claude-code",
-  "claude-code": "claude-code",
-  codex: "codex",
-  opencode: "opencode",
+  claude: "cli-claude",
+  "claude-code": "cli-claude",
+  "cli-claude": "cli-claude",
+  "api-claude": "api-claude",
+  codex: "cli-codex",
+  "cli-codex": "cli-codex",
+  "api-codex": "api-codex",
+  "api-openai": "api-openai",
+  opencode: "cli-opencode",
+  "cli-opencode": "cli-opencode",
 };
 
 export interface MentionRouterOptions {
   defaultAdapterId?: string;
   knownAdapters?: ReadonlySet<string>;
+  knownHandles?: ReadonlySet<string>;
 }
 
 function isBoundary(text: string, index: number): boolean {
@@ -33,6 +40,7 @@ export function resolveAgentHandle(
   options: MentionRouterOptions = {},
 ): string | null {
   const key = handle.toLowerCase();
+  if (options.knownHandles?.has(key)) return key;
   if (key === "agent") return options.defaultAdapterId ?? "mock";
   const adapterId = AGENT_ALIASES[key];
   if (!adapterId) return null;
@@ -65,4 +73,8 @@ export function routeAgentMentions(text: string, options: MentionRouterOptions =
     if (mention.adapterId && !ids.includes(mention.adapterId)) ids.push(mention.adapterId);
   }
   return ids;
+}
+
+export function builtinAdapterAliases(): Readonly<Record<string, string>> {
+  return AGENT_ALIASES;
 }

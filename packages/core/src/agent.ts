@@ -21,6 +21,12 @@ export interface AgentRunInput {
   cwd?: string;
   signal?: AbortSignal;
   streamDelayMs?: number;
+  instructions?: string;
+  memories?: string[];
+  env?: Record<string, string>;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
 }
 
 export interface AgentEventSink {
@@ -41,21 +47,32 @@ export interface CliAgentSpec {
   buildArgs: (prompt: string) => string[];
 }
 
+export const AGENT_PROVIDERS = [
+  "cli-claude",
+  "api-claude",
+  "cli-codex",
+  "api-codex",
+  "api-openai",
+  "cli-opencode",
+  "mock",
+] as const;
+export type AgentProviderId = (typeof AGENT_PROVIDERS)[number];
+
 export const CLI_AGENT_SPECS: readonly CliAgentSpec[] = [
   {
-    id: "claude-code",
+    id: "cli-claude",
     label: "Claude Code",
     command: "claude",
     buildArgs: (prompt) => ["-p", prompt],
   },
   {
-    id: "codex",
+    id: "cli-codex",
     label: "Codex",
     command: "codex",
     buildArgs: (prompt) => ["exec", prompt],
   },
   {
-    id: "opencode",
+    id: "cli-opencode",
     label: "OpenCode",
     command: "opencode",
     buildArgs: (prompt) => ["run", prompt],
@@ -65,7 +82,7 @@ export const CLI_AGENT_SPECS: readonly CliAgentSpec[] = [
 export interface AgentDescriptor {
   id: string;
   label: string;
-  kind: "local" | "cli";
+  kind: "local" | "cli" | "api";
   command: string | null;
   available: boolean;
 }
@@ -73,4 +90,8 @@ export interface AgentDescriptor {
 export function actionLabel(action: GuardedAction): string {
   if (action === "open_pull_request") return "open pull request";
   return action;
+}
+
+export function isAgentProviderId(value: string): value is AgentProviderId {
+  return (AGENT_PROVIDERS as readonly string[]).includes(value);
 }

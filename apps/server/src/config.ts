@@ -7,6 +7,8 @@ export interface ServerConfig {
   dataDir: string;
   repoRoot: string | null;
   materializeWorktrees: boolean;
+  databaseUrl: string | null;
+  qdrantUrl: string | null;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -16,7 +18,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     port: Number.isFinite(port) && port > 0 ? port : 8787,
     dataDir: env.VIOCODE_DATA_DIR ?? path.join(process.cwd(), "data"),
     repoRoot: env.VIOCODE_REPO_ROOT?.trim() || null,
-    materializeWorktrees: env.VIOCODE_MATERIALIZE_WORKTREES === "1",
+    materializeWorktrees: env.VIOCODE_MATERIALIZE_WORKTREES !== "0",
+    databaseUrl: env.DATABASE_URL?.trim() || null,
+    qdrantUrl: env.QDRANT_URL?.trim() || null,
   };
 }
 

@@ -109,6 +109,90 @@ export const guardrailEvents = sqliteTable(
   (table) => [index("guardrail_events_run").on(table.agentRunId)],
 );
 
+export const providerConfigs = sqliteTable("provider_configs", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull().unique(),
+  label: text("label").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  encryptedSecret: text("encrypted_secret"),
+  baseUrl: text("base_url"),
+  model: text("model"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const agents = sqliteTable("agents", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  handle: text("handle").notNull().unique(),
+  provider: text("provider").notNull(),
+  model: text("model"),
+  instructions: text("instructions").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const agentEnvVars = sqliteTable(
+  "agent_env_vars",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id),
+    key: text("key").notNull(),
+    encryptedValue: text("encrypted_value").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("agent_env_vars_agent").on(table.agentId)],
+);
+
+export const agentMemories = sqliteTable(
+  "agent_memories",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id").references(() => agents.id),
+    projectId: text("project_id").references(() => projects.id),
+    scope: text("scope").notNull().default("agent"),
+    text: text("text").notNull(),
+    tags: text("tags").notNull().default("[]"),
+    metadata: text("metadata").notNull().default("{}"),
+    sourceRoomId: text("source_room_id"),
+    sourceCardId: text("source_card_id"),
+    embedding: text("embedding"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("agent_memories_agent").on(table.agentId), index("agent_memories_project").on(table.projectId)],
+);
+
+export const reviewComments = sqliteTable(
+  "review_comments",
+  {
+    id: text("id").primaryKey(),
+    cardId: text("card_id")
+      .notNull()
+      .references(() => cards.id),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    filePath: text("file_path").notNull(),
+    line: integer("line").notNull(),
+    side: text("side").notNull().default("new"),
+    body: text("body").notNull(),
+    authorName: text("author_name").notNull(),
+    messageId: text("message_id"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("review_comments_card").on(table.cardId)],
+);
+
+export const appSettings = sqliteTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 export const sqliteSchema = {
   projects,
   cards,
@@ -116,4 +200,10 @@ export const sqliteSchema = {
   messages,
   agentRuns,
   guardrailEvents,
+  providerConfigs,
+  agents,
+  agentEnvVars,
+  agentMemories,
+  reviewComments,
+  appSettings,
 };

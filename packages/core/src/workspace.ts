@@ -1,14 +1,12 @@
-import { slugify } from "./ids.js";
-
 export interface WorktreePlan {
   branchName: string;
   worktreePath: string;
 }
 
 export function planWorktree(cardId: string, title: string): WorktreePlan {
-  const suffix = cardId.slice(-6);
+  void title;
   return {
-    branchName: `viocode/${slugify(title, 40)}-${suffix}`,
+    branchName: `viocode/card-${cardId}`,
     worktreePath: `.viocode/worktrees/${cardId}`,
   };
 }

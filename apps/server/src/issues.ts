@@ -22,22 +22,22 @@ export class NativeIssueTracker implements IssueTrackerAdapter {
   ) {}
 
   async list(): Promise<TrackedIssue[]> {
-    return this.store.listCards(this.projectId).map(cardToIssue);
+    return (await this.store.listCards(this.projectId)).map(cardToIssue);
   }
 
   async upsert(issue: TrackedIssue): Promise<TrackedIssue> {
-    const existing = this.store.getCard(issue.id);
+    const existing = await this.store.getCard(issue.id);
     if (!existing) {
-      const created = this.store.createCard({
+      const created = await this.store.createCard({
         projectId: this.projectId,
         title: issue.title,
         body: issue.body,
         status: issue.status,
       });
-      if (issue.key) this.store.updateCard(created.id, { externalKey: issue.key });
-      return cardToIssue(this.store.getCard(created.id) ?? created);
+      if (issue.key) await this.store.updateCard(created.id, { externalKey: issue.key });
+      return cardToIssue((await this.store.getCard(created.id)) ?? created);
     }
-    const updated = this.store.updateCard(existing.id, {
+    const updated = await this.store.updateCard(existing.id, {
       title: issue.title,
       body: issue.body,
       status: issue.status,

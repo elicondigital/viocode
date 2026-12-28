@@ -13,7 +13,7 @@ const exec = promisify(execFile);
 describe("planWorktree", () => {
   it("builds a branch and a worktree path from the card", () => {
     expect(planWorktree("crd_abcdef123456", "Hello, World!")).toEqual({
-      branchName: "viocode/hello-world-123456",
+      branchName: "viocode/card-crd_abcdef123456",
       worktreePath: ".viocode/worktrees/crd_abcdef123456",
     });
   });

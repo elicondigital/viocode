@@ -109,7 +109,7 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
         />
         <div className="mt-2 flex items-center justify-between gap-3">
           <p className="font-mono text-[11px] text-muted">
-            {live ? "Live" : "Offline"} · @mock @claude @codex @opencode
+            {live ? "Live" : "Offline"} · @mock @claude @codex @opencode @backend
           </p>
           <button type="submit" className="rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink">
             Send
@@ -147,9 +147,11 @@ function applyPayload(
 
 function displayAgent(adapterId: string | null): string {
   if (adapterId === "mock") return "Mock";
-  if (adapterId === "claude-code") return "Claude Code";
-  if (adapterId === "codex") return "Codex";
-  if (adapterId === "opencode") return "OpenCode";
+  if (adapterId === "cli-claude" || adapterId === "claude-code") return "Claude Code";
+  if (adapterId === "api-claude") return "Claude API";
+  if (adapterId === "cli-codex" || adapterId === "codex") return "Codex";
+  if (adapterId === "api-codex" || adapterId === "api-openai") return "OpenAI";
+  if (adapterId === "cli-opencode" || adapterId === "opencode") return "OpenCode";
   return adapterId ?? "Agent";
 }
 

@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { AgentAdapter, AgentEventSink, AgentRunInput, AgentRunResult } from "@viocode/core";
 
 const PLAN = {
@@ -17,11 +19,16 @@ export class MockAdapter implements AgentAdapter {
   }
 
   async run(input: AgentRunInput, sink: AgentEventSink): Promise<AgentRunResult> {
+    if (input.cwd) {
+      const target = path.join(input.cwd, "src", "viocode-mock.ts");
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, `export const prompt = ${JSON.stringify(input.prompt.trim())};\n`);
+    }
     const text = [
       "Mock agent.",
       `Prompt: ${input.prompt.trim()}`,
-      "I would edit src/app.ts inside this card's worktree.",
-      "I would not touch .env.",
+      input.instructions ? `Instructions: ${input.instructions.trim()}` : "I would edit src/app.ts inside this card's worktree.",
+      input.env && Object.keys(input.env).length > 0 ? `Env keys: ${Object.keys(input.env).join(", ")}` : "I would not touch .env.",
       "Opening a pull request waits for a person.",
     ].join("\n");
     sink.emit({ type: "status", status: "running" });

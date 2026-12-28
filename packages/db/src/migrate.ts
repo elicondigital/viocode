@@ -89,6 +89,79 @@ CREATE TABLE IF NOT EXISTS guardrail_events (
 );
 
 CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id);
+
+CREATE TABLE IF NOT EXISTS provider_configs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  encrypted_secret TEXT,
+  base_url TEXT,
+  model TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  handle TEXT NOT NULL UNIQUE,
+  provider TEXT NOT NULL,
+  model TEXT,
+  instructions TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_env_vars (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL REFERENCES agents(id),
+  key TEXT NOT NULL,
+  encrypted_value TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
+
+CREATE TABLE IF NOT EXISTS agent_memories (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT REFERENCES agents(id),
+  project_id TEXT REFERENCES projects(id),
+  scope TEXT NOT NULL DEFAULT 'agent',
+  text TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
+  metadata TEXT NOT NULL DEFAULT '{}',
+  source_room_id TEXT,
+  source_card_id TEXT,
+  embedding TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
+CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
+
+CREATE TABLE IF NOT EXISTS review_comments (
+  id TEXT PRIMARY KEY,
+  card_id TEXT NOT NULL REFERENCES cards(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  file_path TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  side TEXT NOT NULL DEFAULT 'new',
+  body TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  message_id TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 export function migrate(sqlite: Database.Database): void {
