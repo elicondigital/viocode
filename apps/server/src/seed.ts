@@ -1,7 +1,14 @@
+import { ensureLocalUser } from "./auth.js";
 import type { Store } from "./store.js";
 
 export async function seedIfEmpty(store: Store, repoRoot: string | null): Promise<void> {
-  if ((await store.listProjects()).length > 0) return;
+  const local = await ensureLocalUser(store);
+  if ((await store.listProjects()).length > 0) {
+    for (const project of await store.listProjects()) {
+      await store.addProjectMember(project.id, local.id, "owner");
+    }
+    return;
+  }
   const project = await store.createProject({
     name: "Viocode",
     slug: "viocode",
@@ -9,6 +16,7 @@ export async function seedIfEmpty(store: Store, repoRoot: string | null): Promis
     repoRoot,
     issueTracker: "native",
   });
+  await store.addProjectMember(project.id, local.id, "owner");
 
   await store.createAgent({
     name: "Mock",

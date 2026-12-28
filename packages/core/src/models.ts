@@ -56,6 +56,9 @@ export interface Card {
   worktreePath: string;
   pullRequestUrl: string | null;
   pullRequestNumber: number | null;
+  pullRequestStatus: string | null;
+  externalTracker: IssueTrackerId | null;
+  externalUrl: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -197,7 +200,9 @@ export interface ReviewComment {
   side: "old" | "new";
   body: string;
   authorName: string;
+  authorId: string | null;
   messageId: string | null;
+  externalId: string | null;
   createdAt: string;
 }
 
@@ -214,4 +219,98 @@ export interface DetectedCli {
   label: string;
   command: string;
   available: boolean;
+}
+
+export const AUTH_MODES = ["local", "required"] as const;
+export type AuthMode = (typeof AUTH_MODES)[number];
+
+export const USER_ROLES = ["owner", "member"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  handle: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthSessionInfo {
+  user: UserAccount;
+  authMode: AuthMode;
+}
+
+export const GIT_SYNC_DIRECTIONS = ["pull", "push", "bidirectional"] as const;
+export type GitSyncDirection = (typeof GIT_SYNC_DIRECTIONS)[number];
+
+export const JIRA_AUTH_MODES = ["basic", "bearer"] as const;
+export type JiraAuthMode = (typeof JIRA_AUTH_MODES)[number];
+
+export interface ProjectGitIntegration {
+  projectId: string;
+  provider: GitProviderId;
+  baseUrl: string | null;
+  owner: string;
+  repo: string;
+  defaultBaseBranch: string;
+  username: string | null;
+  hasToken: boolean;
+  tokenPreview: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectJiraConfig {
+  projectId: string;
+  enabled: boolean;
+  baseUrl: string;
+  authMode: JiraAuthMode;
+  email: string | null;
+  hasToken: boolean;
+  tokenPreview: string | null;
+  projectKey: string;
+  jqlFilter: string | null;
+  syncDirection: GitSyncDirection;
+  statusMapping: Record<string, string>;
+  syncIntervalSeconds: number;
+  lastSyncedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const APPROVAL_STATUSES = ["pending", "approved", "rejected"] as const;
+export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+
+export interface ApprovalRequest {
+  id: string;
+  projectId: string;
+  cardId: string;
+  roomId: string;
+  agentRunId: string | null;
+  action: string;
+  status: ApprovalStatus;
+  requestedBy: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  detail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteReviewComment {
+  id: string;
+  authorName: string;
+  body: string;
+  filePath: string | null;
+  line: number | null;
+  createdAt: string | null;
+}
+
+export interface RemoteCheckStatus {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string | null;
 }

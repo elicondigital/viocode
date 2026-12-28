@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import { openConfiguredDatabase, openSqliteHandle, type DatabaseHandle } from "@viocode/db";
 import {
   CLI_AGENT_SPECS,
-  JiraIssueTracker,
+  approvalDecisionSchema,
   attachRepoSchema,
   createAgentSchema,
   createCardSchema,
@@ -15,22 +15,45 @@ import {
   createProjectSchema,
   createReviewCommentSchema,
   createRoomSchema,
+  createTokenSchema,
+  jiraPushCommentSchema,
   loadGuardrailFile,
+  loginSchema,
   promoteRoomSchema,
+  registerSchema,
   searchMemorySchema,
   updateAgentSchema,
   updateCardSchema,
   updateProjectSchema,
   updateSettingsSchema,
   upsertEnvVarSchema,
+  upsertGitIntegrationSchema,
+  upsertJiraConfigSchema,
   upsertProviderSchema,
+  type AuthMode,
   type GuardrailPolicy,
   type RoomKind,
 } from "@viocode/core";
 import { ZodError } from "zod";
 import { commandOnPath } from "./agents/cli.js";
 import { describeRegistry, createRegistry, type AgentRegistry } from "./agents/registry.js";
+import {
+  clearSessionCookie,
+  ensureLocalUser,
+  hashPassword,
+  hashToken,
+  newSessionToken,
+  publicPath,
+  resolveAuthMode,
+  resolveRequestUser,
+  sessionCookie,
+  sessionExpiry,
+  verifyPassword,
+  type AuthUser,
+} from "./auth.js";
 import { decryptSecret, encryptSecret, loadSecretBox, maskSecret, type SecretBox } from "./crypto.js";
+import { approvePushAndPullRequest, rejectPush, syncPullRequest } from "./factory.js";
+import { pushCardToJira, syncProjectTracker } from "./jira-sync.js";
 import { HashEmbeddingProvider, OllamaEmbeddingProvider, OpenAiEmbeddingProvider, type EmbeddingProvider } from "./embeddings.js";
 import { RoomHub } from "./hub.js";
 import { NativeIssueTracker } from "./issues.js";
@@ -38,7 +61,7 @@ import { MemoryStore } from "./memory.js";
 import { mentionRecords, resolveRunTargets } from "./mentions-resolve.js";
 import { QdrantClient } from "./qdrant.js";
 import { buildReview } from "./review.js";
-import { localUser, startAgentRuns } from "./runner.js";
+import { startAgentRuns } from "./runner.js";
 import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
 import { readWebFile, resolveWebFile } from "./static.js";
@@ -56,10 +79,12 @@ export interface AppOptions {
   materializeWorktrees?: boolean;
   handle?: DatabaseHandle;
   secretBox?: SecretBox;
+  authMode?: AuthMode;
+  fetchImpl?: typeof fetch;
 }
 
 export interface ViocodeApp {
-  app: Hono;
+  app: Hono<{ Variables: { user: AuthUser } }>;
   store: Store;
   hub: RoomHub;
   policy: GuardrailPolicy;
@@ -67,6 +92,7 @@ export interface ViocodeApp {
   worktrees: WorktreeManager;
   seed: () => Promise<void>;
   attachWebSocket: (server: Server) => WebSocketServer;
+  startBackgroundSync: () => () => void;
   close: () => void;
 }
 
@@ -96,8 +122,11 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   const streamDelayMs = options.streamDelayMs ?? (syncAgents ? 0 : 36);
   const webRoot = options.webRoot === undefined ? defaultWebRoot(repoRoot) : options.webRoot;
   const materializeWorktrees = options.materializeWorktrees ?? false;
+  const authMode = resolveAuthMode(process.env, options.authMode);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  void ensureLocalUser(store);
 
-  const app = new Hono();
+  const app = new Hono<{ Variables: { user: AuthUser } }>();
 
   app.onError((error, c) => {
     if (error instanceof StoreError) {
@@ -110,15 +139,121 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json({ error: { code: "internal", message: "Internal error" } }, 500);
   });
 
+  app.use("*", async (c, next) => {
+    const origin = c.req.header("origin");
+    if (origin) {
+      c.header("Access-Control-Allow-Origin", origin);
+      c.header("Access-Control-Allow-Credentials", "true");
+      c.header("Access-Control-Allow-Headers", "content-type, authorization");
+      c.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+    }
+    if (c.req.method === "OPTIONS") return c.body(null, 204);
+    await next();
+  });
+
+  app.use("/api/*", async (c, next) => {
+    if (publicPath(c.req.path)) {
+      await next();
+      return;
+    }
+    const user = await resolveRequestUser({
+      store,
+      authMode,
+      cookieHeader: c.req.header("cookie"),
+      authorization: c.req.header("authorization"),
+    });
+    if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
+    c.set("user", user);
+    await next();
+  });
+
   app.get("/api/health", (c) =>
     c.json({
       ok: true,
       service: "viocode",
-      version: "0.2.0",
+      version: "0.3.0",
       dialect: handle.dialect,
       qdrant: Boolean(options.qdrantUrl),
+      authMode,
     }),
   );
+
+  app.post("/api/auth/register", async (c) => {
+    const parsed = registerSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const password = hashPassword(parsed.data.password);
+    const handle = (parsed.data.handle ?? parsed.data.email.split("@")[0] ?? "user").toLowerCase();
+    const users = await store.listUsers();
+    const role = users.filter((user) => user.id !== "local").length === 0 ? "owner" : "member";
+    const user = await store.createUser({
+      email: parsed.data.email,
+      handle,
+      displayName: parsed.data.displayName,
+      passwordHash: password.hash,
+      passwordSalt: password.salt,
+      role,
+    });
+    for (const project of await store.listProjects()) {
+      await store.addProjectMember(project.id, user.id, role);
+    }
+    const token = newSessionToken();
+    await store.createSession({ userId: user.id, tokenHash: hashToken(token), kind: "cookie", expiresAt: sessionExpiry() });
+    c.header("Set-Cookie", sessionCookie(token));
+    return c.json({ user, authMode }, 201);
+  });
+
+  app.post("/api/auth/login", async (c) => {
+    const parsed = loginSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const byHandle = await lookupLogin(store, parsed.data.email);
+    if (!byHandle || !verifyPassword(parsed.data.password, byHandle.passwordSalt, byHandle.passwordHash)) {
+      return c.json({ error: { code: "unauthorized", message: "Invalid email or password." } }, 401);
+    }
+    const token = newSessionToken();
+    await store.createSession({ userId: byHandle.id, tokenHash: hashToken(token), kind: "cookie", expiresAt: sessionExpiry() });
+    c.header("Set-Cookie", sessionCookie(token));
+    const { passwordHash: _hash, passwordSalt: _salt, ...user } = byHandle;
+    return c.json({ user, authMode });
+  });
+
+  app.post("/api/auth/logout", async (c) => {
+    const user = await resolveRequestUser({
+      store,
+      authMode: "required",
+      cookieHeader: c.req.header("cookie"),
+      authorization: c.req.header("authorization"),
+    });
+    const token = c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? cookieToken(c.req.header("cookie"));
+    if (token) await store.deleteSessionByTokenHash(hashToken(token));
+    c.header("Set-Cookie", clearSessionCookie());
+    return c.json({ ok: true, userId: user?.id ?? null });
+  });
+
+  app.get("/api/auth/me", async (c) => {
+    const user = await resolveRequestUser({
+      store,
+      authMode,
+      cookieHeader: c.req.header("cookie"),
+      authorization: c.req.header("authorization"),
+    });
+    if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
+    return c.json({ user, authMode });
+  });
+
+  app.post("/api/auth/tokens", async (c) => {
+    const parsed = createTokenSchema.safeParse((await readJson(c)) ?? {});
+    if (!parsed.success) return invalid(c, parsed.error);
+    const user = await resolveRequestUser({
+      store,
+      authMode,
+      cookieHeader: c.req.header("cookie"),
+      authorization: c.req.header("authorization"),
+    });
+    if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
+    const token = newSessionToken();
+    await store.createSession({ userId: user.id, tokenHash: hashToken(token), kind: "bearer", expiresAt: sessionExpiry() });
+    return c.json({ token, tokenType: "Bearer", user }, 201);
+  });
 
   app.get("/api/agents", async (c) => c.json(await describeRegistry(registry)));
 
@@ -257,6 +392,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const parsed = createProjectSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     const project = await store.createProject(parsed.data);
+    await store.addProjectMember(project.id, c.get("user").id, "owner");
     return c.json(project, 201);
   });
 
@@ -298,19 +434,71 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/projects/:projectId/sync", async (c) => {
     const project = await store.getProject(c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
-    if (project.issueTracker !== "jira") {
-      const tracker = new NativeIssueTracker(store, project.id);
-      return c.json(await tracker.pull());
+    try {
+      return c.json(await syncProjectTracker({ store, secretBox, projectId: project.id, fetchImpl }));
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      const code = (error as { code?: string }).code;
+      const message = error instanceof Error ? error.message : "Jira sync failed.";
+      if (status === 409) {
+        return c.json({ error: { code: code ?? "not_configured", message } }, 409);
+      }
+      return c.json({ error: { code: "sync_failed", message } }, 400);
     }
-    const config = jiraConfig();
-    if (!config) {
-      return c.json(
-        { error: { code: "not_configured", message: "Jira environment variables are not set." } },
-        409,
-      );
+  });
+
+  app.get("/api/projects/:projectId/git", async (c) => {
+    const project = await store.getProject(c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const integration = await store.getGitIntegration(project.id);
+    if (!integration) return c.json(null);
+    const { encryptedToken: _token, ...publicRow } = integration;
+    if (integration.encryptedToken) {
+      publicRow.tokenPreview = maskSecret(decryptSecret(integration.encryptedToken, secretBox.key));
     }
-    const tracker = new JiraIssueTracker(config);
-    return c.json(await tracker.pull());
+    return c.json(publicRow);
+  });
+
+  app.put("/api/projects/:projectId/git", async (c) => {
+    const project = await store.getProject(c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const parsed = upsertGitIntegrationSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const encryptedToken =
+      parsed.data.token === undefined ? undefined : parsed.data.token ? encryptSecret(parsed.data.token, secretBox.key) : null;
+    const saved = await store.upsertGitIntegration(project.id, {
+      ...parsed.data,
+      encryptedToken,
+      tokenPreview: parsed.data.token ? maskSecret(parsed.data.token) : parsed.data.token === null ? null : undefined,
+    });
+    await store.updateProject(project.id, { gitProvider: parsed.data.provider });
+    return c.json(saved);
+  });
+
+  app.get("/api/projects/:projectId/jira", async (c) => {
+    const project = await store.getProject(c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const config = await store.getJiraConfig(project.id);
+    if (!config) return c.json(null);
+    const { encryptedToken: _token, ...publicRow } = config;
+    if (config.encryptedToken) publicRow.tokenPreview = maskSecret(decryptSecret(config.encryptedToken, secretBox.key));
+    return c.json(publicRow);
+  });
+
+  app.put("/api/projects/:projectId/jira", async (c) => {
+    const project = await store.getProject(c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const parsed = upsertJiraConfigSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const encryptedToken =
+      parsed.data.token === undefined ? undefined : parsed.data.token ? encryptSecret(parsed.data.token, secretBox.key) : null;
+    const saved = await store.upsertJiraConfig(project.id, {
+      ...parsed.data,
+      encryptedToken,
+      tokenPreview: parsed.data.token ? maskSecret(parsed.data.token) : parsed.data.token === null ? null : undefined,
+    });
+    if (saved.enabled) await store.updateProject(project.id, { issueTracker: "jira" });
+    return c.json(saved);
   });
 
   app.post("/api/cards", async (c) => {
@@ -330,7 +518,73 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const parsed = updateCardSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     const card = await store.updateCard(c.req.param("cardId"), parsed.data);
+    if (parsed.data.status) {
+      await pushCardToJira({ store, secretBox, cardId: card.id, fetchImpl }).catch(() => undefined);
+    }
     return c.json(card);
+  });
+
+  app.post("/api/cards/:cardId/jira-comment", async (c) => {
+    const card = await store.getCard(c.req.param("cardId"));
+    if (!card) return missing(c, "Card not found.");
+    const parsed = jiraPushCommentSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    await pushCardToJira({ store, secretBox, cardId: card.id, comment: parsed.data.body, fetchImpl });
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/cards/:cardId/approval", async (c) => {
+    const card = await store.getCard(c.req.param("cardId"));
+    if (!card) return missing(c, "Card not found.");
+    return c.json((await store.getPendingApproval(card.id)) ?? (await store.getLatestApproval(card.id)));
+  });
+
+  app.post("/api/cards/:cardId/approval/approve", async (c) => {
+    const card = await store.getCard(c.req.param("cardId"));
+    if (!card) return missing(c, "Card not found.");
+    const project = await store.getProject(card.projectId);
+    if (!project) return missing(c, "Project not found.");
+    const parsed = approvalDecisionSchema.safeParse((await readJson(c)) ?? {});
+    if (!parsed.success) return invalid(c, parsed.error);
+    try {
+      const result = await approvePushAndPullRequest({
+        store,
+        hub,
+        worktrees,
+        secretBox,
+        policy,
+        project,
+        cardId: card.id,
+        user: c.get("user"),
+        fetchImpl,
+      });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof StoreError) throw error;
+      const message = error instanceof Error ? error.message : "Could not push the branch or open the pull request.";
+      return c.json({ error: { code: "push_failed", message } }, 400);
+    }
+  });
+
+  app.post("/api/cards/:cardId/approval/reject", async (c) => {
+    const parsed = approvalDecisionSchema.safeParse((await readJson(c)) ?? {});
+    if (!parsed.success) return invalid(c, parsed.error);
+    await rejectPush({ store, hub, cardId: c.req.param("cardId"), user: c.get("user"), detail: parsed.data.detail });
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/cards/:cardId/sync-pr", async (c) => {
+    const card = await store.getCard(c.req.param("cardId"));
+    if (!card) return missing(c, "Card not found.");
+    const project = await store.getProject(card.projectId);
+    if (!project) return missing(c, "Project not found.");
+    try {
+      return c.json(await syncPullRequest({ store, hub, secretBox, project, cardId: card.id, fetchImpl }));
+    } catch (error) {
+      if (error instanceof StoreError) throw error;
+      const message = error instanceof Error ? error.message : "Could not sync the pull request.";
+      return c.json({ error: { code: "sync_failed", message } }, 400);
+    }
   });
 
   app.get("/api/cards/:cardId/review", async (c) => {
@@ -338,7 +592,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!card) return missing(c, "Card not found.");
     const project = await store.getProject(card.projectId);
     if (!project) return missing(c, "Project not found.");
-    return c.json(await buildReview({ store, project, cardId: card.id, policy, worktrees }));
+    return c.json(await buildReview({ store, project, cardId: card.id, policy, worktrees, secretBox, fetchImpl }));
   });
 
   app.get("/api/cards/:cardId/comments", async (c) => {
@@ -352,12 +606,13 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!card) return missing(c, "Card not found.");
     const parsed = createReviewCommentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    const user = c.get("user");
     const body = `${parsed.data.filePath}:${parsed.data.line}: ${parsed.data.body}`;
     const message = await store.addMessage({
       roomId: card.roomId,
       authorType: "human",
-      authorId: localUser().id,
-      authorName: localUser().name,
+      authorId: user.id,
+      authorName: user.displayName,
       body,
     });
     hub.publish(card.roomId, { type: "message", message });
@@ -365,7 +620,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       ...parsed.data,
       cardId: card.id,
       roomId: card.roomId,
-      authorName: localUser().name,
+      authorName: user.displayName,
+      authorId: user.id,
       messageId: message.id,
     });
     return c.json({ comment, message }, 201);
@@ -415,11 +671,12 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const agents = await store.listAgents();
     const mentions = mentionRecords(parsed.data.body, agents);
+    const user = c.get("user");
     const message = await store.addMessage({
       roomId: room.id,
       authorType: "human",
-      authorId: localUser().id,
-      authorName: localUser().name,
+      authorId: user.id,
+      authorName: user.displayName,
       body: parsed.data.body,
       mentions,
     });
@@ -463,7 +720,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     memory,
     worktrees,
     seed: () => seedIfEmpty(store, repoRoot),
-    attachWebSocket: (server) => attachWebSocket(server, hub),
+    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode),
+    startBackgroundSync: () => startBackgroundSync(store, secretBox, fetchImpl),
     close: () => {
       void handle.close();
     },
@@ -527,7 +785,7 @@ function createEmbeddingProvider(): EmbeddingProvider {
   return new HashEmbeddingProvider();
 }
 
-function attachWebSocket(server: Server, hub: RoomHub): WebSocketServer {
+function attachWebSocket(server: Server, hub: RoomHub, store: Store, authMode: AuthMode): WebSocketServer {
   const wss = new WebSocketServer({ server, path: "/ws" });
   wss.on("connection", (socket, request) => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -536,11 +794,22 @@ function attachWebSocket(server: Server, hub: RoomHub): WebSocketServer {
       socket.close(1008, "roomId is required");
       return;
     }
-    socket.send(JSON.stringify({ type: "ready", roomId }));
-    const unsubscribe = hub.subscribe(roomId, (payload) => {
-      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
+    void resolveRequestUser({
+      store,
+      authMode,
+      cookieHeader: request.headers.cookie,
+      authorization: request.headers.authorization ?? (url.searchParams.get("token") ? `Bearer ${url.searchParams.get("token")}` : undefined),
+    }).then((user) => {
+      if (!user) {
+        socket.close(1008, "Sign in required");
+        return;
+      }
+      socket.send(JSON.stringify({ type: "ready", roomId }));
+      const unsubscribe = hub.subscribe(roomId, (payload) => {
+        if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
+      });
+      socket.on("close", unsubscribe);
     });
-    socket.on("close", unsubscribe);
   });
   return wss;
 }
@@ -557,13 +826,36 @@ function defaultWebRoot(repoRoot: string): string | null {
   return existsSync(path.join(candidate, "index.html")) ? candidate : null;
 }
 
-function jiraConfig(): { baseUrl: string; email: string; apiToken: string; projectKey: string } | null {
-  const baseUrl = process.env.JIRA_BASE_URL;
-  const email = process.env.JIRA_EMAIL;
-  const apiToken = process.env.JIRA_API_TOKEN;
-  const projectKey = process.env.JIRA_PROJECT_KEY;
-  if (!baseUrl || !email || !apiToken || !projectKey) return null;
-  return { baseUrl, email, apiToken, projectKey };
+async function lookupLogin(store: Store, emailOrHandle: string) {
+  const value = emailOrHandle.trim();
+  if (value.includes("@")) return store.getUserByEmail(value);
+  const user = await store.getUserByHandle(value);
+  if (!user) return store.getUserByEmail(`${value}@viocode.local`);
+  return store.getUserByEmail(user.email);
+}
+
+function cookieToken(header: string | undefined): string | null {
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const [key, ...rest] = part.trim().split("=");
+    if (key === "viocode_session") return decodeURIComponent(rest.join("="));
+  }
+  return null;
+}
+
+function startBackgroundSync(store: Store, secretBox: SecretBox, fetchImpl: typeof fetch): () => void {
+  const timer = setInterval(() => {
+    void store.listEnabledJiraConfigs().then(async (configs) => {
+      for (const config of configs) {
+        if (!config.syncIntervalSeconds) continue;
+        const last = config.lastSyncedAt ? new Date(config.lastSyncedAt).getTime() : 0;
+        if (Date.now() - last < config.syncIntervalSeconds * 1000) continue;
+        await syncProjectTracker({ store, secretBox, projectId: config.projectId, fetchImpl }).catch(() => undefined);
+      }
+    });
+  }, 15_000);
+  timer.unref?.();
+  return () => clearInterval(timer);
 }
 
 async function readJson(c: { req: { json: () => Promise<unknown> } }): Promise<unknown> {

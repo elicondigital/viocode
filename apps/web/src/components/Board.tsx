@@ -12,6 +12,7 @@ export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (
   const [board, setBoard] = useState<BoardData | null>(null);
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   async function load() {
     setBoard(await api<BoardData>(`/api/projects/${project.id}/board`));
@@ -40,6 +41,23 @@ export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (
           <h1 className="text-xl font-semibold tracking-tight">{project.name}</h1>
           {project.description ? <p className="mt-1 max-w-xl text-sm text-muted">{project.description}</p> : null}
         </div>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+        {project.issueTracker === "jira" ? (
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => {
+              setSyncing(true);
+              void api(`/api/projects/${project.id}/sync`, { method: "POST" })
+                .then(() => load())
+                .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
+                .finally(() => setSyncing(false));
+            }}
+            className="rounded border border-signal px-3 py-2 text-sm text-signal disabled:opacity-50"
+          >
+            {syncing ? "Syncing" : "Sync Now"}
+          </button>
+        ) : null}
         <form
           className="flex w-full gap-2 sm:w-auto"
           onSubmit={(event) => {
@@ -58,6 +76,7 @@ export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (
             Add card
           </button>
         </form>
+        </div>
       </header>
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
       <div className="flex min-h-0 flex-1 gap-3 overflow-auto p-4">
@@ -78,7 +97,7 @@ export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (
                   className="rounded border border-line bg-ink px-3 py-2 text-left hover:border-muted"
                 >
                   <div className="text-sm leading-snug">{card.title}</div>
-                  <div className="mt-2 font-mono text-[10px] text-muted">{card.branchName}</div>
+                  <div className="mt-2 font-mono text-[10px] text-muted">{card.externalKey ?? card.branchName}</div>
                 </button>
               ))}
             </div>

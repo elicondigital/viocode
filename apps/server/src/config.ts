@@ -9,6 +9,7 @@ export interface ServerConfig {
   materializeWorktrees: boolean;
   databaseUrl: string | null;
   qdrantUrl: string | null;
+  authMode: "local" | "required";
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -21,6 +22,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     materializeWorktrees: env.VIOCODE_MATERIALIZE_WORKTREES !== "0",
     databaseUrl: env.DATABASE_URL?.trim() || null,
     qdrantUrl: env.QDRANT_URL?.trim() || null,
+    authMode: env.VIOCODE_AUTH_MODE === "required" ? "required" : "local",
   };
 }
 

@@ -16,4 +16,10 @@ export {
   agentMemories,
   reviewComments,
   appSettings,
+  users,
+  sessions,
+  projectMembers,
+  projectGitIntegrations,
+  projectJiraConfigs,
+  approvalRequests,
 } from "./schema.js";

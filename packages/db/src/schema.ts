@@ -30,10 +30,16 @@ export const cards = sqliteTable(
     worktreePath: text("worktree_path").notNull(),
     pullRequestUrl: text("pull_request_url"),
     pullRequestNumber: integer("pull_request_number"),
+    pullRequestStatus: text("pull_request_status"),
+    externalTracker: text("external_tracker"),
+    externalUrl: text("external_url"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (table) => [index("cards_project_status").on(table.projectId, table.status)],
+  (table) => [
+    index("cards_project_status").on(table.projectId, table.status),
+    index("cards_project_external").on(table.projectId, table.externalKey),
+  ],
 );
 
 export const rooms = sqliteTable(
@@ -181,7 +187,9 @@ export const reviewComments = sqliteTable(
     side: text("side").notNull().default("new"),
     body: text("body").notNull(),
     authorName: text("author_name").notNull(),
+    authorId: text("author_id"),
     messageId: text("message_id"),
+    externalId: text("external_id"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [index("review_comments_card").on(table.cardId)],
@@ -192,6 +200,109 @@ export const appSettings = sqliteTable("app_settings", {
   value: text("value").notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  handle: text("handle").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  passwordSalt: text("password_salt").notNull(),
+  role: text("role").notNull().default("member"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const sessions = sqliteTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    tokenHash: text("token_hash").notNull().unique(),
+    kind: text("kind").notNull().default("cookie"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("sessions_user").on(table.userId)],
+);
+
+export const projectMembers = sqliteTable(
+  "project_members",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    role: text("role").notNull().default("member"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("project_members_project").on(table.projectId), index("project_members_user").on(table.userId)],
+);
+
+export const projectGitIntegrations = sqliteTable("project_git_integrations", {
+  projectId: text("project_id")
+    .primaryKey()
+    .references(() => projects.id),
+  provider: text("provider").notNull(),
+  baseUrl: text("base_url"),
+  owner: text("owner").notNull(),
+  repo: text("repo").notNull(),
+  defaultBaseBranch: text("default_base_branch").notNull().default("main"),
+  username: text("username"),
+  encryptedToken: text("encrypted_token"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const projectJiraConfigs = sqliteTable("project_jira_configs", {
+  projectId: text("project_id")
+    .primaryKey()
+    .references(() => projects.id),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  baseUrl: text("base_url").notNull().default(""),
+  authMode: text("auth_mode").notNull().default("basic"),
+  email: text("email"),
+  encryptedToken: text("encrypted_token"),
+  projectKey: text("project_key").notNull().default(""),
+  jqlFilter: text("jql_filter"),
+  syncDirection: text("sync_direction").notNull().default("bidirectional"),
+  statusMapping: text("status_mapping").notNull().default("{}"),
+  syncIntervalSeconds: integer("sync_interval_seconds").notNull().default(0),
+  lastSyncedAt: integer("last_synced_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export const approvalRequests = sqliteTable(
+  "approval_requests",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    cardId: text("card_id")
+      .notNull()
+      .references(() => cards.id),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    agentRunId: text("agent_run_id"),
+    action: text("action").notNull().default("push_and_pr"),
+    status: text("status").notNull().default("pending"),
+    requestedBy: text("requested_by"),
+    decidedBy: text("decided_by"),
+    decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
+    detail: text("detail").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("approval_requests_card").on(table.cardId), index("approval_requests_status").on(table.status)],
+);
 
 export const sqliteSchema = {
   projects,
@@ -206,4 +317,10 @@ export const sqliteSchema = {
   agentMemories,
   reviewComments,
   appSettings,
+  users,
+  sessions,
+  projectMembers,
+  projectGitIntegrations,
+  projectJiraConfigs,
+  approvalRequests,
 };

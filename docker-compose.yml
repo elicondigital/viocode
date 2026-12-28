@@ -41,6 +41,7 @@ services:
       QDRANT_URL: http://qdrant:6333
       VIOCODE_SECRET_KEY: ${VIOCODE_SECRET_KEY:-change-me-before-storing-real-keys}
       VIOCODE_MATERIALIZE_WORKTREES: "0"
+      VIOCODE_AUTH_MODE: required
     volumes:
       - viocode-data:/data
     depends_on:

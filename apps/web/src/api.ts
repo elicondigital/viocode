@@ -2,18 +2,41 @@ import type {
   AgentMemory,
   AgentProfile,
   AppSettings,
+  ApprovalRequest,
+  AuthSessionInfo,
   Board,
   Card,
   DetectedCli,
   Message,
   Project,
+  ProjectGitIntegration,
+  ProjectJiraConfig,
   ProviderConfig,
   ReviewComment,
   ReviewPayload,
   Room,
+  UserAccount,
 } from "@viocode/core";
 
-export type { Board, Card, Message, Project, ReviewPayload, Room, AgentProfile, AgentMemory, AppSettings, ProviderConfig, DetectedCli, ReviewComment };
+export type {
+  Board,
+  Card,
+  Message,
+  Project,
+  ReviewPayload,
+  Room,
+  AgentProfile,
+  AgentMemory,
+  AppSettings,
+  ProviderConfig,
+  DetectedCli,
+  ReviewComment,
+  ApprovalRequest,
+  AuthSessionInfo,
+  ProjectGitIntegration,
+  ProjectJiraConfig,
+  UserAccount,
+};
 
 export interface AgentInfo {
   id: string;
@@ -51,10 +74,13 @@ export function apiBase(): string {
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = localStorage.getItem("viocode.bearerToken");
   const response = await fetch(`${apiBase()}${path}`, {
     ...init,
+    credentials: "include",
     headers: {
       ...(init?.body ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
   });
@@ -74,7 +100,9 @@ export function roomSocket(
   const base = apiBase();
   const proto = (base.startsWith("https") || location.protocol === "https:") ? "wss" : "ws";
   const host = base ? new URL(base).host : location.host;
-  const socket = new WebSocket(`${proto}://${host}/ws?roomId=${encodeURIComponent(roomId)}`);
+  const token = localStorage.getItem("viocode.bearerToken");
+  const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : "";
+  const socket = new WebSocket(`${proto}://${host}/ws?roomId=${encodeURIComponent(roomId)}${tokenQuery}`);
   socket.onopen = () => {
     if (cancelled) {
       socket.close();

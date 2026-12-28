@@ -17,8 +17,10 @@ const viocode = await createConfiguredApp({
   repoRoot,
   syncAgents: false,
   materializeWorktrees: config.materializeWorktrees,
+  authMode: config.authMode,
 });
 await viocode.seed();
+viocode.startBackgroundSync();
 
 const listener = getRequestListener(viocode.app.fetch);
 const server = createServer((request, response) => {

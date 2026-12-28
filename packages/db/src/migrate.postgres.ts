@@ -25,11 +25,15 @@ CREATE TABLE IF NOT EXISTS cards (
   worktree_path TEXT NOT NULL,
   pull_request_url TEXT,
   pull_request_number INTEGER,
+  pull_request_status TEXT,
+  external_tracker TEXT,
+  external_url TEXT,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS cards_project_status ON cards(project_id, status);
+CREATE INDEX IF NOT EXISTS cards_project_external ON cards(project_id, external_key);
 
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
@@ -149,7 +153,9 @@ CREATE TABLE IF NOT EXISTS review_comments (
   side TEXT NOT NULL DEFAULT 'new',
   body TEXT NOT NULL,
   author_name TEXT NOT NULL,
+  author_id TEXT,
   message_id TEXT,
+  external_id TEXT,
   created_at TIMESTAMPTZ NOT NULL
 );
 
@@ -160,4 +166,93 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value TEXT NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  handle TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL DEFAULT 'cookie',
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS project_members (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS project_members_project ON project_members(project_id);
+CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
+
+CREATE TABLE IF NOT EXISTS project_git_integrations (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  provider TEXT NOT NULL,
+  base_url TEXT,
+  owner TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  default_base_branch TEXT NOT NULL DEFAULT 'main',
+  username TEXT,
+  encrypted_token TEXT,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_jira_configs (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  base_url TEXT NOT NULL DEFAULT '',
+  auth_mode TEXT NOT NULL DEFAULT 'basic',
+  email TEXT,
+  encrypted_token TEXT,
+  project_key TEXT NOT NULL DEFAULT '',
+  jql_filter TEXT,
+  sync_direction TEXT NOT NULL DEFAULT 'bidirectional',
+  status_mapping JSONB NOT NULL DEFAULT '{}'::jsonb,
+  sync_interval_seconds INTEGER NOT NULL DEFAULT 0,
+  last_synced_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approval_requests (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  card_id TEXT NOT NULL REFERENCES cards(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  agent_run_id TEXT,
+  action TEXT NOT NULL DEFAULT 'push_and_pr',
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_by TEXT,
+  decided_by TEXT,
+  decided_at TIMESTAMPTZ,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
+CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
+
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS pull_request_status TEXT;
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_tracker TEXT;
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_url TEXT;
+ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS author_id TEXT;
+ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS external_id TEXT;
 `;

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AdapterConfigError } from "./git-provider.js";
-import type { CardStatus, IssueTrackerId } from "./models.js";
+import type { CardStatus, IssueTrackerId, JiraAuthMode } from "./models.js";
 
 export interface TrackedIssue {
   id: string;
@@ -28,9 +28,13 @@ export interface IssueTrackerAdapter {
 
 export interface JiraConfig {
   baseUrl: string;
-  email: string;
+  email?: string;
   apiToken: string;
   projectKey: string;
+  authMode?: JiraAuthMode;
+  apiVersion?: "2" | "3";
+  jql?: string;
+  statusMapping?: Record<string, string>;
 }
 
 const jiraIssueSchema = z.object({
@@ -47,7 +51,34 @@ const jiraSearchSchema = z.object({
   issues: z.array(jiraIssueSchema),
 });
 
-export function mapJiraStatus(name: string): CardStatus | null {
+const jiraTransitionSchema = z.object({
+  transitions: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      to: z.object({ name: z.string() }).optional(),
+    }),
+  ),
+});
+
+export const DEFAULT_JIRA_STATUS_MAPPING: Record<CardStatus, string> = {
+  backlog: "To Do",
+  in_progress: "In Progress",
+  review: "In Review",
+  done: "Done",
+};
+
+export function mapJiraStatus(name: string, mapping?: Record<string, string>): CardStatus | null {
+  if (mapping) {
+    const wanted = name.trim().toLowerCase();
+    for (const [cardStatus, jiraName] of Object.entries(mapping)) {
+      if (jiraName.trim().toLowerCase() === wanted) {
+        if (cardStatus === "backlog" || cardStatus === "in_progress" || cardStatus === "review" || cardStatus === "done") {
+          return cardStatus;
+        }
+      }
+    }
+  }
   const key = name.trim().toLowerCase();
   if (["to do", "todo", "backlog", "open", "selected for development"].includes(key)) return "backlog";
   if (["in progress", "in development", "doing"].includes(key)) return "in_progress";
@@ -56,11 +87,10 @@ export function mapJiraStatus(name: string): CardStatus | null {
   return null;
 }
 
-export function mapCardStatusToJira(status: CardStatus): string {
-  if (status === "backlog") return "To Do";
-  if (status === "in_progress") return "In Progress";
-  if (status === "review") return "In Review";
-  return "Done";
+export function mapCardStatusToJira(status: CardStatus, mapping?: Record<string, string>): string {
+  const mapped = mapping?.[status]?.trim();
+  if (mapped) return mapped;
+  return DEFAULT_JIRA_STATUS_MAPPING[status];
 }
 
 function jiraDescriptionText(value: unknown): string {
@@ -79,28 +109,51 @@ function jiraDescriptionText(value: unknown): string {
   return parts.join("\n");
 }
 
+function adfDescription(text: string): unknown {
+  return {
+    type: "doc",
+    version: 1,
+    content: [{ type: "paragraph", content: [{ type: "text", text: text || " " }] }],
+  };
+}
+
 export class JiraIssueTracker implements IssueTrackerAdapter {
   readonly id = "jira" as const;
   private readonly baseUrl: string;
   private readonly email: string;
   private readonly apiToken: string;
   private readonly projectKey: string;
+  private readonly authMode: JiraAuthMode;
+  private readonly apiVersion: "2" | "3";
+  private readonly jql: string;
+  private readonly statusMapping: Record<string, string>;
 
   constructor(
     config: JiraConfig,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
     this.baseUrl = config.baseUrl.trim().replace(/\/$/, "");
-    this.email = config.email.trim();
+    this.email = config.email?.trim() ?? "";
     this.apiToken = config.apiToken.trim();
     this.projectKey = config.projectKey.trim();
-    if (!this.baseUrl || !this.email || !this.apiToken || !this.projectKey) {
-      throw new AdapterConfigError("Jira base URL, email, API token, and project key are required");
+    this.authMode = config.authMode ?? (this.email ? "basic" : "bearer");
+    this.apiVersion = config.apiVersion ?? (this.authMode === "bearer" && !this.email ? "2" : "3");
+    this.jql = config.jql?.trim() || `project = ${this.projectKey} ORDER BY updated DESC`;
+    this.statusMapping = { ...DEFAULT_JIRA_STATUS_MAPPING, ...(config.statusMapping ?? {}) };
+    if (!this.baseUrl || !this.apiToken || !this.projectKey) {
+      throw new AdapterConfigError("Jira base URL, API token, and project key are required");
+    }
+    if (this.authMode === "basic" && !this.email) {
+      throw new AdapterConfigError("Jira email or username is required for Basic auth");
     }
   }
 
   searchUrl(): string {
-    return `${this.baseUrl}/rest/api/3/search`;
+    return `${this.baseUrl}/rest/api/${this.apiVersion}/search`;
+  }
+
+  issueUrl(key: string): string {
+    return `${this.baseUrl}/rest/api/${this.apiVersion}/issue/${key}`;
   }
 
   async list(): Promise<TrackedIssue[]> {
@@ -108,7 +161,7 @@ export class JiraIssueTracker implements IssueTrackerAdapter {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
-        jql: `project = ${this.projectKey} ORDER BY updated DESC`,
+        jql: this.jql,
         fields: ["summary", "description", "status"],
         maxResults: 50,
       }),
@@ -122,21 +175,18 @@ export class JiraIssueTracker implements IssueTrackerAdapter {
 
   async upsert(issue: TrackedIssue): Promise<TrackedIssue> {
     if (!issue.key) return this.create(issue);
-    const response = await this.fetchImpl(`${this.baseUrl}/rest/api/3/issue/${issue.key}`, {
+    const response = await this.fetchImpl(this.issueUrl(issue.key), {
       method: "PUT",
       headers: this.headers(),
       body: JSON.stringify({
         fields: {
           summary: issue.title,
-          description: {
-            type: "doc",
-            version: 1,
-            content: [{ type: "paragraph", content: [{ type: "text", text: issue.body }] }],
-          },
+          description: this.descriptionPayload(issue.body),
         },
       }),
     });
     if (!response.ok) throw new Error(`Jira update failed (${response.status})`);
+    await this.transition(issue.key, issue.status);
     return issue;
   }
 
@@ -150,8 +200,38 @@ export class JiraIssueTracker implements IssueTrackerAdapter {
     return { direction: "push", created: issue.key ? 0 : 1, updated: issue.key ? 1 : 0, skipped: 0 };
   }
 
+  async addComment(key: string, body: string): Promise<void> {
+    const payload =
+      this.apiVersion === "3"
+        ? { body: adfDescription(body) }
+        : { body };
+    const response = await this.fetchImpl(`${this.issueUrl(key)}/comment`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error(`Jira comment failed (${response.status})`);
+  }
+
+  async transition(key: string, status: CardStatus): Promise<void> {
+    const target = mapCardStatusToJira(status, this.statusMapping);
+    const listed = await this.fetchImpl(`${this.issueUrl(key)}/transitions`, { headers: this.headers() });
+    if (!listed.ok) throw new Error(`Jira transitions failed (${listed.status})`);
+    const data = jiraTransitionSchema.parse(await listed.json());
+    const match =
+      data.transitions.find((item) => item.to?.name.toLowerCase() === target.toLowerCase()) ??
+      data.transitions.find((item) => item.name.toLowerCase() === target.toLowerCase());
+    if (!match) return;
+    const response = await this.fetchImpl(`${this.issueUrl(key)}/transitions`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ transition: { id: match.id } }),
+    });
+    if (!response.ok) throw new Error(`Jira transition failed (${response.status})`);
+  }
+
   private async create(issue: TrackedIssue): Promise<TrackedIssue> {
-    const response = await this.fetchImpl(`${this.baseUrl}/rest/api/3/issue`, {
+    const response = await this.fetchImpl(`${this.baseUrl}/rest/api/${this.apiVersion}/issue`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
@@ -159,17 +239,17 @@ export class JiraIssueTracker implements IssueTrackerAdapter {
           project: { key: this.projectKey },
           summary: issue.title,
           issuetype: { name: "Task" },
-          description: {
-            type: "doc",
-            version: 1,
-            content: [{ type: "paragraph", content: [{ type: "text", text: issue.body }] }],
-          },
+          description: this.descriptionPayload(issue.body),
         },
       }),
     });
     if (!response.ok) throw new Error(`Jira create failed (${response.status})`);
     const created = z.object({ id: z.string(), key: z.string() }).parse(await response.json());
-    return { ...issue, id: created.id, key: created.key };
+    return { ...issue, id: created.id, key: created.key, url: `${this.baseUrl}/browse/${created.key}` };
+  }
+
+  private descriptionPayload(body: string): unknown {
+    return this.apiVersion === "3" ? adfDescription(body) : body;
   }
 
   private toIssue(issue: z.infer<typeof jiraIssueSchema>): TrackedIssue {
@@ -178,16 +258,22 @@ export class JiraIssueTracker implements IssueTrackerAdapter {
       key: issue.key,
       title: issue.fields.summary,
       body: jiraDescriptionText(issue.fields.description),
-      status: mapJiraStatus(issue.fields.status.name) ?? "backlog",
+      status: mapJiraStatus(issue.fields.status.name, this.statusMapping) ?? "backlog",
       url: `${this.baseUrl}/browse/${issue.key}`,
     };
   }
 
   private headers(): Record<string, string> {
+    const authorization =
+      this.authMode === "bearer"
+        ? `Bearer ${this.apiToken}`
+        : `Basic ${Buffer.from(`${this.email}:${this.apiToken}`).toString("base64")}`;
     return {
-      authorization: `Basic ${Buffer.from(`${this.email}:${this.apiToken}`).toString("base64")}`,
+      authorization,
       accept: "application/json",
       "content-type": "application/json",
     };
   }
 }
+
+export { JiraIssueTracker as JiraIssueTrackerAdapter };
