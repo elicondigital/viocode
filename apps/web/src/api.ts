@@ -26,6 +26,7 @@ import type {
   UserAccount,
   WorkflowColumn,
 } from "@viocode/core";
+import { resolveApiBase } from "./control-plane";
 
 export type {
   Board,
@@ -91,11 +92,7 @@ export class ApiError extends Error {
 }
 
 export function apiBase(): string {
-  const stored = localStorage.getItem("viocode.controlPlaneUrl");
-  if (stored && stored !== window.location.origin && !stored.includes(window.location.host)) {
-    return stored.replace(/\/$/, "");
-  }
-  return "";
+  return resolveApiBase(localStorage.getItem("viocode.controlPlaneUrl"), window.location);
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {

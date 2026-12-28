@@ -207,6 +207,29 @@ describe("sqlite schema upgrade", () => {
     sqlite.close();
   });
 
+  it("repairs a user who has no organization membership", () => {
+    const sqlite = new Database(":memory:");
+    migrate(sqlite);
+    const now = Date.now();
+    sqlite
+      .prepare(
+        `INSERT INTO users (id, email, handle, display_name, password_hash, password_salt, role, created_at, updated_at)
+         VALUES ('usr_orphan', 'orphan@acme.dev', 'orphan', 'Orphan', 'hash', 'salt', 'member', ?, ?)`,
+      )
+      .run(now, now);
+    sqlite.prepare(`DELETE FROM schema_migrations WHERE id = '006_repair_memberships'`).run();
+    migrate(sqlite);
+    const membership = sqlite
+      .prepare(`SELECT role FROM organization_members WHERE user_id = 'usr_orphan'`)
+      .get() as { role: string } | undefined;
+    expect(membership?.role).toBe("owner");
+    const user = sqlite.prepare(`SELECT active_organization_id FROM users WHERE id = 'usr_orphan'`).get() as {
+      active_organization_id: string | null;
+    };
+    expect(user.active_organization_id).toBeTruthy();
+    sqlite.close();
+  });
+
   it("treats a second migrate on a fresh database as a no-op", () => {
     const sqlite = new Database(":memory:");
     migrate(sqlite);
@@ -285,6 +308,34 @@ describe("postgres schema upgrade", () => {
         SELECT name, organization_id FROM projects WHERE id = 'prj_legacy'
       `;
       expect(projectAgain).toEqual({ name: "Legacy Board", organization_id: project?.organization_id });
+    } finally {
+      await sql.end({ timeout: 5 });
+    }
+  });
+
+  it("repairs a user who has no organization membership", async () => {
+    if (!(await postgresAvailable())) {
+      console.warn("Skipping Postgres membership repair test: no Postgres at", POSTGRES_URL);
+      return;
+    }
+    const { url } = await openUpgradeDatabase();
+    const sql = postgres(url, { max: 1 });
+    try {
+      await migratePostgres(sql);
+      await sql`
+        INSERT INTO users (id, email, handle, display_name, password_hash, password_salt, role, created_at, updated_at)
+        VALUES ('usr_orphan', 'orphan@acme.dev', 'orphan', 'Orphan', 'hash', 'salt', 'member', NOW(), NOW())
+      `;
+      await sql`DELETE FROM schema_migrations WHERE id = '006_repair_memberships'`;
+      await migratePostgres(sql);
+      const [membership] = await sql<{ role: string }[]>`
+        SELECT role FROM organization_members WHERE user_id = 'usr_orphan'
+      `;
+      expect(membership?.role).toBe("owner");
+      const [user] = await sql<{ active_organization_id: string | null }[]>`
+        SELECT active_organization_id FROM users WHERE id = 'usr_orphan'
+      `;
+      expect(user?.active_organization_id).toBeTruthy();
     } finally {
       await sql.end({ timeout: 5 });
     }

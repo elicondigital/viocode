@@ -116,23 +116,31 @@ describe("legacy upgrade visibility", () => {
     expect(login.status).toBe(200);
     const cookie = login.headers.get("set-cookie") ?? "";
 
+    const cookieHeader = cookie.split(";")[0] ?? cookie;
+    const me = await created.app.request("/api/auth/me", { headers: { cookie: cookieHeader } });
+    expect(me.status).toBe(200);
+    const orgs = await json<Array<{ id: string }>>(
+      await created.app.request("/api/organizations", { headers: { cookie: cookieHeader } }),
+    );
+    expect(orgs.length).toBeGreaterThan(0);
+
     const projects = await json<Array<{ id: string; name: string }>>(
-      await created.app.request("/api/projects", { headers: { cookie } }),
+      await created.app.request("/api/projects", { headers: { cookie: cookieHeader } }),
     );
     expect(projects.map((project) => project.id)).toContain("prj_legacy");
 
     const rooms = await json<Array<{ id: string; title: string }>>(
-      await created.app.request("/api/rooms?projectId=prj_legacy", { headers: { cookie } }),
+      await created.app.request("/api/rooms?projectId=prj_legacy", { headers: { cookie: cookieHeader } }),
     );
     expect(rooms.map((room) => room.id)).toContain("rom_legacy");
 
     const board = await json<{ columns: Array<{ cards: Array<{ id: string; title: string }> }> }>(
-      await created.app.request("/api/projects/prj_legacy/board", { headers: { cookie } }),
+      await created.app.request("/api/projects/prj_legacy/board", { headers: { cookie: cookieHeader } }),
     );
     expect(board.columns.flatMap((column) => column.cards).map((card) => card.id)).toContain("crd_legacy");
 
     const agents = await json<Array<{ id: string; handle: string }>>(
-      await created.app.request("/api/agent-profiles", { headers: { cookie } }),
+      await created.app.request("/api/agent-profiles", { headers: { cookie: cookieHeader } }),
     );
     expect(agents.map((agent) => agent.handle)).toContain("mock");
   });
@@ -202,21 +210,31 @@ describe("legacy upgrade visibility", () => {
     expect(login.status).toBe(200);
     const cookie = login.headers.get("set-cookie") ?? "";
 
-    const projects = await json<Array<{ id: string }>>(await created.app.request("/api/projects", { headers: { cookie } }));
+    const cookieHeader = cookie.split(";")[0] ?? cookie;
+    const me = await created.app.request("/api/auth/me", { headers: { cookie: cookieHeader } });
+    expect(me.status).toBe(200);
+    const orgs = await json<Array<{ id: string }>>(
+      await created.app.request("/api/organizations", { headers: { cookie: cookieHeader } }),
+    );
+    expect(orgs.length).toBeGreaterThan(0);
+
+    const projects = await json<Array<{ id: string }>>(
+      await created.app.request("/api/projects", { headers: { cookie: cookieHeader } }),
+    );
     expect(projects.map((project) => project.id)).toContain("prj_legacy");
 
     const rooms = await json<Array<{ id: string }>>(
-      await created.app.request("/api/rooms?projectId=prj_legacy", { headers: { cookie } }),
+      await created.app.request("/api/rooms?projectId=prj_legacy", { headers: { cookie: cookieHeader } }),
     );
     expect(rooms.map((room) => room.id)).toContain("rom_legacy");
 
     const board = await json<{ columns: Array<{ cards: Array<{ id: string }> }> }>(
-      await created.app.request("/api/projects/prj_legacy/board", { headers: { cookie } }),
+      await created.app.request("/api/projects/prj_legacy/board", { headers: { cookie: cookieHeader } }),
     );
     expect(board.columns.flatMap((column) => column.cards).map((card) => card.id)).toContain("crd_legacy");
 
     const agents = await json<Array<{ handle: string }>>(
-      await created.app.request("/api/agent-profiles", { headers: { cookie } }),
+      await created.app.request("/api/agent-profiles", { headers: { cookie: cookieHeader } }),
     );
     expect(agents.map((agent) => agent.handle)).toContain("mock");
   });

@@ -125,7 +125,7 @@ export async function resolveRunnerAuth(options: {
   const token = readBearer(options.authorization) ?? options.queryToken?.trim() ?? null;
   if (token) {
     const session = await options.store.getSessionByTokenHash(hashToken(token));
-    if (!session || session.expiresAt.getTime() <= Date.now()) return null;
+    if (!session || session.kind !== "bearer" || session.expiresAt.getTime() <= Date.now()) return null;
     const account = await options.store.getUser(session.userId);
     if (!account) return null;
     const organizationId = await resolveRunnerOrganization(options.store, account, session.organizationId);
