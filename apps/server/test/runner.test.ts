@@ -275,4 +275,114 @@ describe("runner websocket", () => {
       await server.close();
     }
   });
+
+  it("dispatches to a connected runner using the runner repo when project.repoRoot is /app", async () => {
+    const previousPath = process.env.PATH ?? "";
+    const bin = await installFakeClaude();
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    const gitRoot = await initRepo();
+    const created = app({ materializeWorktrees: true });
+    const server = await listen(created);
+    try {
+      const project = await json<{ id: string }>(
+        await created.app.request("/api/projects", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Docker Root", repoRoot: "/app" }),
+        }),
+      );
+      const card = await json<{ id: string; roomId: string }>(
+        await created.app.request("/api/cards", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ projectId: project.id, title: "Docker card" }),
+        }),
+      );
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        name: "host-runner",
+        repos: [gitRoot],
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      await waitFor(async () => {
+        const rows = await json<Array<{ clis: { claude: boolean }; repos: string[] }>>(
+          await created.app.request("/api/runners"),
+        );
+        return rows[0]?.clis.claude ? rows[0] : null;
+      });
+
+      const posted = await created.app.request(`/api/rooms/${card.roomId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body: "@claude write a runner change" }),
+      });
+      expect(posted.status).toBe(201);
+
+      const agentMessage = await waitFor(async () => {
+        const messages = await json<Array<{ body: string; authorType: string }>>(
+          await created.app.request(`/api/rooms/${card.roomId}/messages`),
+        );
+        return messages.find((message) => message.authorType === "agent" && message.body.includes("runner-cli:")) ?? null;
+      }, 8000);
+      expect(agentMessage.body).not.toContain("ENOENT");
+
+      const review = await json<{ source: string; files: Array<{ path: string }> }>(
+        await created.app.request(`/api/cards/${card.id}/review`),
+      );
+      expect(review.source).toBe("worktree");
+      expect(review.files.some((file) => file.path === "src/from-runner.ts")).toBe(true);
+    } finally {
+      process.env.PATH = previousPath;
+      connectionCloseAll();
+      await server.close();
+    }
+  });
+
+  it("attaches a runner repo path that does not exist on the control plane host", async () => {
+    const created = app();
+    const server = await listen(created);
+    const hostRepo = "/Users/george/viocode-host-repo";
+    try {
+      const project = await json<{ id: string }>(
+        await created.app.request("/api/projects", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Remote Attach" }),
+        }),
+      );
+      const missing = await created.app.request(`/api/projects/${project.id}/attach-repo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repoPath: hostRepo }),
+      });
+      expect(missing.status).toBe(400);
+
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        name: "mac-runner",
+        repos: [hostRepo],
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      await waitFor(async () => {
+        const rows = await json<Array<{ repos: string[] }>>(await created.app.request("/api/runners"));
+        return rows[0]?.repos.includes(hostRepo) ? rows[0] : null;
+      });
+
+      const attached = await created.app.request(`/api/projects/${project.id}/attach-repo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repoPath: hostRepo }),
+      });
+      expect(attached.status).toBe(200);
+      const updated = await json<{ repoRoot: string | null }>(attached);
+      expect(updated.repoRoot).toBe(hostRepo);
+    } finally {
+      connectionCloseAll();
+      await server.close();
+    }
+  });
 });

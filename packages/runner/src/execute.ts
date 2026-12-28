@@ -49,7 +49,7 @@ export async function executeDiff(
   send: (message: RunnerClientMessage) => void,
 ): Promise<void> {
   try {
-    const repoPath = job.repoPath || attachedRepos[0];
+    const repoPath = resolveExistingRepo(job.repoPath, attachedRepos);
     if (!repoPath) throw new Error("No repository path is attached to this runner.");
     const worktreePath = resolveWorktreePath(repoPath, job.worktreePath, job.cardId);
     if (!existsSync(worktreePath)) {
@@ -79,8 +79,16 @@ export async function executeDiff(
   }
 }
 
+function resolveExistingRepo(repoPath: string | null | undefined, attachedRepos: string[]): string | null {
+  if (repoPath && existsSync(repoPath)) return repoPath;
+  for (const attached of attachedRepos) {
+    if (attached && existsSync(attached)) return attached;
+  }
+  return null;
+}
+
 async function prepareCwd(job: ExecuteJob, attachedRepos: string[]): Promise<string | null> {
-  const repoPath = job.repoPath || attachedRepos[0] || null;
+  const repoPath = resolveExistingRepo(job.repoPath, attachedRepos);
   if (!repoPath) return null;
   if (!(await isGitRepo(repoPath))) return repoPath;
   if (!job.cardId || !job.branchName) return repoPath;
@@ -137,7 +145,7 @@ function spawnCli(
 ): Promise<{ status: "succeeded" | "failed"; text: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      cwd: cwd ?? undefined,
+      cwd: cwd && existsSync(cwd) ? cwd : undefined,
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });

@@ -138,7 +138,7 @@ async function runAdapter(
           runId: run.id,
           room: options.room,
           card,
-          projectRepo: project?.repoRoot ?? remoteRunner.repos[0] ?? null,
+          projectRepo: repoPathForRunner(project?.repoRoot, remoteRunner.repos),
           prompt: options.prompt,
           instructions: target.agent?.instructions,
           memories: memories.map((item) => item.text),
@@ -300,6 +300,12 @@ async function runAdapter(
       event: { type: "error", message: detail },
     });
   }
+}
+
+export function repoPathForRunner(projectRepo: string | null | undefined, runnerRepos: string[]): string | null {
+  if (projectRepo && runnerRepos.includes(projectRepo)) return projectRepo;
+  if (runnerRepos[0]) return runnerRepos[0];
+  return projectRepo ?? null;
 }
 
 async function dispatchToRunner(options: {
