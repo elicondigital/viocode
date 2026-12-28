@@ -1,4 +1,5 @@
-import type { AgentMemory, AgentProfile, ProjectAgentRole } from "@viocode/core";
+import type { AgentMemory, AgentProfile, Card, ProjectAgentRole, Room } from "@viocode/core";
+import { CARD_DIRECTIVE_INSTRUCTIONS } from "./card-directives.js";
 import { MEMORY_DIRECTIVE_INSTRUCTIONS } from "./memory-directives.js";
 import type { MemoryStore } from "./memory.js";
 import type { Store } from "./store.js";
@@ -12,6 +13,8 @@ export async function composeAgentInstructions(options: {
   prompt: string;
   projectId: string;
   organizationId?: string;
+  room?: Room;
+  card?: Card | null;
 }): Promise<{ instructions: string; memories: string[] }> {
   const sections: string[] = [];
   if (options.agent?.instructions.trim()) sections.push(options.agent.instructions.trim());
@@ -72,6 +75,31 @@ export async function composeAgentInstructions(options: {
   }
 
   if (options.agent) sections.push(MEMORY_DIRECTIVE_INSTRUCTIONS);
+
+  const board = await options.store.listCards(options.projectId);
+  if (options.card) {
+    sections.push(
+      [
+        "Current card:",
+        `- id: ${options.card.id}`,
+        `- title: ${options.card.title}`,
+        `- status: ${options.card.status}`,
+        `- spec:\n${options.card.spec.trim() || "(empty)"}`,
+        `- plan:\n${options.card.plan.trim() || "(empty)"}`,
+      ].join("\n"),
+    );
+  } else if (options.room) {
+    sections.push(`Current room: ${options.room.title} (${options.room.kind}). This room is not a Card Room.`);
+  }
+  if (board.length > 0) {
+    sections.push(
+      `Project cards:\n${board
+        .slice(0, 40)
+        .map((card) => `- ${card.id} · ${card.title} · ${card.status}`)
+        .join("\n")}`,
+    );
+  }
+  sections.push(CARD_DIRECTIVE_INSTRUCTIONS);
 
   const memories = [...lookup, ...collective].map((item) => item.text);
   return { instructions: sections.join("\n\n"), memories };

@@ -818,6 +818,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const project = await requireProject(store, c.get("tenant").organization.id, parsed.data.projectId);
     if (!project) return missing(c, "Project not found.");
     const card = await store.createCard(parsed.data);
+    hub.publish(card.roomId, { type: "card", action: "created", card });
     return c.json(card, 201);
   });
 
@@ -833,6 +834,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const existing = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!existing) return missing(c, "Card not found.");
     const card = await store.updateCard(existing.id, parsed.data);
+    hub.publish(card.roomId, { type: "card", action: "updated", card });
     if (parsed.data.status) {
       await pushCardToJira({ store, secretBox, cardId: card.id, fetchImpl }).catch(() => undefined);
     }

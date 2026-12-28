@@ -32,6 +32,9 @@ export function Board({
 }) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [title, setTitle] = useState("");
+  const [spec, setSpec] = useState("");
+  const [plan, setPlan] = useState("");
+  const [cardFormOpen, setCardFormOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -58,15 +61,26 @@ export function Board({
     void load().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load the board"));
   }, [project?.id]);
 
+  useEffect(() => {
+    if (!project) return;
+    const timer = window.setInterval(() => {
+      void load().catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [project?.id]);
+
   async function createCard() {
     if (!project) return;
     const next = title.trim();
     if (!next) return;
     await api("/api/cards", {
       method: "POST",
-      body: JSON.stringify({ projectId: project.id, title: next }),
+      body: JSON.stringify({ projectId: project.id, title: next, spec: spec.trim(), plan: plan.trim() }),
     });
     setTitle("");
+    setSpec("");
+    setPlan("");
+    setCardFormOpen(false);
     await load();
   }
 
@@ -124,24 +138,13 @@ export function Board({
             </button>
           ) : null}
           {project ? (
-            <form
-              className="flex w-full gap-2 sm:w-auto"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void createCard().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the card"));
-              }}
+            <button
+              type="button"
+              onClick={() => setCardFormOpen(true)}
+              className="rounded-md bg-signal px-3 py-2 text-sm font-medium text-ink"
             >
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder="New card title"
-                aria-label="New card title"
-                className="min-w-0 flex-1 rounded-md border border-line bg-panel px-3 py-2 text-sm sm:w-64 sm:flex-none"
-              />
-              <button type="submit" className="rounded-md bg-signal px-3 py-2 text-sm font-medium text-ink">
-                Add card
-              </button>
-            </form>
+              Add card
+            </button>
           ) : null}
         </div>
       </header>
@@ -206,6 +209,70 @@ export function Board({
           }}
         />
       ) : null}
+      {cardFormOpen && project ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/70 p-4">
+          <form
+            className="w-full max-w-lg rounded-xl border border-line bg-panel p-4 shadow-2xl"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void createCard().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the card"));
+            }}
+          >
+            <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">New card</div>
+            <h2 className="mt-1 text-lg font-semibold">Add a card</h2>
+            <label className="mt-3 block text-xs text-muted">
+              Title
+              <input
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder="New card title"
+                aria-label="New card title"
+                autoFocus
+                className="mt-1 w-full rounded-md border border-line bg-ink px-3 py-2 text-sm text-paper"
+              />
+            </label>
+            <label className="mt-3 block text-xs text-muted">
+              Spec <span className="text-muted">(optional)</span>
+              <textarea
+                value={spec}
+                onChange={(event) => setSpec(event.target.value)}
+                placeholder="What should this card accomplish?"
+                aria-label="New card spec"
+                rows={4}
+                className="mt-1 w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-xs text-paper"
+              />
+            </label>
+            <label className="mt-3 block text-xs text-muted">
+              Plan <span className="text-muted">(optional)</span>
+              <textarea
+                value={plan}
+                onChange={(event) => setPlan(event.target.value)}
+                placeholder="How will the work be done?"
+                aria-label="New card plan"
+                rows={4}
+                className="mt-1 w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-xs text-paper"
+              />
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-line px-3 py-2 text-sm"
+                onClick={() => {
+                  setCardFormOpen(false);
+                  setTitle("");
+                  setSpec("");
+                  setPlan("");
+                }}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-md bg-signal px-3 py-2 text-sm font-medium text-ink">
+                Create card
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
       {!project ? <p className="px-5 py-4 text-sm text-muted">No board in this workspace yet. Create one to get started.</p> : null}
       <div className="flex min-h-0 flex-1 gap-3 overflow-auto p-4">
@@ -227,6 +294,12 @@ export function Board({
                 >
                   <div className="text-sm leading-snug">{card.title}</div>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {card.spec?.trim() ? (
+                      <span className="rounded-full border border-signal/30 bg-signal/10 px-1.5 py-0.5 font-mono text-[10px] text-signal">Spec</span>
+                    ) : null}
+                    {card.plan?.trim() ? (
+                      <span className="rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 font-mono text-[10px] text-info">Plan</span>
+                    ) : null}
                     {card.externalKey ? (
                       <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.externalKey}</span>
                     ) : null}

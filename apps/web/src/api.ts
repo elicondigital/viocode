@@ -75,7 +75,8 @@ export type SocketPayload =
   | { type: "ready"; roomId: string }
   | { type: "message"; message: Message }
   | { type: "agent"; runId: string; adapterId: string; handle?: string; name?: string; parentMessageId?: string | null; event: AgentSocketEvent }
-  | { type: "reaction"; messageId: string; reactions: MessageReactionSummary[] };
+  | { type: "reaction"; messageId: string; reactions: MessageReactionSummary[] }
+  | { type: "card"; action: "created" | "updated"; card: Card };
 
 export interface ThreadPayload {
   parent: Message;

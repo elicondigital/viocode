@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS cards (
   room_id TEXT,
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL DEFAULT '',
+  plan TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'backlog',
   external_key TEXT,
   branch_name TEXT NOT NULL,
@@ -356,6 +358,10 @@ CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(me
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS pull_request_status TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_tracker TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_url TEXT;
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS spec TEXT NOT NULL DEFAULT '';
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT '';
+UPDATE cards SET spec = '' WHERE spec IS NULL;
+UPDATE cards SET plan = '' WHERE plan IS NULL;
 ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS author_id TEXT;
 ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS external_id TEXT;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS working_dir TEXT;

@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { api, roomSocket, type AgentProfile, type Message, type ProjectAgentRole, type Room, type SocketPayload } from "../api";
+import { api, roomSocket, type AgentProfile, type Card, type Message, type ProjectAgentRole, type Room, type SocketPayload } from "../api";
 import { AgentActivity, type LiveAgent } from "./AgentActivity";
 import { Composer } from "./Composer";
 import { MessageItem } from "./MessageItem";
 import { ThreadPanel } from "./ThreadPanel";
 
-export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: () => void }) {
+export function ChatPane({
+  roomId,
+  onActivity,
+  onOpenCard,
+  onCardEvent,
+}: {
+  roomId: string;
+  onActivity?: () => void;
+  onOpenCard?: (cardId: string) => void;
+  onCardEvent?: (card: Card) => void;
+}) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [agents, setAgents] = useState<LiveAgent[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
@@ -17,6 +27,8 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
   const scroller = useRef<HTMLDivElement | null>(null);
   const onActivityRef = useRef(onActivity);
   onActivityRef.current = onActivity;
+  const onCardEventRef = useRef(onCardEvent);
+  onCardEventRef.current = onCardEvent;
   const threadIdRef = useRef(threadId);
   threadIdRef.current = threadId;
 
@@ -57,6 +69,7 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
         if (payload.type === "agent" && (payload.event.type === "done" || payload.event.type === "error")) {
           onActivityRef.current?.();
         }
+        if (payload.type === "card") onCardEventRef.current?.(payload.card);
       },
       setLive,
     );
@@ -89,6 +102,7 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
                 role={role?.role}
                 onReply={(item) => setThreadId(item.parentMessageId ?? item.id)}
                 onChanged={patchMessage}
+                onOpenCard={onOpenCard}
               />
             );
           })}
@@ -121,6 +135,7 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
             agents={agents.filter((agent) => agent.parentMessageId === threadId).map((agent) => decorateLiveAgent(agent, profiles, roles))}
             profiles={profiles}
             roles={roles}
+            onOpenCard={onOpenCard}
             onClose={() => setThreadId(null)}
           />
         </div>

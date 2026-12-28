@@ -8,12 +8,14 @@ export function RoomView({
   onBack,
   onPromoted,
   onDeleted,
+  onOpenCard,
 }: {
   roomId: string;
   project: Project;
   onBack: () => void;
   onPromoted: (card: Card) => void;
   onDeleted: () => void;
+  onOpenCard?: (cardId: string) => void;
 }) {
   const [room, setRoom] = useState<Room | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,7 +121,7 @@ export function RoomView({
         </button>
       </header>
       {error ? <p className="px-4 py-2 text-xs text-deny">{error}</p> : null}
-      <ChatPane roomId={room.id} />
+      <ChatPane roomId={room.id} onOpenCard={onOpenCard} />
     </section>
   );
 }

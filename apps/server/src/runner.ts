@@ -17,6 +17,7 @@ import type { Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 import { composeAgentInstructions, MAX_AGENT_HOPS, mentionedAgentHandles } from "./agent-context.js";
 import { ensureApprovalRequest } from "./factory.js";
+import { applyCardDirectives, parseCardDirectives, stripCardDirectives } from "./card-directives.js";
 import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
 import { tenantStorage } from "./tenant.js";
 
@@ -169,6 +170,8 @@ async function runAdapter(
     prompt: options.prompt,
     projectId: options.room.projectId,
     organizationId: options.organizationId,
+    room: options.room,
+    card,
   });
   const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
 
@@ -318,7 +321,16 @@ async function runAdapter(
         });
       }
     }
-    const displayBody = stripMemoryDirectives(rawOutput, directives);
+    const afterMemory = stripMemoryDirectives(rawOutput, directives);
+    const cardDirectives = parseCardDirectives(rawOutput);
+    const appliedCards = await applyCardDirectives({
+      store: options.store,
+      hub: options.hub,
+      room: options.room,
+      organizationId: options.organizationId ?? project?.organizationId ?? null,
+      directives: cardDirectives,
+    });
+    const displayBody = stripCardDirectives(afterMemory, appliedCards);
     const message = await options.store.addMessage({
       roomId: options.room.id,
       authorType: "agent",

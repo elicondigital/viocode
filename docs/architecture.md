@@ -156,7 +156,9 @@ Tables added after the scaffold:
 - `organizations`, `organization_members`, `board_columns`
 - `message_reactions`, `saved_messages`, `message_attachments`
 
-Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `pull_request_status`, `external_tracker`, and `external_url`. Connected runners are in-memory sessions, not database rows.
+Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, and `external_url`. Connected runners are in-memory sessions, not database rows.
+
+Agents can persist card changes with `[[CARD:UPDATE]]` / `[[CARD:CREATE]]` JSON blocks, or a fenced `viocode-card` block. Directives are stripped from chat and replaced with a clickable badge. Updates stay inside the room's workspace and project.
 
 ## 9. HTTP surface
 

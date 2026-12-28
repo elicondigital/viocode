@@ -64,6 +64,8 @@ export async function seedIfEmpty(store: Store, repoRoot: string | null): Promis
     projectId: project.id,
     title: "Guardrail path and budget evaluator",
     body: "Deny secrets, budget the run, and hold push until a person approves.",
+    spec: "Deny secret paths, budget each run, and hold push until a person approves.",
+    plan: "1. Evaluate guardrails.yaml\n2. Record events\n3. Wait for approval before push",
     status: "review",
   });
   await store.addMessage({

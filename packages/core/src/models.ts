@@ -58,6 +58,8 @@ export interface Card {
   roomId: string;
   title: string;
   body: string;
+  spec: string;
+  plan: string;
   status: CardStatus;
   externalKey: string | null;
   branchName: string;

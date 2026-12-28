@@ -1,9 +1,20 @@
 import { useEffect, useState } from "react";
 import { api, type Card, type Room, type WorkflowColumn } from "../api";
+import { CardDetailsPanel } from "./CardDetailsPanel";
 import { ChatPane } from "./ChatPane";
 import { ReviewPanel } from "./ReviewPanel";
 
-export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack: () => void; onDeleted: () => void }) {
+export function CardRoom({
+  cardId,
+  onBack,
+  onDeleted,
+  onOpenCard,
+}: {
+  cardId: string;
+  onBack: () => void;
+  onDeleted: () => void;
+  onOpenCard?: (cardId: string) => void;
+}) {
   const [card, setCard] = useState<Card | null>(null);
   const [room, setRoom] = useState<Room | null>(null);
   const [columns, setColumns] = useState<WorkflowColumn[]>([]);
@@ -11,6 +22,13 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
   const [error, setError] = useState<string | null>(null);
   const [reviewToken, setReviewToken] = useState(0);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  async function loadCard() {
+    const next = await api<Card>(`/api/cards/${cardId}`);
+    setCard(next);
+    return next;
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -47,8 +65,9 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
   if (!card) return <p className="p-5 text-sm text-muted">Loading card.</p>;
 
   return (
-    <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section className="flex h-full min-h-0 min-w-0 overflow-hidden">
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${detailsOpen ? "hidden md:flex" : ""} ${detailsOpen ? "" : "lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]"}`}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3">
           <button type="button" onClick={onBack} className="text-sm text-muted hover:text-paper">
             Board
@@ -95,6 +114,13 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
           </form>
           <button
             type="button"
+            className={`rounded border px-2 py-1 text-xs ${detailsOpen ? "border-signal text-signal" : "border-line text-muted hover:text-paper"}`}
+            onClick={() => setDetailsOpen((value) => !value)}
+          >
+            Card Details
+          </button>
+          <button
+            type="button"
             className="text-xs text-muted lg:hidden"
             onClick={() => setReviewOpen((value) => !value)}
           >
@@ -115,11 +141,28 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
           <span className="rounded-full border border-line bg-panel px-2 py-0.5 font-mono text-[10px] text-muted">{card.branchName}</span>
           <span className="font-mono text-[11px] break-all text-muted">{card.worktreePath}</span>
         </div>
-        <ChatPane roomId={card.roomId} onActivity={() => setReviewToken((value) => value + 1)} />
+        <ChatPane
+          roomId={card.roomId}
+          onActivity={() => {
+            setReviewToken((value) => value + 1);
+            void loadCard().catch(() => undefined);
+          }}
+          onCardEvent={(next) => {
+            if (next.id === card.id) setCard(next);
+          }}
+          onOpenCard={(nextId) => {
+            if (nextId === card.id) setDetailsOpen(true);
+            else onOpenCard?.(nextId);
+          }}
+        />
       </div>
-      <div className={reviewOpen ? "block" : "hidden lg:block"}>
+      <div className={detailsOpen ? "hidden" : reviewOpen ? "block" : "hidden lg:block"}>
         <ReviewPanel cardId={card.id} refreshToken={reviewToken} />
       </div>
+      </div>
+      {detailsOpen ? (
+        <CardDetailsPanel card={card} columns={columns} onClose={() => setDetailsOpen(false)} onCard={setCard} />
+      ) : null}
     </section>
   );
 }

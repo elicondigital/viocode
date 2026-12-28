@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS cards (
   room_id TEXT,
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL DEFAULT '',
+  plan TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'backlog',
   external_key TEXT,
   branch_name TEXT NOT NULL,
@@ -412,6 +414,10 @@ export function migrate(sqlite: Database.Database): void {
   ensureColumn(sqlite, "cards", "pull_request_status", "ALTER TABLE cards ADD COLUMN pull_request_status TEXT");
   ensureColumn(sqlite, "cards", "external_tracker", "ALTER TABLE cards ADD COLUMN external_tracker TEXT");
   ensureColumn(sqlite, "cards", "external_url", "ALTER TABLE cards ADD COLUMN external_url TEXT");
+  ensureColumn(sqlite, "cards", "spec", "ALTER TABLE cards ADD COLUMN spec TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "cards", "plan", "ALTER TABLE cards ADD COLUMN plan TEXT NOT NULL DEFAULT ''");
+  sqlite.exec(`UPDATE cards SET spec = '' WHERE spec IS NULL`);
+  sqlite.exec(`UPDATE cards SET plan = '' WHERE plan IS NULL`);
   ensureColumn(sqlite, "review_comments", "author_id", "ALTER TABLE review_comments ADD COLUMN author_id TEXT");
   ensureColumn(sqlite, "review_comments", "external_id", "ALTER TABLE review_comments ADD COLUMN external_id TEXT");
   ensureColumn(sqlite, "rooms", "working_dir", "ALTER TABLE rooms ADD COLUMN working_dir TEXT");

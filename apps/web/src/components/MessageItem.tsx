@@ -5,21 +5,26 @@ import { MarkdownBody } from "./MarkdownBody";
 
 const EMOJIS = ["👍", "🚀", "❤️", "👀", "🎉", "🔥", "✅", "😂"];
 
+const CARD_BADGE = /\[([^\]]+)\]\(viocode:\/\/card\/([A-Za-z0-9_]+)\)/g;
+
 export function MessageItem({
   message,
   onReply,
   onChanged,
+  onOpenCard,
   avatarUrl,
   role,
 }: {
   message: Message;
   onReply?: (message: Message) => void;
   onChanged?: (message: Message) => void;
+  onOpenCard?: (cardId: string) => void;
   avatarUrl?: string | null;
   role?: string | null;
 }) {
   const [picker, setPicker] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const { text, badges } = splitCardBadges(message.body);
 
   async function toggleReaction(emoji: string) {
     const result = await api<{ reactions: Message["reactions"] }>(`/api/messages/${message.id}/reactions`, {
@@ -75,7 +80,21 @@ export function MessageItem({
         {message.authorType === "agent" ? <RolePill role={role} /> : null}
         <time className="font-mono text-[11px] text-muted">{formatTime(message.createdAt)}</time>
       </div>
-      {message.body ? <MarkdownBody body={message.body} muted={message.authorType === "system"} /> : null}
+      {text ? <MarkdownBody body={text} muted={message.authorType === "system"} onCardLink={onOpenCard} /> : null}
+      {badges.length > 0 ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {badges.map((badge) => (
+            <button
+              key={`${badge.cardId}-${badge.label}`}
+              type="button"
+              className="card-action-pill"
+              onClick={() => onOpenCard?.(badge.cardId)}
+            >
+              {badge.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {message.attachments.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-2">
           {message.attachments.map((attachment) =>
@@ -165,4 +184,14 @@ function formatTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function splitCardBadges(body: string): { text: string; badges: Array<{ label: string; cardId: string }> } {
+  const badges: Array<{ label: string; cardId: string }> = [];
+  CARD_BADGE.lastIndex = 0;
+  const text = body.replace(CARD_BADGE, (_match, label: string, cardId: string) => {
+    badges.push({ label, cardId });
+    return "";
+  }).replace(/\n{3,}/g, "\n\n").trim();
+  return { text, badges };
 }
