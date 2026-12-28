@@ -1,18 +1,28 @@
 import {
   evaluatePlan,
   summarizeEvaluation,
+  type AgentProfile,
   type AgentRunStatus,
   type GuardrailPolicy,
   type Room,
 } from "@viocode/core";
 import type { AgentRegistry } from "./agents/registry.js";
+import { aliasAdapterId } from "./agents/registry.js";
 import type { RoomHub } from "./hub.js";
+import type { MemoryStore } from "./memory.js";
 import type { Store } from "./store.js";
+import type { WorktreeManager } from "./worktree-manager.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
 
 export function localUser(): { id: string; name: string } {
   return LOCAL_USER;
+}
+
+export interface RunTarget {
+  adapterId: string;
+  agent: AgentProfile | null;
+  handle: string;
 }
 
 export async function startAgentRuns(options: {
@@ -22,11 +32,15 @@ export async function startAgentRuns(options: {
   policy: GuardrailPolicy;
   room: Room;
   prompt: string;
-  adapterIds: string[];
+  targets: RunTarget[];
   sync: boolean;
   streamDelayMs: number;
+  memory: MemoryStore;
+  worktrees: WorktreeManager;
+  materializeWorktrees: boolean;
+  decryptEnv: (agentId: string) => Promise<Record<string, string>>;
 }): Promise<void> {
-  const tasks = options.adapterIds.map((adapterId) => runAdapter(options, adapterId));
+  const tasks = options.targets.map((target) => runAdapter(options, target));
   if (options.sync) await Promise.all(tasks);
   else {
     void Promise.all(tasks).catch((error: unknown) => {
@@ -44,23 +58,28 @@ async function runAdapter(
     room: Room;
     prompt: string;
     streamDelayMs: number;
+    memory: MemoryStore;
+    worktrees: WorktreeManager;
+    materializeWorktrees: boolean;
+    decryptEnv: (agentId: string) => Promise<Record<string, string>>;
   },
-  adapterId: string,
+  target: RunTarget,
 ): Promise<void> {
+  const adapterId = aliasAdapterId(target.adapterId);
   const adapter = options.registry.get(adapterId);
   if (!adapter) {
-    const message = options.store.addMessage({
+    const message = await options.store.addMessage({
       roomId: options.room.id,
       authorType: "system",
       authorId: "viocode",
       authorName: "Viocode",
-      body: `No adapter is registered for @${adapterId}.`,
+      body: `No adapter is registered for @${target.handle}.`,
     });
     options.hub.publish(options.room.id, { type: "message", message });
     return;
   }
 
-  const run = options.store.createAgentRun({
+  const run = await options.store.createAgentRun({
     roomId: options.room.id,
     cardId: options.room.cardId,
     adapterId,
@@ -73,13 +92,45 @@ async function runAdapter(
     event: { type: "status", status: "running" },
   });
 
+  const project = await options.store.getProject(options.room.projectId);
+  const card = options.room.cardId ? await options.store.getCard(options.room.cardId) : null;
+  let cwd: string | undefined;
+  if (options.materializeWorktrees && project?.repoRoot && card) {
+    try {
+      if (await options.worktrees.isGitRepo(project.repoRoot)) {
+        cwd = await options.worktrees.ensureWorktree(project.repoRoot, card);
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Could not create the card worktree.";
+      const message = await options.store.addMessage({
+        roomId: options.room.id,
+        authorType: "system",
+        authorId: "viocode",
+        authorName: "Viocode",
+        body: detail,
+        agentRunId: run.id,
+      });
+      options.hub.publish(options.room.id, { type: "message", message });
+    }
+  }
+
+  const memories = target.agent
+    ? await options.memory.search(options.prompt, { agentId: target.agent.id, projectId: options.room.projectId }, 6)
+    : await options.memory.search(options.prompt, { projectId: options.room.projectId }, 6);
+  const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
+
   try {
     const result = await adapter.run(
       {
         prompt: options.prompt,
         roomId: options.room.id,
         cardId: options.room.cardId ?? undefined,
+        cwd,
         streamDelayMs: options.streamDelayMs,
+        instructions: target.agent?.instructions,
+        memories: memories.map((item) => item.text),
+        env,
+        model: target.agent?.model ?? undefined,
       },
       {
         emit: (event) => {
@@ -90,10 +141,21 @@ async function runAdapter(
 
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
-    if (result.plan) {
-      const evaluation = evaluatePlan(options.policy, result.plan);
+    const realFiles = cwd ? await options.worktrees.changedFiles(cwd) : [];
+    const plan = realFiles.length > 0
+      ? {
+          paths: realFiles,
+          action: result.plan?.action ?? "commit",
+          steps: result.plan?.steps ?? realFiles.length,
+          elapsedMs: result.plan?.elapsedMs ?? 0,
+          tokens: result.plan?.tokens ?? 0,
+        }
+      : result.plan;
+
+    if (plan) {
+      const evaluation = evaluatePlan(options.policy, plan);
       for (const pathDecision of evaluation.paths) {
-        options.store.addGuardrailEvent({
+        await options.store.addGuardrailEvent({
           agentRunId: run.id,
           cardId: options.room.cardId,
           kind: pathDecision.decision === "allow" ? "path_allowed" : "path_denied",
@@ -102,7 +164,7 @@ async function runAdapter(
           detail: pathDecision.reason,
         });
       }
-      options.store.addGuardrailEvent({
+      await options.store.addGuardrailEvent({
         agentRunId: run.id,
         cardId: options.room.cardId,
         kind: "budget",
@@ -113,7 +175,7 @@ async function runAdapter(
           : `Budget exceeded: ${evaluation.budget.breaches.join(", ")}.`,
       });
       if (evaluation.approvalRequired) {
-        options.store.addGuardrailEvent({
+        await options.store.addGuardrailEvent({
           agentRunId: run.id,
           cardId: options.room.cardId,
           kind: "approval_required",
@@ -123,7 +185,7 @@ async function runAdapter(
         });
       }
       for (const check of evaluation.checks) {
-        options.store.addGuardrailEvent({
+        await options.store.addGuardrailEvent({
           agentRunId: run.id,
           cardId: options.room.cardId,
           kind: "check_required",
@@ -138,23 +200,23 @@ async function runAdapter(
       summaryBody = summarizeEvaluation(evaluation);
     }
 
-    options.store.updateAgentRun(run.id, {
+    await options.store.updateAgentRun(run.id, {
       status,
       output: result.output,
-      stepCount: result.plan?.steps ?? 0,
-      tokenCount: result.plan?.tokens ?? 0,
+      stepCount: plan?.steps ?? 0,
+      tokenCount: plan?.tokens ?? 0,
     });
-    const message = options.store.addMessage({
+    const message = await options.store.addMessage({
       roomId: options.room.id,
       authorType: "agent",
-      authorId: adapter.id,
-      authorName: adapter.label,
+      authorId: target.agent?.id ?? adapter.id,
+      authorName: target.agent?.name ?? adapter.label,
       body: result.output || "The agent finished without output.",
       agentRunId: run.id,
     });
     options.hub.publish(options.room.id, { type: "message", message });
     if (summaryBody) {
-      const summary = options.store.addMessage({
+      const summary = await options.store.addMessage({
         roomId: options.room.id,
         authorType: "system",
         authorId: "guardrails",
@@ -164,6 +226,17 @@ async function runAdapter(
       });
       options.hub.publish(options.room.id, { type: "message", message: summary });
     }
+    if (target.agent && result.output.trim()) {
+      await options.memory.add({
+        agentId: target.agent.id,
+        projectId: options.room.projectId,
+        scope: "agent",
+        text: `Run ${run.id}: ${result.output.slice(0, 500)}`,
+        tags: ["run"],
+        sourceRoomId: options.room.id,
+        sourceCardId: options.room.cardId,
+      });
+    }
     options.hub.publish(options.room.id, {
       type: "agent",
       runId: run.id,
@@ -172,8 +245,8 @@ async function runAdapter(
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : "Agent failed.";
-    options.store.updateAgentRun(run.id, { status: "failed", output: detail });
-    const message = options.store.addMessage({
+    await options.store.updateAgentRun(run.id, { status: "failed", output: detail });
+    const message = await options.store.addMessage({
       roomId: options.room.id,
       authorType: "system",
       authorId: "viocode",

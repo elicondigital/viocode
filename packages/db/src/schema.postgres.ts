@@ -1,4 +1,4 @@
-import { index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
 /**
  * Postgres twin of the SQLite schema.
@@ -118,6 +118,90 @@ export const guardrailEvents = pgTable(
   (table) => [index("guardrail_events_run").on(table.agentRunId)],
 );
 
+export const providerConfigs = pgTable("provider_configs", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull().unique(),
+  label: text("label").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  encryptedSecret: text("encrypted_secret"),
+  baseUrl: text("base_url"),
+  model: text("model"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+});
+
+export const agents = pgTable("agents", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  handle: text("handle").notNull().unique(),
+  provider: text("provider").notNull(),
+  model: text("model"),
+  instructions: text("instructions").notNull().default(""),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+});
+
+export const agentEnvVars = pgTable(
+  "agent_env_vars",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id),
+    key: text("key").notNull(),
+    encryptedValue: text("encrypted_value").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [index("agent_env_vars_agent").on(table.agentId)],
+);
+
+export const agentMemories = pgTable(
+  "agent_memories",
+  {
+    id: text("id").primaryKey(),
+    agentId: text("agent_id").references(() => agents.id),
+    projectId: text("project_id").references(() => projects.id),
+    scope: text("scope").notNull().default("agent"),
+    text: text("text").notNull(),
+    tags: jsonb("tags").$type<string[]>().notNull().default([]),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    sourceRoomId: text("source_room_id"),
+    sourceCardId: text("source_card_id"),
+    embedding: text("embedding"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [index("agent_memories_agent").on(table.agentId), index("agent_memories_project").on(table.projectId)],
+);
+
+export const reviewComments = pgTable(
+  "review_comments",
+  {
+    id: text("id").primaryKey(),
+    cardId: text("card_id")
+      .notNull()
+      .references(() => cards.id),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    filePath: text("file_path").notNull(),
+    line: integer("line").notNull(),
+    side: text("side").notNull().default("new"),
+    body: text("body").notNull(),
+    authorName: text("author_name").notNull(),
+    messageId: text("message_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [index("review_comments_card").on(table.cardId)],
+);
+
+export const appSettings = pgTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+});
+
 export const postgresSchema = {
   projects,
   cards,
@@ -125,4 +209,10 @@ export const postgresSchema = {
   messages,
   agentRuns,
   guardrailEvents,
+  providerConfigs,
+  agents,
+  agentEnvVars,
+  agentMemories,
+  reviewComments,
+  appSettings,
 };

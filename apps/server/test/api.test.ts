@@ -49,7 +49,7 @@ describe("server API", () => {
     expect(cardResponse.status).toBe(201);
     const card = await json<{ id: string; roomId: string; branchName: string; status: string }>(cardResponse);
     expect(card.roomId).toBeTruthy();
-    expect(card.branchName.startsWith("viocode/ship-the-board-")).toBe(true);
+    expect(card.branchName.startsWith("viocode/card-")).toBe(true);
     expect(card.status).toBe("in_progress");
 
     const board = await json<{ columns: Array<{ id: string; cards: Array<{ id: string }> }> }>(
@@ -247,7 +247,7 @@ describe("server API", () => {
   it("lists adapters and keeps native sync local", async () => {
     const { app: api } = app();
     const agents = await json<Array<{ id: string; available: boolean }>>(await api.request("/api/agents"));
-    expect(agents.map((agent) => agent.id)).toEqual(["mock", "claude-code", "codex", "opencode"]);
+    expect(agents.map((agent) => agent.id)).toEqual(["mock", "cli-claude", "cli-codex", "cli-opencode", "api-claude", "api-openai", "api-codex"]);
     expect(agents.find((agent) => agent.id === "mock")?.available).toBe(true);
 
     const project = await json<{ id: string }>(

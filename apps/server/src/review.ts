@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   BitbucketCloudProvider,
   BitbucketServerProvider,
@@ -10,22 +11,46 @@ import {
   type ReviewPayload,
 } from "@viocode/core";
 import type { Store } from "./store.js";
+import type { WorktreeManager } from "./worktree-manager.js";
 
 export async function buildReview(options: {
   store: Store;
   project: Project;
   cardId: string;
   policy: GuardrailPolicy;
+  worktrees?: WorktreeManager;
 }): Promise<ReviewPayload> {
-  const card = options.store.getCard(options.cardId);
+  const card = await options.store.getCard(options.cardId);
   if (!card) throw new Error("Card not found");
-  const events = options.store.listGuardrailEvents(card.id);
+  const events = await options.store.listGuardrailEvents(card.id);
+  const comments = await options.store.listReviewComments(card.id);
   const base: ReviewPayload["guardrails"] = {
     budgets: options.policy.budgets,
     gates: options.policy.gates.requireHumanApproval,
     checks: planChecks(options.policy),
     events,
   };
+
+  if (options.worktrees && options.project.repoRoot) {
+    const worktreePath = options.worktrees.resolveWorktreePath(options.project.repoRoot, card);
+    if (existsSync(worktreePath)) {
+      try {
+        const diff = await options.worktrees.diff(worktreePath);
+        if (diff.files.length > 0) {
+          return {
+            source: "worktree",
+            note: `Diff loaded from the card worktree at ${card.worktreePath}.`,
+            pullRequest: null,
+            files: diff.files,
+            comments,
+            guardrails: base,
+          };
+        }
+      } catch {
+        /* fall through to provider or preview */
+      }
+    }
+  }
 
   const provider = providerFor(options.project);
   if (provider && card.pullRequestNumber) {
@@ -42,6 +67,7 @@ export async function buildReview(options: {
           state: pull.state,
         },
         files,
+        comments,
         guardrails: base,
       };
     } catch (error) {
@@ -53,6 +79,7 @@ export async function buildReview(options: {
           ? { number: card.pullRequestNumber, title: card.title, url: card.pullRequestUrl, state: "open" }
           : null,
         files: previewDiff(card),
+        comments,
         guardrails: base,
       };
     }
@@ -65,6 +92,7 @@ export async function buildReview(options: {
       : "No Git provider credentials are configured. Showing the local preview.",
     pullRequest: null,
     files: previewDiff(card),
+    comments,
     guardrails: base,
   };
 }

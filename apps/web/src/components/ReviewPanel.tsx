@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type ReviewPayload } from "../api";
+import { api, type ReviewComment, type ReviewPayload } from "../api";
 
 export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refreshToken?: number }) {
   const [review, setReview] = useState<ReviewPayload | null>(null);
@@ -9,6 +9,12 @@ export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refr
   useEffect(() => {
     setReview(null);
   }, [cardId]);
+
+  async function load() {
+    const payload = await api<ReviewPayload>(`/api/cards/${cardId}/review`);
+    setReview(payload);
+    setError(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -41,7 +47,7 @@ export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refr
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {error ? <p className="text-sm text-deny">{error}</p> : null}
         {!review && !error ? <p className="text-sm text-muted">Loading review.</p> : null}
-        {review && tab === "diff" ? <DiffView review={review} /> : null}
+        {review && tab === "diff" ? <DiffView review={review} cardId={cardId} onCommented={() => void load()} /> : null}
         {review && tab === "guardrails" ? <GuardrailView review={review} /> : null}
       </div>
     </aside>
@@ -60,7 +66,21 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
-function DiffView({ review }: { review: ReviewPayload }) {
+function DiffView({ review, cardId, onCommented }: { review: ReviewPayload; cardId: string; onCommented: () => void }) {
+  const [active, setActive] = useState<{ path: string; line: number } | null>(null);
+  const [draft, setDraft] = useState("");
+
+  async function submit() {
+    if (!active || !draft.trim()) return;
+    await api(`/api/cards/${cardId}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ filePath: active.path, line: active.line, body: draft.trim() }),
+    });
+    setDraft("");
+    setActive(null);
+    onCommented();
+  }
+
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted">{review.note}</p>
@@ -72,21 +92,73 @@ function DiffView({ review }: { review: ReviewPayload }) {
               +{file.additions} -{file.deletions}
             </span>
           </header>
-          {file.hunks.map((hunk) => (
-            <pre key={hunk.header} className="max-w-full overflow-x-auto font-mono text-[12px] leading-5">
-              <div className="bg-ink px-2 text-muted">{hunk.header}</div>
-              {hunk.lines.map((line, index) => (
-                <div key={`${hunk.header}-${index}`} className={lineClass(line.kind)}>
-                  {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
-                  {line.text}
-                </div>
-              ))}
-            </pre>
-          ))}
+          {file.hunks.map((hunk) => {
+            let newLine = startingLine(hunk.header);
+            return (
+              <div key={hunk.header} className="max-w-full overflow-x-auto font-mono text-[12px] leading-5">
+                <div className="bg-ink px-2 text-muted">{hunk.header}</div>
+                {hunk.lines.map((line, index) => {
+                  const lineNumber = line.kind === "del" ? null : newLine;
+                  if (line.kind !== "del") newLine += 1;
+                  const comments = review.comments.filter(
+                    (comment) => comment.filePath === file.path && comment.line === (lineNumber ?? -1),
+                  );
+                  return (
+                    <div key={`${hunk.header}-${index}`}>
+                      <button
+                        type="button"
+                        onClick={() => lineNumber && setActive({ path: file.path, line: lineNumber })}
+                        className={`block w-full text-left ${lineClass(line.kind)}`}
+                      >
+                        <span className="mr-2 inline-block w-8 text-right text-muted">{lineNumber ?? ""}</span>
+                        {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
+                        {line.text}
+                      </button>
+                      {comments.map((comment) => (
+                        <CommentRow key={comment.id} comment={comment} />
+                      ))}
+                      {active?.path === file.path && active.line === lineNumber ? (
+                        <form
+                          className="flex gap-2 bg-panel-2 px-2 py-1"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void submit();
+                          }}
+                        >
+                          <input
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            placeholder="Inline review comment"
+                            className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-xs"
+                          />
+                          <button type="submit" className="text-xs text-signal">
+                            Comment
+                          </button>
+                        </form>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
         </section>
       ))}
     </div>
   );
+}
+
+function CommentRow({ comment }: { comment: ReviewComment }) {
+  return (
+    <div className="border-l-2 border-info bg-ink px-3 py-1 text-xs">
+      <span className="text-muted">{comment.authorName}</span> {comment.body}
+    </div>
+  );
+}
+
+function startingLine(header: string): number {
+  const match = /\+(\d+)/.exec(header);
+  return match ? Number(match[1]) : 1;
 }
 
 function lineClass(kind: "context" | "add" | "del"): string {
@@ -118,7 +190,7 @@ function GuardrailView({ review }: { review: ReviewPayload }) {
       <div>
         <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted">Events</h3>
         {review.guardrails.events.length === 0 ? (
-          <p className="text-xs text-muted">No guardrail events yet. Mention @mock in this card to run the factory preview.</p>
+          <p className="text-xs text-muted">No guardrail events yet. Mention @mock in this card to run the factory.</p>
         ) : (
           <ul className="space-y-2">
             {review.guardrails.events.map((event) => (

@@ -2,7 +2,17 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { spawn } from "node:child_process";
-import type { AgentAdapter, AgentRunResult, CliAgentSpec } from "@viocode/core";
+import type { AgentAdapter, AgentRunInput, AgentRunResult, CliAgentSpec } from "@viocode/core";
+
+function composeCliPrompt(input: AgentRunInput): string {
+  const parts: string[] = [];
+  if (input.instructions?.trim()) parts.push(input.instructions.trim());
+  if (input.memories && input.memories.length > 0) {
+    parts.push(`Relevant memories:\n${input.memories.map((item) => `- ${item}`).join("\n")}`);
+  }
+  parts.push(input.prompt);
+  return parts.join("\n\n");
+}
 
 export async function commandOnPath(command: string, pathEnv = process.env.PATH ?? ""): Promise<boolean> {
   const suffixes = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
@@ -41,8 +51,10 @@ export function createCliAdapter(
           settled = true;
           resolve(result);
         };
-        const child = spawn(spec.command, spec.buildArgs(input.prompt), {
+        const prompt = composeCliPrompt(input);
+        const child = spawn(spec.command, spec.buildArgs(prompt), {
           cwd: input.cwd,
+          env: { ...process.env, ...input.env },
           stdio: ["ignore", "pipe", "pipe"],
           signal: input.signal,
         });

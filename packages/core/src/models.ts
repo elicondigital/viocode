@@ -125,3 +125,93 @@ export interface Board {
   project: Project;
   columns: BoardColumn[];
 }
+
+export const PROVIDER_KINDS = [
+  "cli-claude",
+  "cli-codex",
+  "cli-opencode",
+  "api-anthropic",
+  "api-openai",
+  "api-openrouter",
+] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
+export interface ProviderConfig {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  enabled: boolean;
+  baseUrl: string | null;
+  model: string | null;
+  secretPreview: string | null;
+  hasSecret: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentEnvVar {
+  id: string;
+  agentId: string;
+  key: string;
+  valuePreview: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  handle: string;
+  provider: string;
+  model: string | null;
+  instructions: string;
+  envVars: AgentEnvVar[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const MEMORY_SCOPES = ["agent", "project"] as const;
+export type MemoryScope = (typeof MEMORY_SCOPES)[number];
+
+export interface AgentMemory {
+  id: string;
+  agentId: string | null;
+  projectId: string | null;
+  scope: MemoryScope;
+  text: string;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  sourceRoomId: string | null;
+  sourceCardId: string | null;
+  score?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewComment {
+  id: string;
+  cardId: string;
+  roomId: string;
+  filePath: string;
+  line: number;
+  side: "old" | "new";
+  body: string;
+  authorName: string;
+  messageId: string | null;
+  createdAt: string;
+}
+
+export interface AppSettings {
+  controlPlaneUrl: string;
+  embeddingProvider: "hash" | "openai" | "ollama";
+  embeddingModel: string | null;
+  ollamaBaseUrl: string | null;
+  secretWarning: string | null;
+}
+
+export interface DetectedCli {
+  id: string;
+  label: string;
+  command: string;
+  available: boolean;
+}

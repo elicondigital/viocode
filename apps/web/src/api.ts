@@ -1,11 +1,24 @@
-import type { Board, Card, Message, Project, ReviewPayload, Room } from "@viocode/core";
+import type {
+  AgentMemory,
+  AgentProfile,
+  AppSettings,
+  Board,
+  Card,
+  DetectedCli,
+  Message,
+  Project,
+  ProviderConfig,
+  ReviewComment,
+  ReviewPayload,
+  Room,
+} from "@viocode/core";
 
-export type { Board, Card, Message, Project, ReviewPayload, Room };
+export type { Board, Card, Message, Project, ReviewPayload, Room, AgentProfile, AgentMemory, AppSettings, ProviderConfig, DetectedCli, ReviewComment };
 
 export interface AgentInfo {
   id: string;
   label: string;
-  kind: "local" | "cli";
+  kind: "local" | "cli" | "api";
   command: string | null;
   available: boolean;
 }
@@ -29,8 +42,16 @@ export class ApiError extends Error {
   }
 }
 
+export function apiBase(): string {
+  const stored = localStorage.getItem("viocode.controlPlaneUrl");
+  if (stored && stored !== window.location.origin && !stored.includes(window.location.host)) {
+    return stored.replace(/\/$/, "");
+  }
+  return "";
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(`${apiBase()}${path}`, {
     ...init,
     headers: {
       ...(init?.body ? { "content-type": "application/json" } : {}),
@@ -50,8 +71,10 @@ export function roomSocket(
   onState?: (live: boolean) => void,
 ): () => void {
   let cancelled = false;
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${proto}://${location.host}/ws?roomId=${encodeURIComponent(roomId)}`);
+  const base = apiBase();
+  const proto = (base.startsWith("https") || location.protocol === "https:") ? "wss" : "ws";
+  const host = base ? new URL(base).host : location.host;
+  const socket = new WebSocket(`${proto}://${host}/ws?roomId=${encodeURIComponent(roomId)}`);
   socket.onopen = () => {
     if (cancelled) {
       socket.close();

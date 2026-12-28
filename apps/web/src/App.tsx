@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Card, type Project, type Room } from "./api";
+import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
 import { CardRoom } from "./components/CardRoom";
 import { RoomView } from "./components/RoomView";
+import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
 
 export function App() {
@@ -75,6 +77,8 @@ export function App() {
             }}
           />
         ) : null}
+        {selection.type === "agents" ? <AgentsView /> : null}
+        {project && selection.type === "settings" ? <SettingsView project={project} onProject={setProject} /> : null}
       </main>
     </div>
   );

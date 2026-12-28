@@ -12,3 +12,5 @@ data
 *.sqlite-shm
 coverage
 .vite
+.viocode
+apps/desktop/dist
