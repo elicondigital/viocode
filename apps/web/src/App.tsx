@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type AuthSessionInfo, type Card, type Project, type Room } from "./api";
+import { api, type AuthSessionInfo, type Card, type Organization, type Project, type Room } from "./api";
 import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
 import { CardRoom } from "./components/CardRoom";
@@ -12,6 +12,9 @@ export function App() {
   const [session, setSession] = useState<AuthSessionInfo | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [needsLogin, setNeedsLogin] = useState(false);
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [organization, setOrganization] = useState<Organization | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [channels, setChannels] = useState<Room[]>([]);
   const [dms, setDms] = useState<Room[]>([]);
@@ -27,6 +30,43 @@ export function App() {
     setDms(nextDms);
   }, []);
 
+  const loadWorkspace = useCallback(
+    async (preferredProjectId?: string) => {
+      const orgs = await api<Organization[]>("/api/organizations");
+      setOrganizations(orgs);
+      const storedOrg = localStorage.getItem("viocode.organizationId");
+      const serverOrg = session?.user.activeOrganizationId;
+      const active =
+        orgs.find((item) => item.id === storedOrg) ??
+        orgs.find((item) => item.id === serverOrg) ??
+        orgs.find((item) => item.kind === "personal") ??
+        orgs[0] ??
+        null;
+      if (active) {
+        localStorage.setItem("viocode.organizationId", active.id);
+        setOrganization(active);
+        if (active.id !== serverOrg) {
+          await api("/api/organizations/active", { method: "POST", body: JSON.stringify({ organizationId: active.id }) });
+        }
+      }
+      const nextProjects = await api<Project[]>("/api/projects");
+      setProjects(nextProjects);
+      const storedProject = preferredProjectId ?? localStorage.getItem("viocode.projectId");
+      const nextProject = nextProjects.find((item) => item.id === storedProject) ?? nextProjects[0] ?? null;
+      setProject(nextProject);
+      if (nextProject) {
+        localStorage.setItem("viocode.projectId", nextProject.id);
+        await refreshRooms(nextProject.id);
+        setError(null);
+      } else {
+        setChannels([]);
+        setDms([]);
+        setError(null);
+      }
+    },
+    [refreshRooms, session?.user.activeOrganizationId],
+  );
+
   useEffect(() => {
     api<AuthSessionInfo>("/api/auth/me")
       .then((next) => {
@@ -41,29 +81,59 @@ export function App() {
 
   useEffect(() => {
     if (!session) return;
-    api<Project[]>("/api/projects")
-      .then(async (projects) => {
-        const first = projects[0];
-        if (!first) {
-          setError("No project yet. Create one with POST /api/projects.");
-          return;
-        }
-        setProject(first);
-        await refreshRooms(first.id);
-      })
-      .catch((reason: unknown) => {
-        setError(reason instanceof Error ? reason.message : "API is not reachable. Start it with npm run dev.");
-      });
-  }, [refreshRooms, session]);
+    void loadWorkspace().catch((reason: unknown) => {
+      setError(reason instanceof Error ? reason.message : "API is not reachable. Start it with npm run dev.");
+    });
+  }, [loadWorkspace, session]);
 
-  async function createRoom(kind: "channel" | "dm", title: string) {
-    if (!project) return;
+  async function switchOrganization(organizationId: string) {
+    await api("/api/organizations/active", { method: "POST", body: JSON.stringify({ organizationId }) });
+    localStorage.setItem("viocode.organizationId", organizationId);
+    localStorage.removeItem("viocode.projectId");
+    setProject(null);
+    setProjects([]);
+    setChannels([]);
+    setDms([]);
+    setSelection({ type: "board" });
+    await loadWorkspace();
+  }
+
+  async function selectProject(projectId: string) {
+    const next = projects.find((item) => item.id === projectId) ?? (await api<Project>(`/api/projects/${projectId}`));
+    setProject(next);
+    localStorage.setItem("viocode.projectId", next.id);
+    await refreshRooms(next.id);
+    setSelection({ type: "board" });
+  }
+
+  async function createProject(name: string, repoRoot: string) {
+    const created = await api<Project>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name, repoRoot: repoRoot.trim() || null }),
+    });
+    await loadWorkspace(created.id);
+    setSelection({ type: "board" });
+  }
+
+  async function createRoom(kind: "channel" | "dm", title: string, workingDir?: string) {
+    if (!project) {
+      setError("Create a board in this workspace before adding a room.");
+      return;
+    }
     const room = await api<Room>("/api/rooms", {
       method: "POST",
-      body: JSON.stringify({ projectId: project.id, kind, title }),
+      body: JSON.stringify({ projectId: project.id, kind, title, workingDir: workingDir?.trim() || null }),
     });
     await refreshRooms(project.id);
     setSelection({ type: "room", roomId: room.id, kind });
+  }
+
+  async function deleteRoom(roomId: string) {
+    if (!project) return;
+    await api(`/api/rooms/${roomId}`, { method: "DELETE" });
+    await refreshRooms(project.id);
+    if (selection.type === "room" && selection.roomId === roomId) setSelection({ type: "board" });
+    if (selection.type === "card") setSelection({ type: "board" });
   }
 
   async function logout() {
@@ -94,29 +164,57 @@ export function App() {
   return (
     <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-ink text-paper md:grid-cols-[240px_minmax(0,1fr)] md:grid-rows-1">
       <Sidebar
+        organization={organization}
+        organizations={organizations}
         project={project}
+        projects={projects}
         channels={channels}
         dms={dms}
         selection={selection}
         user={session.user}
         authMode={session.authMode}
         onSelect={setSelection}
+        onSelectProject={(projectId) => void selectProject(projectId)}
+        onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
         onCreateRoom={createRoom}
+        onDeleteRoom={(roomId) => void deleteRoom(roomId)}
         onLogout={() => void logout()}
         onLogin={() => setNeedsLogin(true)}
       />
       <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
         {error && !project ? <p className="p-6 text-sm text-deny">{error}</p> : null}
-        {project && selection.type === "board" ? (
-          <Board project={project} onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })} />
+        {selection.type === "board" ? (
+          <Board
+            project={project}
+            projects={projects}
+            onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })}
+            onSelectProject={(projectId) => void selectProject(projectId)}
+            onCreateProject={createProject}
+            onProject={(next) => {
+              setProject(next);
+              setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
+            }}
+          />
         ) : null}
         {selection.type === "card" ? (
-          <CardRoom cardId={selection.cardId} onBack={() => setSelection({ type: "board" })} />
+          <CardRoom
+            cardId={selection.cardId}
+            onBack={() => setSelection({ type: "board" })}
+            onDeleted={() => {
+              if (project) void refreshRooms(project.id);
+              setSelection({ type: "board" });
+            }}
+          />
         ) : null}
         {project && selection.type === "room" ? (
           <RoomView
             roomId={selection.roomId}
+            project={project}
             onBack={() => setSelection({ type: "board" })}
+            onDeleted={() => {
+              void refreshRooms(project.id);
+              setSelection({ type: "board" });
+            }}
             onPromoted={(card: Card) => {
               void refreshRooms(project.id);
               setSelection({ type: "card", cardId: card.id });
@@ -124,7 +222,16 @@ export function App() {
           />
         ) : null}
         {selection.type === "agents" ? <AgentsView /> : null}
-        {project && selection.type === "settings" ? <SettingsView project={project} onProject={setProject} /> : null}
+        {selection.type === "settings" ? (
+          <SettingsView
+            project={project}
+            onProject={(next) => {
+              setProject(next);
+              setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
+            }}
+            onOrganizationsChanged={() => void loadWorkspace(project?.id)}
+          />
+        ) : null}
       </main>
     </div>
   );

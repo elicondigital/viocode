@@ -1,27 +1,80 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 /**
  * Postgres twin of the SQLite schema.
  * Column names and nullability match schema.ts so a hosted deployment can
  * move tenants onto Postgres without reshaping the product model.
- * organization_id is the future tenant key. Self-hosted installs leave it null.
+ * organization_id is the tenant key. Self-hosted local installs use a default
+ * personal workspace for the local owner.
  * JSON columns use jsonb here and text in SQLite. The application reads both
  * as parsed values.
  */
 
-export const projects = pgTable("projects", {
+export const organizations = pgTable("organizations", {
   id: text("id").primaryKey(),
-  organizationId: text("organization_id"),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
-  description: text("description").notNull().default(""),
-  repoRoot: text("repo_root"),
-  gitProvider: text("git_provider"),
-  gitRemote: text("git_remote"),
-  issueTracker: text("issue_tracker").notNull().default("native"),
+  kind: text("kind").notNull(),
+  inviteCode: text("invite_code").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
 });
+
+export const organizationMembers = pgTable(
+  "organization_members",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    userId: text("user_id").notNull(),
+    role: text("role").notNull().default("member"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("organization_members_org").on(table.organizationId),
+    index("organization_members_user").on(table.userId),
+    uniqueIndex("organization_members_org_user").on(table.organizationId, table.userId),
+  ],
+);
+
+export const projects = pgTable(
+  "projects",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    description: text("description").notNull().default(""),
+    repoRoot: text("repo_root"),
+    gitProvider: text("git_provider"),
+    gitRemote: text("git_remote"),
+    issueTracker: text("issue_tracker").notNull().default("native"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [uniqueIndex("projects_org_slug").on(table.organizationId, table.slug)],
+);
+
+export const boardColumns = pgTable(
+  "board_columns",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    position: integer("position").notNull(),
+    color: text("color"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("board_columns_project").on(table.projectId),
+    uniqueIndex("board_columns_project_key").on(table.projectId, table.key),
+  ],
+);
 
 export const cards = pgTable(
   "cards",
@@ -62,6 +115,7 @@ export const rooms = pgTable(
     title: text("title").notNull(),
     cardId: text("card_id").references(() => cards.id),
     participantIds: jsonb("participant_ids").$type<string[]>().notNull().default([]),
+    workingDir: text("working_dir"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
   },
@@ -124,28 +178,38 @@ export const guardrailEvents = pgTable(
   (table) => [index("guardrail_events_run").on(table.agentRunId)],
 );
 
-export const providerConfigs = pgTable("provider_configs", {
-  id: text("id").primaryKey(),
-  kind: text("kind").notNull().unique(),
-  label: text("label").notNull(),
-  enabled: boolean("enabled").notNull().default(true),
-  encryptedSecret: text("encrypted_secret"),
-  baseUrl: text("base_url"),
-  model: text("model"),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
-});
+export const providerConfigs = pgTable(
+  "provider_configs",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
+    kind: text("kind").notNull(),
+    label: text("label").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    encryptedSecret: text("encrypted_secret"),
+    baseUrl: text("base_url"),
+    model: text("model"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [uniqueIndex("provider_configs_org_kind").on(table.organizationId, table.kind)],
+);
 
-export const agents = pgTable("agents", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  handle: text("handle").notNull().unique(),
-  provider: text("provider").notNull(),
-  model: text("model"),
-  instructions: text("instructions").notNull().default(""),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
-});
+export const agents = pgTable(
+  "agents",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
+    name: text("name").notNull(),
+    handle: text("handle").notNull(),
+    provider: text("provider").notNull(),
+    model: text("model"),
+    instructions: text("instructions").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [uniqueIndex("agents_org_handle").on(table.organizationId, table.handle)],
+);
 
 export const agentEnvVars = pgTable(
   "agent_env_vars",
@@ -166,6 +230,7 @@ export const agentMemories = pgTable(
   "agent_memories",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
     agentId: text("agent_id").references(() => agents.id),
     projectId: text("project_id").references(() => projects.id),
     scope: text("scope").notNull().default("agent"),
@@ -178,7 +243,11 @@ export const agentMemories = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
   },
-  (table) => [index("agent_memories_agent").on(table.agentId), index("agent_memories_project").on(table.projectId)],
+  (table) => [
+    index("agent_memories_agent").on(table.agentId),
+    index("agent_memories_project").on(table.projectId),
+    index("agent_memories_org").on(table.organizationId),
+  ],
 );
 
 export const reviewComments = pgTable(
@@ -204,11 +273,16 @@ export const reviewComments = pgTable(
   (table) => [index("review_comments_card").on(table.cardId)],
 );
 
-export const appSettings = pgTable("app_settings", {
-  key: text("key").primaryKey(),
-  value: text("value").notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
-});
+export const appSettings = pgTable(
+  "app_settings",
+  {
+    organizationId: text("organization_id").notNull().default(""),
+    key: text("key").notNull(),
+    value: text("value").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.organizationId, table.key] })],
+);
 
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
@@ -218,6 +292,7 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash").notNull(),
   passwordSalt: text("password_salt").notNull(),
   role: text("role").notNull().default("member"),
+  activeOrganizationId: text("active_organization_id"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
 });
@@ -314,7 +389,10 @@ export const approvalRequests = pgTable(
 );
 
 export const postgresSchema = {
+  organizations,
+  organizationMembers,
   projects,
+  boardColumns,
   cards,
   rooms,
   messages,

@@ -1,9 +1,32 @@
 export const POSTGRES_MIGRATE_SQL = `
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  invite_code TEXT NOT NULL,
+  created_by_user_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organization_members (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS organization_members_org ON organization_members(organization_id);
+CREATE INDEX IF NOT EXISTS organization_members_user ON organization_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_members_org_user ON organization_members(organization_id, user_id);
+
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   organization_id TEXT,
   name TEXT NOT NULL,
-  slug TEXT NOT NULL UNIQUE,
+  slug TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   repo_root TEXT,
   git_provider TEXT,
@@ -12,6 +35,19 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS board_columns (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  color TEXT,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS board_columns_project ON board_columns(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS board_columns_project_key ON board_columns(project_id, key);
 
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
@@ -42,6 +78,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   title TEXT NOT NULL,
   card_id TEXT REFERENCES cards(id),
   participant_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  working_dir TEXT,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
@@ -94,7 +131,8 @@ CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id
 
 CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL UNIQUE,
+  organization_id TEXT,
+  kind TEXT NOT NULL,
   label TEXT NOT NULL,
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
   encrypted_secret TEXT,
@@ -106,8 +144,9 @@ CREATE TABLE IF NOT EXISTS provider_configs (
 
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
+  organization_id TEXT,
   name TEXT NOT NULL,
-  handle TEXT NOT NULL UNIQUE,
+  handle TEXT NOT NULL,
   provider TEXT NOT NULL,
   model TEXT,
   instructions TEXT NOT NULL DEFAULT '',
@@ -128,6 +167,7 @@ CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
 
 CREATE TABLE IF NOT EXISTS agent_memories (
   id TEXT PRIMARY KEY,
+  organization_id TEXT,
   agent_id TEXT REFERENCES agents(id),
   project_id TEXT REFERENCES projects(id),
   scope TEXT NOT NULL DEFAULT 'agent',
@@ -143,6 +183,7 @@ CREATE TABLE IF NOT EXISTS agent_memories (
 
 CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
 CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
+CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
 
 CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY,
@@ -162,9 +203,11 @@ CREATE TABLE IF NOT EXISTS review_comments (
 CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
 
 CREATE TABLE IF NOT EXISTS app_settings (
-  key TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT '',
+  key TEXT NOT NULL,
   value TEXT NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL
+  updated_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (organization_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -175,6 +218,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member',
+  active_organization_id TEXT,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
@@ -255,4 +299,64 @@ ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_tracker TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_url TEXT;
 ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS author_id TEXT;
 ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS external_id TEXT;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS working_dir TEXT;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS organization_id TEXT;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS organization_id TEXT;
+ALTER TABLE provider_configs ADD COLUMN IF NOT EXISTS organization_id TEXT;
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS organization_id TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS active_organization_id TEXT;
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS organization_id TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_slug_key;
+ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_handle_key;
+ALTER TABLE provider_configs DROP CONSTRAINT IF EXISTS provider_configs_kind_key;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.table_constraints
+    WHERE table_name = 'app_settings' AND constraint_type = 'PRIMARY KEY'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM information_schema.key_column_usage
+    WHERE table_name = 'app_settings' AND column_name = 'organization_id'
+      AND constraint_name IN (
+        SELECT constraint_name FROM information_schema.table_constraints
+        WHERE table_name = 'app_settings' AND constraint_type = 'PRIMARY KEY'
+      )
+  ) THEN
+    ALTER TABLE app_settings DROP CONSTRAINT IF EXISTS app_settings_pkey;
+    UPDATE app_settings SET organization_id = '' WHERE organization_id IS NULL;
+    ALTER TABLE app_settings ALTER COLUMN organization_id SET DEFAULT '';
+    ALTER TABLE app_settings ALTER COLUMN organization_id SET NOT NULL;
+    ALTER TABLE app_settings ADD PRIMARY KEY (organization_id, key);
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug);
+CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle);
+CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind);
+CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_backlog', projects.id, 'backlog', 'Backlog', 0, 'muted', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id);
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_in_progress', projects.id, 'in_progress', 'In Progress', 1, 'info', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'in_progress')
+  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_review', projects.id, 'review', 'Review', 2, 'hold', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'review')
+  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_done', projects.id, 'done', 'Done', 3, 'ok', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'done')
+  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
 `;

@@ -9,6 +9,8 @@ import type {
   ConnectedRunnerInfo,
   DetectedCli,
   Message,
+  Organization,
+  OrganizationMember,
   Project,
   ProjectGitIntegration,
   ProjectJiraConfig,
@@ -17,6 +19,7 @@ import type {
   ReviewPayload,
   Room,
   UserAccount,
+  WorkflowColumn,
 } from "@viocode/core";
 
 export type {
@@ -38,6 +41,9 @@ export type {
   ProjectGitIntegration,
   ProjectJiraConfig,
   UserAccount,
+  Organization,
+  OrganizationMember,
+  WorkflowColumn,
 };
 
 export interface AgentInfo {
@@ -77,12 +83,14 @@ export function apiBase(): string {
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const token = localStorage.getItem("viocode.bearerToken");
+  const organizationId = localStorage.getItem("viocode.organizationId");
   const response = await fetch(`${apiBase()}${path}`, {
     ...init,
     credentials: "include",
     headers: {
       ...(init?.body ? { "content-type": "application/json" } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(organizationId ? { "x-viocode-org": organizationId } : {}),
       ...init?.headers,
     },
   });

@@ -48,7 +48,18 @@ export function AgentsView() {
       </aside>
       <div className="min-h-0 overflow-auto p-4">
         {error ? <p className="text-sm text-deny">{error}</p> : null}
-        {selected ? <AgentEditor agent={selected} onChanged={load} /> : <p className="text-sm text-muted">Create an agent profile to get started.</p>}
+        {selected ? (
+          <AgentEditor
+            agent={selected}
+            onChanged={load}
+            onDeleted={async () => {
+              setSelectedId(null);
+              await load();
+            }}
+          />
+        ) : (
+          <p className="text-sm text-muted">Create an agent profile to get started.</p>
+        )}
       </div>
     </section>
   );
@@ -79,7 +90,15 @@ function CreateAgentForm({ onCreated }: { onCreated: (agent: AgentProfile) => Pr
   );
 }
 
-function AgentEditor({ agent, onChanged }: { agent: AgentProfile; onChanged: () => Promise<void> }) {
+function AgentEditor({
+  agent,
+  onChanged,
+  onDeleted,
+}: {
+  agent: AgentProfile;
+  onChanged: () => Promise<void>;
+  onDeleted: () => Promise<void>;
+}) {
   const [name, setName] = useState(agent.name);
   const [handle, setHandle] = useState(agent.handle);
   const [provider, setProvider] = useState(agent.provider);
@@ -139,9 +158,23 @@ function AgentEditor({ agent, onChanged }: { agent: AgentProfile; onChanged: () 
         Instructions
         <textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} rows={6} className="mt-1 w-full rounded border border-line bg-ink px-2 py-1.5 text-sm text-paper" />
       </label>
-      <button type="button" onClick={() => void save().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save"))} className="rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink">
-        Save profile
-      </button>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => void save().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save"))} className="rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink">
+          Save profile
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!window.confirm(`Delete agent @${agent.handle}? Chat history stays in the rooms.`)) return;
+            void api(`/api/agent-profiles/${agent.id}`, { method: "DELETE" })
+              .then(onDeleted)
+              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not delete the agent"));
+          }}
+          className="rounded border border-deny px-3 py-1.5 text-sm text-deny"
+        >
+          Delete agent
+        </button>
+      </div>
 
       <section>
         <h2 className="text-sm font-medium">Environment variables</h2>

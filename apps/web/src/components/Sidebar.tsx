@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Project, Room, UserAccount } from "../api";
+import type { Organization, Project, Room, UserAccount } from "../api";
 
 export type Selection =
   | { type: "board" }
@@ -9,19 +9,42 @@ export type Selection =
   | { type: "agents" };
 
 interface SidebarProps {
+  organization: Organization | null;
+  organizations: Organization[];
   project: Project | null;
+  projects: Project[];
   channels: Room[];
   dms: Room[];
   selection: Selection;
   user: UserAccount;
   authMode: "local" | "required";
   onSelect: (selection: Selection) => void;
-  onCreateRoom: (kind: "channel" | "dm", title: string) => Promise<void>;
+  onSelectProject: (projectId: string) => void;
+  onSwitchOrganization: (organizationId: string) => void;
+  onCreateRoom: (kind: "channel" | "dm", title: string, workingDir?: string) => Promise<void>;
+  onDeleteRoom: (roomId: string) => void;
   onLogout: () => void;
   onLogin: () => void;
 }
 
-export function Sidebar({ project, channels, dms, selection, user, authMode, onSelect, onCreateRoom, onLogout, onLogin }: SidebarProps) {
+export function Sidebar({
+  organization,
+  organizations,
+  project,
+  projects,
+  channels,
+  dms,
+  selection,
+  user,
+  authMode,
+  onSelect,
+  onSelectProject,
+  onSwitchOrganization,
+  onCreateRoom,
+  onDeleteRoom,
+  onLogout,
+  onLogin,
+}: SidebarProps) {
   return (
     <aside className="flex max-h-[28vh] flex-col overflow-hidden border-b border-line bg-panel md:h-full md:max-h-none md:border-r md:border-b-0">
       <div className="flex items-center gap-2 px-4 py-4">
@@ -31,12 +54,29 @@ export function Sidebar({ project, channels, dms, selection, user, authMode, onS
           <div className="hidden font-mono text-[11px] text-muted md:block">viocode.elicon.io</div>
         </div>
       </div>
+      <div className="px-3 pb-3">
+        <label className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+          Workspace
+          <select
+            value={organization?.id ?? ""}
+            onChange={(event) => onSwitchOrganization(event.target.value)}
+            aria-label="Workspace"
+            className="mt-1 w-full rounded border border-line bg-ink px-2 py-1.5 text-sm text-paper"
+          >
+            {organizations.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.kind === "personal" ? "Personal" : item.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="px-4 pb-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted">
         {project?.name ?? "No project"}
       </div>
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         <NavButton active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
-          Board
+          Boards
         </NavButton>
         <NavButton active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
           Agents
@@ -44,26 +84,32 @@ export function Sidebar({ project, channels, dms, selection, user, authMode, onS
         <NavButton active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
           Settings
         </NavButton>
+        <Section label="Boards" />
+        {projects.map((item) => (
+          <NavButton key={item.id} active={project?.id === item.id && selection.type === "board"} onClick={() => onSelectProject(item.id)}>
+            {item.name}
+          </NavButton>
+        ))}
         <Section label="Rooms" />
         {channels.map((room) => (
-          <NavButton
+          <RoomRow
             key={room.id}
+            room={room}
             active={selection.type === "room" && selection.roomId === room.id}
-            onClick={() => onSelect({ type: "room", roomId: room.id, kind: "channel" })}
-          >
-            {room.title}
-          </NavButton>
+            onSelect={() => onSelect({ type: "room", roomId: room.id, kind: "channel" })}
+            onDelete={() => onDeleteRoom(room.id)}
+          />
         ))}
         <RoomForm kind="channel" onCreate={onCreateRoom} />
         <Section label="Direct" />
         {dms.map((room) => (
-          <NavButton
+          <RoomRow
             key={room.id}
+            room={room}
             active={selection.type === "room" && selection.roomId === room.id}
-            onClick={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
-          >
-            {room.title}
-          </NavButton>
+            onSelect={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
+            onDelete={() => onDeleteRoom(room.id)}
+          />
         ))}
         <RoomForm kind="dm" onCreate={onCreateRoom} />
       </nav>
@@ -104,15 +150,46 @@ function NavButton({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
+function RoomRow({
+  room,
+  active,
+  onSelect,
+  onDelete,
+}: {
+  room: Room;
+  active: boolean;
+  onSelect: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div className={`flex items-center gap-1 rounded ${active ? "bg-panel-2" : ""}`}>
+      <button type="button" onClick={onSelect} className={`min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
+        {room.title}
+      </button>
+      <button
+        type="button"
+        aria-label={`Delete ${room.title}`}
+        onClick={() => {
+          if (window.confirm(`Delete room "${room.title}"? This removes its messages.`)) onDelete();
+        }}
+        className="px-2 text-xs text-muted hover:text-deny"
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 function RoomForm({
   kind,
   onCreate,
 }: {
   kind: "channel" | "dm";
-  onCreate: (kind: "channel" | "dm", title: string) => Promise<void>;
+  onCreate: (kind: "channel" | "dm", title: string, workingDir?: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [workingDir, setWorkingDir] = useState("");
   const label = kind === "channel" ? "New channel" : "New DM";
 
   if (!open) {
@@ -125,14 +202,15 @@ function RoomForm({
 
   return (
     <form
-      className="flex gap-1 px-2 py-1"
+      className="space-y-1 px-2 py-1"
       onSubmit={(event) => {
         event.preventDefault();
         const next = title.trim();
         if (!next) return;
-        void onCreate(kind, next)
+        void onCreate(kind, next, workingDir)
           .then(() => {
             setTitle("");
+            setWorkingDir("");
             setOpen(false);
           })
           .catch(() => undefined);
@@ -146,6 +224,16 @@ function RoomForm({
         aria-label={label}
         className="w-full rounded border border-line bg-ink px-2 py-1 text-sm"
       />
+      <input
+        value={workingDir}
+        onChange={(event) => setWorkingDir(event.target.value)}
+        placeholder="Working directory (optional)"
+        aria-label="Working directory"
+        className="w-full rounded border border-line bg-ink px-2 py-1 text-sm"
+      />
+      <button type="submit" className="w-full rounded bg-signal px-2 py-1 text-xs font-medium text-ink">
+        Create
+      </button>
     </form>
   );
 }

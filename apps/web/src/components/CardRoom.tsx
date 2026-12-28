@@ -1,25 +1,30 @@
 import { useEffect, useState } from "react";
-import { api, type Card } from "../api";
+import { api, type Card, type Room, type WorkflowColumn } from "../api";
 import { ChatPane } from "./ChatPane";
 import { ReviewPanel } from "./ReviewPanel";
 
-const STATUSES = [
-  ["backlog", "Backlog"],
-  ["in_progress", "In Progress"],
-  ["review", "Review"],
-  ["done", "Done"],
-] as const;
-
-export function CardRoom({ cardId, onBack }: { cardId: string; onBack: () => void }) {
+export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack: () => void; onDeleted: () => void }) {
   const [card, setCard] = useState<Card | null>(null);
+  const [room, setRoom] = useState<Room | null>(null);
+  const [columns, setColumns] = useState<WorkflowColumn[]>([]);
+  const [workingDir, setWorkingDir] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [reviewToken, setReviewToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     api<Card>(`/api/cards/${cardId}`)
-      .then((next) => {
-        if (!cancelled) setCard(next);
+      .then(async (next) => {
+        if (cancelled) return;
+        setCard(next);
+        const [nextRoom, workflow] = await Promise.all([
+          api<Room>(`/api/rooms/${next.roomId}`),
+          api<WorkflowColumn[]>(`/api/projects/${next.projectId}/workflow`),
+        ]);
+        if (cancelled) return;
+        setRoom(nextRoom);
+        setWorkingDir(nextRoom.workingDir ?? "");
+        setColumns(workflow);
       })
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load the card");
@@ -55,13 +60,48 @@ export function CardRoom({ cardId, onBack }: { cardId: string; onBack: () => voi
               onChange={(event) => void changeStatus(event.target.value)}
               className="max-w-[11rem] rounded border border-line bg-ink px-2 py-1 text-sm text-paper"
             >
-              {STATUSES.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
+              {(columns.length > 0 ? columns : [{ key: card.status, label: card.status }]).map((column) => (
+                <option key={column.key} value={column.key}>
+                  {column.label}
                 </option>
               ))}
             </select>
           </label>
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!room) return;
+              void api<Room>(`/api/rooms/${room.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({ workingDir: workingDir.trim() || null }),
+              }).then((updated) => {
+                setRoom(updated);
+                setWorkingDir(updated.workingDir ?? "");
+              });
+            }}
+          >
+            <input
+              value={workingDir}
+              onChange={(event) => setWorkingDir(event.target.value)}
+              placeholder="Working directory"
+              aria-label="Card room working directory"
+              className="w-40 rounded border border-line bg-ink px-2 py-1 text-xs"
+            />
+            <button type="submit" className="text-xs text-muted">
+              Save dir
+            </button>
+          </form>
+          <button
+            type="button"
+            className="text-xs text-deny"
+            onClick={() => {
+              if (!room || !window.confirm(`Delete card room "${card.title}"?`)) return;
+              void api(`/api/rooms/${room.id}`, { method: "DELETE" }).then(onDeleted);
+            }}
+          >
+            Delete room
+          </button>
         </header>
         <p className="border-b border-line px-4 py-2 font-mono text-[11px] break-all text-muted">
           {card.branchName} · {card.worktreePath}

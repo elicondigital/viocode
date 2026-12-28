@@ -1,11 +1,34 @@
 import type Database from "better-sqlite3";
 
 const SQL = `
+CREATE TABLE IF NOT EXISTS organizations (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  invite_code TEXT NOT NULL,
+  created_by_user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS organization_members (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS organization_members_org ON organization_members(organization_id);
+CREATE INDEX IF NOT EXISTS organization_members_user ON organization_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_members_org_user ON organization_members(organization_id, user_id);
+
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   organization_id TEXT,
   name TEXT NOT NULL,
-  slug TEXT NOT NULL UNIQUE,
+  slug TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   repo_root TEXT,
   git_provider TEXT,
@@ -14,6 +37,19 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS board_columns (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  color TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS board_columns_project ON board_columns(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS board_columns_project_key ON board_columns(project_id, key);
 
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
@@ -44,6 +80,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   title TEXT NOT NULL,
   card_id TEXT REFERENCES cards(id),
   participant_ids TEXT NOT NULL DEFAULT '[]',
+  working_dir TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -96,7 +133,8 @@ CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id
 
 CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL UNIQUE,
+  organization_id TEXT,
+  kind TEXT NOT NULL,
   label TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   encrypted_secret TEXT,
@@ -108,8 +146,9 @@ CREATE TABLE IF NOT EXISTS provider_configs (
 
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
+  organization_id TEXT,
   name TEXT NOT NULL,
-  handle TEXT NOT NULL UNIQUE,
+  handle TEXT NOT NULL,
   provider TEXT NOT NULL,
   model TEXT,
   instructions TEXT NOT NULL DEFAULT '',
@@ -130,6 +169,7 @@ CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
 
 CREATE TABLE IF NOT EXISTS agent_memories (
   id TEXT PRIMARY KEY,
+  organization_id TEXT,
   agent_id TEXT REFERENCES agents(id),
   project_id TEXT REFERENCES projects(id),
   scope TEXT NOT NULL DEFAULT 'agent',
@@ -145,6 +185,7 @@ CREATE TABLE IF NOT EXISTS agent_memories (
 
 CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
 CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
+CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
 
 CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY,
@@ -164,9 +205,11 @@ CREATE TABLE IF NOT EXISTS review_comments (
 CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
 
 CREATE TABLE IF NOT EXISTS app_settings (
-  key TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL DEFAULT '',
+  key TEXT NOT NULL,
   value TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (organization_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -177,6 +220,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member',
+  active_organization_id TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -253,16 +297,177 @@ CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
 CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
 `;
 
+const DEFAULT_COLUMNS = [
+  { key: "backlog", label: "Backlog", color: "muted" },
+  { key: "in_progress", label: "In Progress", color: "info" },
+  { key: "review", label: "Review", color: "hold" },
+  { key: "done", label: "Done", color: "ok" },
+] as const;
+
+function tableSql(sqlite: Database.Database, table: string): string {
+  const row = sqlite.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table) as
+    | { sql: string }
+    | undefined;
+  return row?.sql ?? "";
+}
+
+function columnNames(sqlite: Database.Database, table: string): string[] {
+  return (sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((item) => item.name);
+}
+
 function ensureColumn(sqlite: Database.Database, table: string, column: string, ddl: string): void {
-  const columns = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!columns.some((item) => item.name === column)) sqlite.exec(ddl);
+  if (!columnNames(sqlite, table).includes(column)) sqlite.exec(ddl);
+}
+
+function rebuildTable(sqlite: Database.Database, table: string, createSql: string, columns: string[]): void {
+  const existing = columnNames(sqlite, table);
+  const copy = columns.filter((column) => existing.includes(column));
+  sqlite.exec(`ALTER TABLE ${table} RENAME TO ${table}_old`);
+  sqlite.exec(createSql);
+  if (copy.length > 0) {
+    sqlite.exec(`INSERT INTO ${table} (${copy.join(", ")}) SELECT ${copy.join(", ")} FROM ${table}_old`);
+  }
+  sqlite.exec(`DROP TABLE ${table}_old`);
+}
+
+function seedBoardColumns(sqlite: Database.Database): void {
+  const projects = sqlite.prepare(`SELECT id FROM projects`).all() as Array<{ id: string }>;
+  const existing = sqlite.prepare(`SELECT project_id FROM board_columns`);
+  const have = new Set((existing.all() as Array<{ project_id: string }>).map((row) => row.project_id));
+  const insert = sqlite.prepare(
+    `INSERT INTO board_columns (id, project_id, key, label, position, color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const now = Date.now();
+  for (const project of projects) {
+    if (have.has(project.id)) continue;
+    DEFAULT_COLUMNS.forEach((column, index) => {
+      insert.run(`bcl_${project.id}_${column.key}`, project.id, column.key, column.label, index, column.color, now);
+    });
+  }
 }
 
 export function migrate(sqlite: Database.Database): void {
+  sqlite.pragma("foreign_keys = OFF");
   sqlite.exec(SQL);
+
   ensureColumn(sqlite, "cards", "pull_request_status", "ALTER TABLE cards ADD COLUMN pull_request_status TEXT");
   ensureColumn(sqlite, "cards", "external_tracker", "ALTER TABLE cards ADD COLUMN external_tracker TEXT");
   ensureColumn(sqlite, "cards", "external_url", "ALTER TABLE cards ADD COLUMN external_url TEXT");
   ensureColumn(sqlite, "review_comments", "author_id", "ALTER TABLE review_comments ADD COLUMN author_id TEXT");
   ensureColumn(sqlite, "review_comments", "external_id", "ALTER TABLE review_comments ADD COLUMN external_id TEXT");
+  ensureColumn(sqlite, "rooms", "working_dir", "ALTER TABLE rooms ADD COLUMN working_dir TEXT");
+  ensureColumn(sqlite, "projects", "organization_id", "ALTER TABLE projects ADD COLUMN organization_id TEXT");
+  ensureColumn(sqlite, "agents", "organization_id", "ALTER TABLE agents ADD COLUMN organization_id TEXT");
+  ensureColumn(sqlite, "provider_configs", "organization_id", "ALTER TABLE provider_configs ADD COLUMN organization_id TEXT");
+  ensureColumn(sqlite, "agent_memories", "organization_id", "ALTER TABLE agent_memories ADD COLUMN organization_id TEXT");
+  ensureColumn(sqlite, "users", "active_organization_id", "ALTER TABLE users ADD COLUMN active_organization_id TEXT");
+
+  const projectsSql = tableSql(sqlite, "projects");
+  if (projectsSql.includes("slug TEXT NOT NULL UNIQUE") || projectsSql.includes("slug TEXT UNIQUE")) {
+    rebuildTable(
+      sqlite,
+      "projects",
+      `CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        organization_id TEXT,
+        name TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        repo_root TEXT,
+        git_provider TEXT,
+        git_remote TEXT,
+        issue_tracker TEXT NOT NULL DEFAULT 'native',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      [
+        "id",
+        "organization_id",
+        "name",
+        "slug",
+        "description",
+        "repo_root",
+        "git_provider",
+        "git_remote",
+        "issue_tracker",
+        "created_at",
+        "updated_at",
+      ],
+    );
+  }
+  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug)`);
+
+  const agentsSql = tableSql(sqlite, "agents");
+  if (agentsSql.includes("handle TEXT NOT NULL UNIQUE") || agentsSql.includes("handle TEXT UNIQUE")) {
+    rebuildTable(
+      sqlite,
+      "agents",
+      `CREATE TABLE agents (
+        id TEXT PRIMARY KEY,
+        organization_id TEXT,
+        name TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT,
+        instructions TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      ["id", "organization_id", "name", "handle", "provider", "model", "instructions", "created_at", "updated_at"],
+    );
+  }
+  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle)`);
+
+  const providersSql = tableSql(sqlite, "provider_configs");
+  if (providersSql.includes("kind TEXT NOT NULL UNIQUE") || providersSql.includes("kind TEXT UNIQUE")) {
+    rebuildTable(
+      sqlite,
+      "provider_configs",
+      `CREATE TABLE provider_configs (
+        id TEXT PRIMARY KEY,
+        organization_id TEXT,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        encrypted_secret TEXT,
+        base_url TEXT,
+        model TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      [
+        "id",
+        "organization_id",
+        "kind",
+        "label",
+        "enabled",
+        "encrypted_secret",
+        "base_url",
+        "model",
+        "created_at",
+        "updated_at",
+      ],
+    );
+  }
+  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind)`);
+
+  const settingsSql = tableSql(sqlite, "app_settings");
+  if (!columnNames(sqlite, "app_settings").includes("organization_id") || settingsSql.includes("key TEXT PRIMARY KEY")) {
+    rebuildTable(
+      sqlite,
+      "app_settings",
+      `CREATE TABLE app_settings (
+        organization_id TEXT NOT NULL DEFAULT '',
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (organization_id, key)
+      )`,
+      ["organization_id", "key", "value", "updated_at"],
+    );
+  }
+
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id)`);
+  seedBoardColumns(sqlite);
+  sqlite.pragma("foreign_keys = ON");
 }

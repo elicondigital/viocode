@@ -16,6 +16,7 @@ import type { RunnerRegistry } from "./runner-registry.js";
 import type { Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 import { ensureApprovalRequest } from "./factory.js";
+import { tenantStorage } from "./tenant.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
 
@@ -44,8 +45,31 @@ export async function startAgentRuns(options: {
   materializeWorktrees: boolean;
   decryptEnv: (agentId: string) => Promise<Record<string, string>>;
   runners?: RunnerRegistry;
+  organizationId?: string;
 }): Promise<void> {
-  const tasks = options.targets.map((target) => runAdapter(options, target));
+  const runAll = () => Promise.all(options.targets.map((target) => runAdapter(options, target)));
+  const tasks = options.organizationId
+    ? [
+        tenantStorage.run(
+          {
+            organization: {
+              id: options.organizationId,
+              name: "",
+              slug: "",
+              kind: "personal",
+              inviteCode: null,
+              createdByUserId: "",
+              memberCount: 0,
+              role: "member",
+              createdAt: "",
+              updatedAt: "",
+            },
+            role: "member",
+          },
+          runAll,
+        ),
+      ]
+    : [runAll()];
   if (options.sync) await Promise.all(tasks);
   else {
     void Promise.all(tasks).catch((error: unknown) => {
@@ -68,6 +92,7 @@ async function runAdapter(
     materializeWorktrees: boolean;
     decryptEnv: (agentId: string) => Promise<Record<string, string>>;
     runners?: RunnerRegistry;
+    organizationId?: string;
   },
   target: RunTarget,
 ): Promise<void> {
@@ -100,15 +125,16 @@ async function runAdapter(
 
   const project = await options.store.getProject(options.room.projectId);
   const card = options.room.cardId ? await options.store.getCard(options.room.cardId) : null;
+  const effectiveRepo = options.room.workingDir || project?.repoRoot || null;
   const remoteRunner =
     isLocalCliAdapter(adapterId) && options.runners
-      ? options.runners.findMatch(adapterId, project?.repoRoot)
+      ? options.runners.findMatch(adapterId, effectiveRepo)
       : null;
-  let cwd: string | undefined;
-  if (!remoteRunner && options.materializeWorktrees && project?.repoRoot && card) {
+  let cwd: string | undefined = !remoteRunner && effectiveRepo ? effectiveRepo : undefined;
+  if (!remoteRunner && options.materializeWorktrees && effectiveRepo && card) {
     try {
-      if (await options.worktrees.isGitRepo(project.repoRoot)) {
-        cwd = await options.worktrees.ensureWorktree(project.repoRoot, card);
+      if (await options.worktrees.isGitRepo(effectiveRepo)) {
+        cwd = await options.worktrees.ensureWorktree(effectiveRepo, card);
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Could not create the card worktree.";
@@ -125,8 +151,12 @@ async function runAdapter(
   }
 
   const memories = target.agent
-    ? await options.memory.search(options.prompt, { agentId: target.agent.id, projectId: options.room.projectId }, 6)
-    : await options.memory.search(options.prompt, { projectId: options.room.projectId }, 6);
+    ? await options.memory.search(
+        options.prompt,
+        { agentId: target.agent.id, projectId: options.room.projectId, organizationId: options.organizationId },
+        6,
+      )
+    : await options.memory.search(options.prompt, { projectId: options.room.projectId, organizationId: options.organizationId }, 6);
   const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
 
   try {
@@ -138,7 +168,7 @@ async function runAdapter(
           runId: run.id,
           room: options.room,
           card,
-          projectRepo: repoPathForRunner(project?.repoRoot, remoteRunner.repos),
+          projectRepo: repoPathForRunner(effectiveRepo, remoteRunner.repos),
           prompt: options.prompt,
           instructions: target.agent?.instructions,
           memories: memories.map((item) => item.text),
@@ -267,6 +297,7 @@ async function runAdapter(
     if (target.agent && result.output.trim()) {
       await options.memory.add({
         agentId: target.agent.id,
+        organizationId: options.organizationId ?? project?.organizationId ?? null,
         projectId: options.room.projectId,
         scope: "agent",
         text: `Run ${run.id}: ${result.output.slice(0, 500)}`,

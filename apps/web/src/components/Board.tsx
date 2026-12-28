@@ -1,28 +1,62 @@
 import { useEffect, useState } from "react";
-import { api, type Board as BoardData, type Card, type Project } from "../api";
+import { api, type Board as BoardData, type Card, type Project, type WorkflowColumn } from "../api";
 
 const COLUMN_ACCENT: Record<string, string> = {
   backlog: "bg-muted",
+  muted: "bg-muted",
   in_progress: "bg-info",
+  info: "bg-info",
   review: "bg-hold",
+  hold: "bg-hold",
   done: "bg-ok",
+  ok: "bg-ok",
 };
 
-export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (card: Card) => void }) {
+export function Board({
+  project,
+  projects,
+  onOpenCard,
+  onSelectProject,
+  onCreateProject,
+  onProject,
+}: {
+  project: Project | null;
+  projects: Project[];
+  onOpenCard: (card: Card) => void;
+  onSelectProject: (projectId: string) => void;
+  onCreateProject: (name: string, repoRoot: string) => Promise<void>;
+  onProject: (project: Project) => void;
+}) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newRepo, setNewRepo] = useState("");
+  const [repoRoot, setRepoRoot] = useState(project?.repoRoot ?? "");
+  const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [columns, setColumns] = useState<WorkflowColumn[]>([]);
 
   async function load() {
+    if (!project) {
+      setBoard(null);
+      setColumns([]);
+      setError(null);
+      return;
+    }
     setBoard(await api<BoardData>(`/api/projects/${project.id}/board`));
+    setColumns(await api<WorkflowColumn[]>(`/api/projects/${project.id}/workflow`));
+    setError(null);
   }
 
   useEffect(() => {
+    setRepoRoot(project?.repoRoot ?? "");
     void load().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load the board"));
-  }, [project.id]);
+  }, [project?.id]);
 
   async function createCard() {
+    if (!project) return;
     const next = title.trim();
     if (!next) return;
     await api("/api/cards", {
@@ -37,53 +71,138 @@ export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (
     <section className="flex h-full min-h-0 min-w-0 flex-col">
       <header className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-5 py-4">
         <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Kanban</div>
-          <h1 className="text-xl font-semibold tracking-tight">{project.name}</h1>
-          {project.description ? <p className="mt-1 max-w-xl text-sm text-muted">{project.description}</p> : null}
+          <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Boards</div>
+          <h1 className="text-xl font-semibold tracking-tight">{project?.name ?? "No board selected"}</h1>
+          {project?.description ? <p className="mt-1 max-w-xl text-sm text-muted">{project.description}</p> : null}
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-        {project.issueTracker === "jira" ? (
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => {
-              setSyncing(true);
-              void api(`/api/projects/${project.id}/sync`, { method: "POST" })
-                .then(() => load())
-                .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
-                .finally(() => setSyncing(false));
-            }}
-            className="rounded border border-signal px-3 py-2 text-sm text-signal disabled:opacity-50"
+          <select
+            value={project?.id ?? ""}
+            onChange={(event) => onSelectProject(event.target.value)}
+            aria-label="Board"
+            className="rounded border border-line bg-panel px-3 py-2 text-sm"
           >
-            {syncing ? "Syncing" : "Sync Now"}
+            {projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={() => setCreating((value) => !value)} className="rounded border border-line px-3 py-2 text-sm">
+            New board
           </button>
-        ) : null}
-        <form
-          className="flex w-full gap-2 sm:w-auto"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void createCard().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the card"));
-          }}
-        >
-          <input
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="New card title"
-            aria-label="New card title"
-            className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-2 text-sm sm:w-64 sm:flex-none"
-          />
-          <button type="submit" className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink">
-            Add card
-          </button>
-        </form>
+          {project ? (
+            <button type="button" onClick={() => setWorkflowOpen((value) => !value)} className="rounded border border-line px-3 py-2 text-sm">
+              Workflow
+            </button>
+          ) : null}
+          {project?.issueTracker === "jira" ? (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => {
+                if (!project) return;
+                setSyncing(true);
+                void api(`/api/projects/${project.id}/sync`, { method: "POST" })
+                  .then(() => load())
+                  .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
+                  .finally(() => setSyncing(false));
+              }}
+              className="rounded border border-signal px-3 py-2 text-sm text-signal disabled:opacity-50"
+            >
+              {syncing ? "Syncing" : "Sync Now"}
+            </button>
+          ) : null}
+          {project ? (
+            <form
+              className="flex w-full gap-2 sm:w-auto"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void createCard().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the card"));
+              }}
+            >
+              <input
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder="New card title"
+                aria-label="New card title"
+                className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-2 text-sm sm:w-64 sm:flex-none"
+              />
+              <button type="submit" className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink">
+                Add card
+              </button>
+            </form>
+          ) : null}
         </div>
       </header>
+      {creating ? (
+        <form
+          className="flex flex-wrap gap-2 border-b border-line px-5 py-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void onCreateProject(newName, newRepo)
+              .then(() => {
+                setNewName("");
+                setNewRepo("");
+                setCreating(false);
+              })
+              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the board"));
+          }}
+        >
+          <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Board name" aria-label="Board name" className="rounded border border-line bg-panel px-3 py-2 text-sm" />
+          <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Working directory" aria-label="Board working directory" className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-2 text-sm" />
+          <button type="submit" className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink">
+            Create board
+          </button>
+        </form>
+      ) : null}
+      {project ? (
+        <form
+          className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void api<Project>(`/api/projects/${project.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ repoRoot: repoRoot.trim() || null }),
+            })
+              .then(onProject)
+              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not update the working directory"));
+          }}
+        >
+          <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Working directory</span>
+          <input
+            value={repoRoot}
+            onChange={(event) => setRepoRoot(event.target.value)}
+            placeholder="Project repository path"
+            aria-label="Project working directory"
+            className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-1.5 text-sm"
+          />
+          <button type="submit" className="rounded border border-line px-3 py-1.5 text-sm">
+            Save
+          </button>
+        </form>
+      ) : null}
+      {workflowOpen && project ? (
+        <WorkflowEditor
+          columns={columns}
+          onSave={async (next) => {
+            const saved = await api<WorkflowColumn[]>(`/api/projects/${project.id}/workflow`, {
+              method: "PUT",
+              body: JSON.stringify({ columns: next }),
+            });
+            setColumns(saved);
+            await load();
+            setWorkflowOpen(false);
+          }}
+        />
+      ) : null}
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
+      {!project ? <p className="px-5 py-4 text-sm text-muted">No board in this workspace yet. Create one to get started.</p> : null}
       <div className="flex min-h-0 flex-1 gap-3 overflow-auto p-4">
         {(board?.columns ?? []).map((column) => (
           <div key={column.id} className="flex w-72 shrink-0 flex-col rounded border border-line bg-panel/60">
             <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-              <span className={`h-2 w-2 rounded-full ${COLUMN_ACCENT[column.id] ?? "bg-muted"}`} />
+              <span className={`h-2 w-2 rounded-full ${COLUMN_ACCENT[column.color ?? column.id] ?? "bg-muted"}`} />
               <h2 className="text-sm font-medium">{column.title}</h2>
               <span className="ml-auto font-mono text-[11px] text-muted">{column.cards.length}</span>
             </div>
@@ -105,5 +224,99 @@ export function Board({ project, onOpenCard }: { project: Project; onOpenCard: (
         ))}
       </div>
     </section>
+  );
+}
+
+function WorkflowEditor({
+  columns,
+  onSave,
+}: {
+  columns: WorkflowColumn[];
+  onSave: (columns: Array<{ id?: string; key: string; label: string; color?: string | null }>) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(columns);
+  const [label, setLabel] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(columns);
+  }, [columns]);
+
+  function move(index: number, delta: number) {
+    const next = [...draft];
+    const target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    const [item] = next.splice(index, 1);
+    if (!item) return;
+    next.splice(target, 0, item);
+    setDraft(next);
+  }
+
+  return (
+    <div className="border-b border-line px-5 py-3">
+      <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Workflow</div>
+      <ul className="mt-2 space-y-2">
+        {draft.map((column, index) => (
+          <li key={column.id} className="flex flex-wrap items-center gap-2">
+            <input
+              value={column.label}
+              onChange={(event) => setDraft((rows) => rows.map((row) => (row.id === column.id ? { ...row, label: event.target.value } : row)))}
+              className="rounded border border-line bg-ink px-2 py-1 text-sm"
+              aria-label={`${column.key} label`}
+            />
+            <span className="font-mono text-[11px] text-muted">{column.key}</span>
+            <button type="button" onClick={() => move(index, -1)} className="text-xs text-muted">
+              Left
+            </button>
+            <button type="button" onClick={() => move(index, 1)} className="text-xs text-muted">
+              Right
+            </button>
+            <button
+              type="button"
+              onClick={() => setDraft((rows) => rows.filter((row) => row.id !== column.id))}
+              className="text-xs text-deny"
+              disabled={draft.length <= 1}
+            >
+              Delete
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="mt-2 flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const nextLabel = label.trim();
+          if (!nextLabel) return;
+          const key = nextLabel
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .replace(/^[^a-z]+/, "col_");
+          setDraft((rows) => [
+            ...rows,
+            { id: `new_${key}`, projectId: rows[0]?.projectId ?? "", key: key || "column", label: nextLabel, position: rows.length, color: null, createdAt: "" },
+          ]);
+          setLabel("");
+        }}
+      >
+        <input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="New status" className="rounded border border-line bg-ink px-2 py-1 text-sm" />
+        <button type="submit" className="rounded border border-line px-2 py-1 text-sm">
+          Add status
+        </button>
+      </form>
+      <button
+        type="button"
+        className="mt-3 rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink"
+        onClick={() =>
+          void onSave(draft.map((column) => ({ id: column.id.startsWith("new_") ? undefined : column.id, key: column.key, label: column.label, color: column.color }))).catch(
+            (reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save workflow"),
+          )
+        }
+      >
+        Save workflow
+      </button>
+      {error ? <p className="mt-2 text-sm text-deny">{error}</p> : null}
+    </div>
   );
 }
