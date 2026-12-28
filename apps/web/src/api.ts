@@ -16,6 +16,7 @@ import type {
   SavedMessage,
   OrganizationMember,
   Project,
+  ProjectAgentRole,
   ProjectGitIntegration,
   ProjectJiraConfig,
   ProviderConfig,
@@ -42,6 +43,7 @@ export type {
   ReviewComment,
   ApprovalRequest,
   AuthSessionInfo,
+  ProjectAgentRole,
   ProjectGitIntegration,
   ProjectJiraConfig,
   UserAccount,
@@ -115,7 +117,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export async function uploadFile(path: string, form: FormData): Promise<MessageAttachment> {
+export async function uploadForm<T>(path: string, form: FormData): Promise<T> {
   const token = localStorage.getItem("viocode.bearerToken");
   const organizationId = localStorage.getItem("viocode.organizationId");
   const response = await fetch(`${apiBase()}${path}`, {
@@ -131,7 +133,11 @@ export async function uploadFile(path: string, form: FormData): Promise<MessageA
     const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
     throw new ApiError(body?.error?.message ?? response.statusText);
   }
-  return (await response.json()) as MessageAttachment;
+  return (await response.json()) as T;
+}
+
+export async function uploadFile(path: string, form: FormData): Promise<MessageAttachment> {
+  return uploadForm<MessageAttachment>(path, form);
 }
 
 export function mediaUrl(path: string): string {

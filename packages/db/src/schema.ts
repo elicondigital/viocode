@@ -199,6 +199,7 @@ export const agents = sqliteTable(
     provider: text("provider").notNull(),
     model: text("model"),
     instructions: text("instructions").notNull().default(""),
+    avatarUrl: text("avatar_url"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
@@ -228,11 +229,15 @@ export const agentMemories = sqliteTable(
     agentId: text("agent_id").references(() => agents.id),
     projectId: text("project_id").references(() => projects.id),
     scope: text("scope").notNull().default("agent"),
+    tier: text("tier").notNull().default("memory"),
     text: text("text").notNull(),
     tags: text("tags").notNull().default("[]"),
     metadata: text("metadata").notNull().default("{}"),
     sourceRoomId: text("source_room_id"),
     sourceCardId: text("source_card_id"),
+    contributorType: text("contributor_type"),
+    contributorId: text("contributor_id"),
+    contributorName: text("contributor_name"),
     embedding: text("embedding"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
@@ -241,6 +246,30 @@ export const agentMemories = sqliteTable(
     index("agent_memories_agent").on(table.agentId),
     index("agent_memories_project").on(table.projectId),
     index("agent_memories_org").on(table.organizationId),
+    index("agent_memories_tier").on(table.tier),
+  ],
+);
+
+export const projectAgentRoles = sqliteTable(
+  "project_agent_roles",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id),
+    role: text("role").notNull(),
+    responsibilities: text("responsibilities").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("project_agent_roles_project").on(table.projectId),
+    index("project_agent_roles_agent").on(table.agentId),
+    uniqueIndex("project_agent_roles_project_agent").on(table.projectId, table.agentId),
   ],
 );
 
@@ -451,6 +480,7 @@ export const sqliteSchema = {
   agents,
   agentEnvVars,
   agentMemories,
+  projectAgentRoles,
   reviewComments,
   appSettings,
   users,

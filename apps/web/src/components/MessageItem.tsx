@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, mediaUrl, type Message } from "../api";
+import { AgentAvatar, RolePill } from "./AgentAvatar";
 import { MarkdownBody } from "./MarkdownBody";
 
 const EMOJIS = ["👍", "🚀", "❤️", "👀", "🎉", "🔥", "✅", "😂"];
@@ -8,10 +9,14 @@ export function MessageItem({
   message,
   onReply,
   onChanged,
+  avatarUrl,
+  role,
 }: {
   message: Message;
   onReply?: (message: Message) => void;
   onChanged?: (message: Message) => void;
+  avatarUrl?: string | null;
+  role?: string | null;
 }) {
   const [picker, setPicker] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -64,8 +69,10 @@ export function MessageItem({
           {message.saved ? "Saved" : "Save"}
         </ToolbarButton>
       </div>
-      <div className="flex items-baseline gap-2">
+      <div className="flex items-center gap-2">
+        {message.authorType === "agent" ? <AgentAvatar name={message.authorName} avatarUrl={avatarUrl} size={22} /> : null}
         <span className="text-sm font-medium">{message.authorName}</span>
+        {message.authorType === "agent" ? <RolePill role={role} /> : null}
         <time className="font-mono text-[11px] text-muted">{formatTime(message.createdAt)}</time>
       </div>
       {message.body ? <MarkdownBody body={message.body} muted={message.authorType === "system"} /> : null}

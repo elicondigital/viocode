@@ -15,7 +15,9 @@ import type { MemoryStore } from "./memory.js";
 import type { RunnerRegistry } from "./runner-registry.js";
 import type { Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
+import { composeAgentInstructions, MAX_AGENT_HOPS, mentionedAgentHandles } from "./agent-context.js";
 import { ensureApprovalRequest } from "./factory.js";
+import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
 import { tenantStorage } from "./tenant.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
@@ -47,6 +49,7 @@ export async function startAgentRuns(options: {
   runners?: RunnerRegistry;
   organizationId?: string;
   parentMessageId?: string | null;
+  hopDepth?: number;
 }): Promise<void> {
   const runAll = () => Promise.all(options.targets.map((target) => runAdapter(options, target)));
   const tasks = options.organizationId
@@ -95,6 +98,8 @@ async function runAdapter(
     runners?: RunnerRegistry;
     organizationId?: string;
     parentMessageId?: string | null;
+    hopDepth?: number;
+    sync: boolean;
   },
   target: RunTarget,
 ): Promise<void> {
@@ -157,13 +162,14 @@ async function runAdapter(
     }
   }
 
-  const memories = target.agent
-    ? await options.memory.search(
-        options.prompt,
-        { agentId: target.agent.id, projectId: options.room.projectId, organizationId: options.organizationId },
-        6,
-      )
-    : await options.memory.search(options.prompt, { projectId: options.room.projectId, organizationId: options.organizationId }, 6);
+  const composed = await composeAgentInstructions({
+    store: options.store,
+    memory: options.memory,
+    agent: target.agent,
+    prompt: options.prompt,
+    projectId: options.room.projectId,
+    organizationId: options.organizationId,
+  });
   const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
 
   try {
@@ -177,8 +183,8 @@ async function runAdapter(
           card,
           projectRepo: repoPathForRunner(effectiveRepo, remoteRunner.repos),
           prompt: options.prompt,
-          instructions: target.agent?.instructions,
-          memories: memories.map((item) => item.text),
+          instructions: composed.instructions,
+          memories: composed.memories,
           env,
           hub: options.hub,
           handle: target.handle,
@@ -195,8 +201,8 @@ async function runAdapter(
             cardId: options.room.cardId ?? undefined,
             cwd,
             streamDelayMs: options.streamDelayMs,
-            instructions: target.agent?.instructions,
-            memories: memories.map((item) => item.text),
+            instructions: composed.instructions,
+            memories: composed.memories,
             env,
             model: target.agent?.model ?? undefined,
           },
@@ -292,12 +298,33 @@ async function runAdapter(
       stepCount: plan?.steps ?? 0,
       tokenCount: plan?.tokens ?? 0,
     });
+    const rawOutput = result.output || "The agent finished without output.";
+    const directives = parseMemoryDirectives(rawOutput);
+    if (target.agent) {
+      for (const directive of directives) {
+        await options.memory.add({
+          agentId: directive.tier === "collective" ? null : target.agent.id,
+          organizationId: options.organizationId ?? project?.organizationId ?? null,
+          projectId: options.room.projectId,
+          scope: directive.tier === "collective" ? "project" : "agent",
+          tier: directive.tier,
+          text: directive.text,
+          tags: ["directive"],
+          sourceRoomId: options.room.id,
+          sourceCardId: options.room.cardId,
+          contributorType: "agent",
+          contributorId: target.agent.id,
+          contributorName: target.agent.name,
+        });
+      }
+    }
+    const displayBody = stripMemoryDirectives(rawOutput, directives);
     const message = await options.store.addMessage({
       roomId: options.room.id,
       authorType: "agent",
       authorId: target.agent?.id ?? adapter.id,
       authorName: target.agent?.name ?? adapter.label,
-      body: result.output || "The agent finished without output.",
+      body: displayBody,
       agentRunId: run.id,
       parentMessageId: options.parentMessageId ?? null,
     });
@@ -314,18 +341,23 @@ async function runAdapter(
       });
       options.hub.publish(options.room.id, { type: "message", message: summary });
     }
-    if (target.agent && result.output.trim()) {
+    if (target.agent && displayBody.trim()) {
       await options.memory.add({
         agentId: target.agent.id,
         organizationId: options.organizationId ?? project?.organizationId ?? null,
         projectId: options.room.projectId,
         scope: "agent",
-        text: `Run ${run.id}: ${result.output.slice(0, 500)}`,
+        tier: "memory",
+        text: `Run ${run.id}: ${displayBody.slice(0, 500)}`,
         tags: ["run"],
         sourceRoomId: options.room.id,
         sourceCardId: options.room.cardId,
+        contributorType: "agent",
+        contributorId: target.agent.id,
+        contributorName: target.agent.name,
       });
     }
+    await delegateMentions(options, target, displayBody);
     options.hub.publish(options.room.id, {
       type: "agent",
       runId: run.id,
@@ -358,6 +390,47 @@ async function runAdapter(
       event: { type: "error", message: detail },
     });
   }
+}
+
+async function delegateMentions(
+  options: {
+    store: Store;
+    hub: RoomHub;
+    registry: AgentRegistry;
+    policy: GuardrailPolicy;
+    room: Room;
+    sync: boolean;
+    streamDelayMs: number;
+    memory: MemoryStore;
+    worktrees: WorktreeManager;
+    materializeWorktrees: boolean;
+    decryptEnv: (agentId: string) => Promise<Record<string, string>>;
+    runners?: RunnerRegistry;
+    organizationId?: string;
+    parentMessageId?: string | null;
+    hopDepth?: number;
+  },
+  target: RunTarget,
+  body: string,
+): Promise<void> {
+  const hopDepth = options.hopDepth ?? 0;
+  if (hopDepth >= MAX_AGENT_HOPS) return;
+  const agents = await options.store.listAgents(options.organizationId);
+  const handles = mentionedAgentHandles(body, agents, target.handle);
+  if (handles.length === 0) return;
+  const targets: RunTarget[] = [];
+  for (const handle of handles) {
+    const agent = agents.find((item) => item.handle === handle) ?? null;
+    if (!agent) continue;
+    targets.push({ adapterId: agent.provider, agent, handle: agent.handle });
+  }
+  if (targets.length === 0) return;
+  await startAgentRuns({
+    ...options,
+    prompt: body,
+    targets,
+    hopDepth: hopDepth + 1,
+  });
 }
 
 export function repoPathForRunner(projectRepo: string | null | undefined, runnerRepos: string[]): string | null {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Board as BoardData, type Card, type Project, type WorkflowColumn } from "../api";
+import { AgentAvatar, RolePill } from "./AgentAvatar";
 
 const COLUMN_ACCENT: Record<string, string> = {
   backlog: "bg-muted",
@@ -230,6 +231,13 @@ export function Board({
                       <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.externalKey}</span>
                     ) : null}
                     <span className="rounded-full border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.branchName}</span>
+                    {(card.agents ?? []).map((agent) => (
+                      <span key={agent.id} className="inline-flex items-center gap-1 rounded-full border border-line bg-panel px-1 py-0.5">
+                        <AgentAvatar name={agent.name} avatarUrl={agent.avatarUrl} size={16} />
+                        <span className="font-mono text-[10px] text-muted">@{agent.handle}</span>
+                        <RolePill role={agent.role} />
+                      </span>
+                    ))}
                   </div>
                 </button>
               ))}

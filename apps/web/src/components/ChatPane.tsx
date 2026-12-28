@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { api, roomSocket, type Message, type SocketPayload } from "../api";
+import { api, roomSocket, type AgentProfile, type Message, type ProjectAgentRole, type Room, type SocketPayload } from "../api";
 import { AgentActivity, type LiveAgent } from "./AgentActivity";
 import { Composer } from "./Composer";
 import { MessageItem } from "./MessageItem";
@@ -12,6 +12,8 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
   const [threadTick, setThreadTick] = useState(0);
   const [live, setLive] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
+  const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
   const scroller = useRef<HTMLDivElement | null>(null);
   const onActivityRef = useRef(onActivity);
   onActivityRef.current = onActivity;
@@ -30,6 +32,17 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load messages");
       });
+    api<AgentProfile[]>("/api/agent-profiles")
+      .then((rows) => {
+        if (!cancelled) setProfiles(rows);
+      })
+      .catch(() => undefined);
+    api<Room>(`/api/rooms/${roomId}`)
+      .then((room) => api<ProjectAgentRole[]>(`/api/projects/${room.projectId}/agent-roles`))
+      .then((rows) => {
+        if (!cancelled) setRoles(rows);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -58,21 +71,27 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
     setMessages((current) => current.map((item) => (item.id === next.id ? { ...item, ...next } : item)));
   }
 
-  const roomAgents = agents.filter((agent) => !agent.parentMessageId);
+  const roomAgents = agents.filter((agent) => !agent.parentMessageId).map((agent) => decorateLiveAgent(agent, profiles, roles));
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div ref={scroller} className="min-h-0 flex-1 space-y-2 overflow-auto px-4 py-4">
           {messages.length === 0 && roomAgents.length === 0 ? <p className="text-sm text-muted">No messages yet.</p> : null}
-          {messages.map((message) => (
-            <MessageItem
-              key={message.id}
-              message={message}
-              onReply={(item) => setThreadId(item.parentMessageId ?? item.id)}
-              onChanged={patchMessage}
-            />
-          ))}
+          {messages.map((message) => {
+            const profile = profiles.find((item) => item.id === message.authorId);
+            const role = roles.find((item) => item.agentId === message.authorId);
+            return (
+              <MessageItem
+                key={message.id}
+                message={message}
+                avatarUrl={profile?.avatarUrl}
+                role={role?.role}
+                onReply={(item) => setThreadId(item.parentMessageId ?? item.id)}
+                onChanged={patchMessage}
+              />
+            );
+          })}
           {roomAgents.map((agent) => (
             <AgentActivity key={agent.runId} agent={agent} />
           ))}
@@ -99,7 +118,9 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
             roomId={roomId}
             messageId={threadId}
             liveTick={threadTick}
-            agents={agents.filter((agent) => agent.parentMessageId === threadId)}
+            agents={agents.filter((agent) => agent.parentMessageId === threadId).map((agent) => decorateLiveAgent(agent, profiles, roles))}
+            profiles={profiles}
+            roles={roles}
             onClose={() => setThreadId(null)}
           />
         </div>
@@ -169,4 +190,10 @@ function applyPayload(
 
 function currentHas(messages: Message[], id: string): boolean {
   return messages.some((item) => item.id === id);
+}
+
+function decorateLiveAgent(agent: LiveAgent, profiles: AgentProfile[], roles: ProjectAgentRole[]): LiveAgent {
+  const profile = profiles.find((item) => item.handle === agent.handle);
+  const role = profile ? roles.find((item) => item.agentId === profile.id) : undefined;
+  return { ...agent, avatarUrl: profile?.avatarUrl ?? null, role: role?.role ?? null };
 }

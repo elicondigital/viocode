@@ -67,8 +67,17 @@ export interface Card {
   pullRequestStatus: string | null;
   externalTracker: IssueTrackerId | null;
   externalUrl: string | null;
+  agents?: CardAgentBadge[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CardAgentBadge {
+  id: string;
+  name: string;
+  handle: string;
+  avatarUrl: string | null;
+  role: string | null;
 }
 
 export interface Room {
@@ -237,6 +246,7 @@ export interface AgentProfile {
   provider: string;
   model: string | null;
   instructions: string;
+  avatarUrl: string | null;
   envVars: AgentEnvVar[];
   createdAt: string;
   updatedAt: string;
@@ -245,18 +255,45 @@ export interface AgentProfile {
 export const MEMORY_SCOPES = ["agent", "project"] as const;
 export type MemoryScope = (typeof MEMORY_SCOPES)[number];
 
+export const MEMORY_TIERS = ["consciousness", "memory", "collective"] as const;
+export type MemoryTier = (typeof MEMORY_TIERS)[number];
+
+export const CONTRIBUTOR_TYPES = ["user", "agent"] as const;
+export type ContributorType = (typeof CONTRIBUTOR_TYPES)[number];
+
 export interface AgentMemory {
   id: string;
   organizationId: string | null;
   agentId: string | null;
   projectId: string | null;
   scope: MemoryScope;
+  tier: MemoryTier;
   text: string;
   tags: string[];
   metadata: Record<string, unknown>;
   sourceRoomId: string | null;
   sourceCardId: string | null;
+  contributorType: ContributorType | null;
+  contributorId: string | null;
+  contributorName: string | null;
   score?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const PROJECT_AGENT_ROLES = ["Coder", "DevOps", "Sysadmin", "Reviewer", "Architect"] as const;
+export type SuggestedProjectAgentRole = (typeof PROJECT_AGENT_ROLES)[number];
+
+export interface ProjectAgentRole {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  agentId: string;
+  role: string;
+  responsibilities: string;
+  agentName: string;
+  agentHandle: string;
+  avatarUrl: string | null;
   createdAt: string;
   updatedAt: string;
 }

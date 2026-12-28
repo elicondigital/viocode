@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AGENT_PROVIDERS } from "./agent.js";
-import { GIT_PROVIDERS, ISSUE_TRACKERS, MEMORY_SCOPES, PROVIDER_KINDS, ROOM_KINDS } from "./models.js";
+import { GIT_PROVIDERS, ISSUE_TRACKERS, MEMORY_SCOPES, MEMORY_TIERS, PROVIDER_KINDS, ROOM_KINDS } from "./models.js";
 
 export const createProjectSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -111,8 +111,13 @@ export const updateAgentSchema = z
     provider: z.enum(AGENT_PROVIDERS).optional(),
     model: z.string().trim().max(120).nullable().optional(),
     instructions: z.string().max(20_000).optional(),
+    avatarUrl: z.string().trim().max(2000).nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
+
+export const setAgentAvatarSchema = z.object({
+  avatarUrl: z.string().trim().min(1).max(2000),
+});
 
 export const upsertEnvVarSchema = z.object({
   key: z
@@ -147,15 +152,31 @@ export const createMemorySchema = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   metadata: z.record(z.unknown()).optional(),
   scope: z.enum(MEMORY_SCOPES).optional(),
+  tier: z.enum(MEMORY_TIERS).optional(),
   projectId: z.string().trim().min(1).nullable().optional(),
   sourceRoomId: z.string().trim().min(1).nullable().optional(),
   sourceCardId: z.string().trim().min(1).nullable().optional(),
 });
 
+export const updateMemorySchema = z
+  .object({
+    text: z.string().trim().min(1).max(8000).optional(),
+    tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+    metadata: z.record(z.unknown()).optional(),
+    tier: z.enum(MEMORY_TIERS).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
+
 export const searchMemorySchema = z.object({
   query: z.string().trim().min(1).max(2000),
   limit: z.number().int().positive().max(50).optional(),
   projectId: z.string().trim().min(1).optional(),
+  tier: z.enum(MEMORY_TIERS).optional(),
+});
+
+export const upsertProjectAgentRoleSchema = z.object({
+  role: z.string().trim().min(1).max(80),
+  responsibilities: z.string().trim().max(2000).optional(),
 });
 
 export const createReviewCommentSchema = z.object({
@@ -263,7 +284,10 @@ export type UpsertEnvVarInput = z.infer<typeof upsertEnvVarSchema>;
 export type UpsertProviderInput = z.infer<typeof upsertProviderSchema>;
 export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;
 export type CreateMemoryInput = z.infer<typeof createMemorySchema>;
+export type UpdateMemoryInput = z.infer<typeof updateMemorySchema>;
 export type SearchMemoryInput = z.infer<typeof searchMemorySchema>;
+export type SetAgentAvatarInput = z.infer<typeof setAgentAvatarSchema>;
+export type UpsertProjectAgentRoleInput = z.infer<typeof upsertProjectAgentRoleSchema>;
 export type CreateReviewCommentInput = z.infer<typeof createReviewCommentSchema>;
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;

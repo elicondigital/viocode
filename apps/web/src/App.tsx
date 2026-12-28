@@ -3,6 +3,7 @@ import { api, type ActiveAgentRun, type AuthSessionInfo, type Card, type Connect
 import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
 import { CardRoom } from "./components/CardRoom";
+import { CollectiveView } from "./components/CollectiveView";
 import { LoginView } from "./components/LoginView";
 import { RoomView } from "./components/RoomView";
 import { SavedView } from "./components/SavedView";
@@ -265,7 +266,8 @@ export function App() {
             }}
           />
         ) : null}
-        {selection.type === "agents" ? <AgentsView /> : null}
+        {selection.type === "agents" ? <AgentsView project={project} /> : null}
+        {selection.type === "collective" ? <CollectiveView /> : null}
         {selection.type === "settings" ? (
           <SettingsView
             project={project}

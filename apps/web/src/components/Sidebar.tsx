@@ -1,5 +1,6 @@
-import { useState } from "react";
-import type { Organization, Project, Room, UserAccount } from "../api";
+import { useEffect, useState, type ReactNode } from "react";
+import { api, type AgentProfile, type Organization, type Project, type ProjectAgentRole, type Room, type UserAccount } from "../api";
+import { AgentAvatar } from "./AgentAvatar";
 
 export type Selection =
   | { type: "board" }
@@ -7,7 +8,8 @@ export type Selection =
   | { type: "room"; roomId: string; kind: "channel" | "dm" }
   | { type: "settings" }
   | { type: "agents" }
-  | { type: "saved" };
+  | { type: "saved" }
+  | { type: "collective" };
 
 interface SidebarProps {
   organization: Organization | null;
@@ -50,6 +52,36 @@ export function Sidebar({
   agentsRunning = 0,
   runnerOnline = false,
 }: SidebarProps) {
+  const [agents, setAgents] = useState<AgentProfile[]>([]);
+  const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refresh() {
+      try {
+        const nextAgents = await api<AgentProfile[]>("/api/agent-profiles");
+        if (!cancelled) setAgents(nextAgents);
+        if (!project) {
+          if (!cancelled) setRoles([]);
+          return;
+        }
+        const nextRoles = await api<ProjectAgentRole[]>(`/api/projects/${project.id}/agent-roles`);
+        if (!cancelled) setRoles(nextRoles);
+      } catch {
+        if (!cancelled) {
+          setAgents([]);
+          setRoles([]);
+        }
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [organization?.id, project?.id, selection]);
+
   return (
     <aside className="flex max-h-[34vh] flex-col overflow-hidden border-b border-line bg-panel md:h-full md:max-h-none md:border-r md:border-b-0">
       <div className="flex items-center justify-between gap-2 px-4 py-3 md:py-4">
@@ -93,6 +125,9 @@ export function Sidebar({
         <Chip active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
           Agents
         </Chip>
+        <Chip active={selection.type === "collective"} onClick={() => onSelect({ type: "collective" })}>
+          Collective
+        </Chip>
         <Chip active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })}>
           Saved
         </Chip>
@@ -107,6 +142,9 @@ export function Sidebar({
           </NavButton>
           <NavButton active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
             Agents
+          </NavButton>
+          <NavButton active={selection.type === "collective"} onClick={() => onSelect({ type: "collective" })}>
+            Collective Consciousness
           </NavButton>
           <NavButton active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })}>
             Saved
@@ -135,15 +173,21 @@ export function Sidebar({
         ))}
         <RoomForm kind="channel" onCreate={onCreateRoom} />
         <Section label="Direct" />
-        {dms.map((room) => (
-          <RoomRow
-            key={room.id}
-            room={room}
-            active={selection.type === "room" && selection.roomId === room.id}
-            onSelect={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
-            onDelete={() => onDeleteRoom(room.id)}
-          />
-        ))}
+        {dms.map((room) => {
+          const agent = matchDmAgent(room.title, agents);
+          const role = agent ? roles.find((item) => item.agentId === agent.id) : undefined;
+          return (
+            <RoomRow
+              key={room.id}
+              room={room}
+              active={selection.type === "room" && selection.roomId === room.id}
+              onSelect={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
+              onDelete={() => onDeleteRoom(room.id)}
+              avatar={agent ? <AgentAvatar name={agent.name} avatarUrl={agent.avatarUrl} size={18} /> : null}
+              role={role?.role ?? null}
+            />
+          );
+        })}
         <RoomForm kind="dm" onCreate={onCreateRoom} />
       </nav>
       <div className="border-t border-line px-4 py-2 md:py-3">
@@ -203,21 +247,32 @@ function NavButton({ active, onClick, children }: { active: boolean; onClick: ()
   );
 }
 
+function matchDmAgent(title: string, agents: AgentProfile[]): AgentProfile | null {
+  const needle = title.trim().replace(/^@/, "").toLowerCase();
+  return agents.find((agent) => agent.handle === needle || agent.name.toLowerCase() === needle) ?? null;
+}
+
 function RoomRow({
   room,
   active,
   onSelect,
   onDelete,
+  avatar,
+  role,
 }: {
   room: Room;
   active: boolean;
   onSelect: () => void;
   onDelete: () => void;
+  avatar?: ReactNode;
+  role?: string | null;
 }) {
   return (
     <div className={`flex items-center gap-1 rounded ${active ? "bg-panel-2" : ""}`}>
-      <button type="button" onClick={onSelect} className={`min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
-        {room.title}
+      <button type="button" onClick={onSelect} className={`flex min-w-0 flex-1 items-center gap-2 truncate px-2 py-1.5 text-left text-sm ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
+        {avatar}
+        <span className="truncate">{room.title}</span>
+        {role ? <span className="font-mono text-[10px] text-muted">{role}</span> : null}
       </button>
       <button
         type="button"

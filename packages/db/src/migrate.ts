@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS agents (
   provider TEXT NOT NULL,
   model TEXT,
   instructions TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -173,11 +174,15 @@ CREATE TABLE IF NOT EXISTS agent_memories (
   agent_id TEXT REFERENCES agents(id),
   project_id TEXT REFERENCES projects(id),
   scope TEXT NOT NULL DEFAULT 'agent',
+  tier TEXT NOT NULL DEFAULT 'memory',
   text TEXT NOT NULL,
   tags TEXT NOT NULL DEFAULT '[]',
   metadata TEXT NOT NULL DEFAULT '{}',
   source_room_id TEXT,
   source_card_id TEXT,
+  contributor_type TEXT,
+  contributor_id TEXT,
+  contributor_name TEXT,
   embedding TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -186,6 +191,22 @@ CREATE TABLE IF NOT EXISTS agent_memories (
 CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
 CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
 CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
+CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
+
+CREATE TABLE IF NOT EXISTS project_agent_roles (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  agent_id TEXT NOT NULL REFERENCES agents(id),
+  role TEXT NOT NULL,
+  responsibilities TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id);
+CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id);
 
 CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY,
@@ -401,6 +422,28 @@ export function migrate(sqlite: Database.Database): void {
   ensureColumn(sqlite, "users", "active_organization_id", "ALTER TABLE users ADD COLUMN active_organization_id TEXT");
   ensureColumn(sqlite, "messages", "parent_message_id", "ALTER TABLE messages ADD COLUMN parent_message_id TEXT");
   sqlite.exec(`CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id)`);
+  ensureColumn(sqlite, "agents", "avatar_url", "ALTER TABLE agents ADD COLUMN avatar_url TEXT");
+  ensureColumn(sqlite, "agent_memories", "tier", "ALTER TABLE agent_memories ADD COLUMN tier TEXT NOT NULL DEFAULT 'memory'");
+  ensureColumn(sqlite, "agent_memories", "contributor_type", "ALTER TABLE agent_memories ADD COLUMN contributor_type TEXT");
+  ensureColumn(sqlite, "agent_memories", "contributor_id", "ALTER TABLE agent_memories ADD COLUMN contributor_id TEXT");
+  ensureColumn(sqlite, "agent_memories", "contributor_name", "ALTER TABLE agent_memories ADD COLUMN contributor_name TEXT");
+  sqlite.exec(`UPDATE agent_memories SET tier = 'memory' WHERE tier IS NULL OR tier = ''`);
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier)`);
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS project_agent_roles (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL,
+      project_id TEXT NOT NULL REFERENCES projects(id),
+      agent_id TEXT NOT NULL REFERENCES agents(id),
+      role TEXT NOT NULL,
+      responsibilities TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id)`);
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id)`);
+  sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id)`);
 
   const projectsSql = tableSql(sqlite, "projects");
   if (projectsSql.includes("slug TEXT NOT NULL UNIQUE") || projectsSql.includes("slug TEXT UNIQUE")) {
@@ -450,10 +493,11 @@ export function migrate(sqlite: Database.Database): void {
         provider TEXT NOT NULL,
         model TEXT,
         instructions TEXT NOT NULL DEFAULT '',
+        avatar_url TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
-      ["id", "organization_id", "name", "handle", "provider", "model", "instructions", "created_at", "updated_at"],
+      ["id", "organization_id", "name", "handle", "provider", "model", "instructions", "avatar_url", "created_at", "updated_at"],
     );
   }
   sqlite.exec(`CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle)`);

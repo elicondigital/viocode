@@ -98,9 +98,19 @@ On execute, the runner creates or reuses `.viocode/worktrees/<card id>` on branc
 
 ## 5. Semantic memory
 
-`agent_memories` stores text, tags, metadata, source room or card, and an embedding JSON blob. `MemoryStore` embeds with OpenAI, Ollama, or a deterministic hash vector. When `QDRANT_URL` is set, vectors are indexed in Qdrant. Otherwise search is cosine similarity in the database, so `npm run dev` stays offline-friendly.
+`agent_memories` stores text, tags, metadata, source room or card, an embedding JSON blob, and a `tier`:
 
-Before a run, the top memories are injected into the prompt. After a profiled run, a short memory is stored. The Agents view can add, delete, and search memories.
+| Tier | Meaning |
+| --- | --- |
+| `consciousness` | Core facts loaded in full on every run for that agent |
+| `memory` | Lookup facts retrieved semantically when they match the prompt |
+| `collective` | Workspace facts shared by every agent and browsable in Collective Consciousness |
+
+`MemoryStore` embeds with OpenAI, Ollama, or a deterministic hash vector. When `QDRANT_URL` is set, vectors are indexed in Qdrant. Otherwise search is cosine similarity in the database, so `npm run dev` stays offline-friendly.
+
+Before a run, Viocode injects the agent Consciousness, matching lookup memories, matching Collective Consciousness, the project roster, and memory directive instructions. Agents can persist facts with `[[MEMORY:CONSCIOUSNESS]]`, `[[MEMORY:STORE]]`, and `[[MEMORY:COLLECTIVE]]`. After a profiled run, a short lookup memory is also stored. The Agents view has a Memory tab, and Collective Consciousness is a top-level workspace view.
+
+Agent profiles can store an `avatar_url`. `project_agent_roles` assigns a role such as Coder or DevOps on a board. When an agent reply mentions another profile `@handle`, that agent is invoked in the same room and thread, with a maximum of 3 agent-to-agent hops.
 
 ## 6. Guarded software factory
 

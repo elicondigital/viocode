@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Message, type ThreadPayload } from "../api";
+import { api, type AgentProfile, type Message, type ProjectAgentRole, type ThreadPayload } from "../api";
 import { AgentActivity, type LiveAgent } from "./AgentActivity";
 import { Composer } from "./Composer";
 import { MessageItem } from "./MessageItem";
@@ -9,12 +9,16 @@ export function ThreadPanel({
   messageId,
   liveTick,
   agents,
+  profiles = [],
+  roles = [],
   onClose,
 }: {
   roomId: string;
   messageId: string;
   liveTick: number;
   agents: LiveAgent[];
+  profiles?: AgentProfile[];
+  roles?: ProjectAgentRole[];
   onClose: () => void;
 }) {
   const [parent, setParent] = useState<Message | null>(null);
@@ -54,9 +58,24 @@ export function ThreadPanel({
       </header>
       <div ref={scroller} className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-3">
         {error ? <p className="text-xs text-deny">{error}</p> : null}
-        {parent ? <MessageItem message={parent} onChanged={patch} /> : <p className="text-sm text-muted">Loading thread.</p>}
+        {parent ? (
+          <MessageItem
+            message={parent}
+            avatarUrl={profiles.find((item) => item.id === parent.authorId)?.avatarUrl}
+            role={roles.find((item) => item.agentId === parent.authorId)?.role}
+            onChanged={patch}
+          />
+        ) : (
+          <p className="text-sm text-muted">Loading thread.</p>
+        )}
         {replies.map((reply) => (
-          <MessageItem key={reply.id} message={reply} onChanged={patch} />
+          <MessageItem
+            key={reply.id}
+            message={reply}
+            avatarUrl={profiles.find((item) => item.id === reply.authorId)?.avatarUrl}
+            role={roles.find((item) => item.agentId === reply.authorId)?.role}
+            onChanged={patch}
+          />
         ))}
         {agents.map((agent) => (
           <AgentActivity key={agent.runId} agent={agent} />

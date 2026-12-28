@@ -11,6 +11,9 @@ import {
   createAgentSchema,
   createCardSchema,
   createMemorySchema,
+  updateMemorySchema,
+  setAgentAvatarSchema,
+  upsertProjectAgentRoleSchema,
   createMessageSchema,
   toggleReactionSchema,
   createProjectSchema,
@@ -38,6 +41,7 @@ import {
   upsertProviderSchema,
   type AuthMode,
   type GuardrailPolicy,
+  type MemoryTier,
   type RoomKind,
 } from "@viocode/core";
 import { ZodError } from "zod";
@@ -73,6 +77,7 @@ import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
 import { readWebFile, resolveWebFile } from "./static.js";
 import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
+import { avatarFileResponse, isAllowedAvatarUrl, publicAvatarPath, storeAvatarFile } from "./avatars.js";
 import { fileResponse, storeUpload } from "./uploads.js";
 import { attachLocalRepo, WorktreeManager } from "./worktree-manager.js";
 
@@ -466,10 +471,61 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json({ ok: true });
   });
 
+  app.post("/api/agent-profiles/:agentId/avatar", async (c) => {
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    const contentType = c.req.header("content-type") ?? "";
+    try {
+      if (contentType.includes("application/json")) {
+        const parsed = setAgentAvatarSchema.safeParse(await readJson(c));
+        if (!parsed.success) return invalid(c, parsed.error);
+        if (!isAllowedAvatarUrl(parsed.data.avatarUrl)) {
+          return c.json({ error: { code: "invalid", message: "Avatar URL must be http(s) or an uploaded image path." } }, 400);
+        }
+        const updated = await store.setAgentAvatar(agent.id, parsed.data.avatarUrl);
+        return c.json(await publicAgent(store, secretBox, updated));
+      }
+      const body = await c.req.parseBody();
+      const file = body.file;
+      if (!file || typeof file === "string") {
+        return c.json({ error: { code: "invalid", message: "A file or avatarUrl is required." } }, 400);
+      }
+      const bytes = Buffer.from(await file.arrayBuffer());
+      await storeAvatarFile({
+        dataDir,
+        agentId: agent.id,
+        filename: file.name || "avatar",
+        mimeType: file.type || "application/octet-stream",
+        bytes,
+      });
+      const updated = await store.setAgentAvatar(agent.id, publicAvatarPath(agent.id, Date.now()));
+      return c.json(await publicAgent(store, secretBox, updated));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not store the avatar.";
+      return c.json({ error: { code: "invalid", message } }, 400);
+    }
+  });
+
+  app.get("/api/agent-profiles/:agentId/avatar", async (c) => {
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    if (agent.avatarUrl && /^https?:\/\//i.test(agent.avatarUrl)) return c.redirect(agent.avatarUrl);
+    return avatarFileResponse({ dataDir, agentId: agent.id, rangeHeader: c.req.header("range") });
+  });
+
+  app.delete("/api/agent-profiles/:agentId/avatar", async (c) => {
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    const updated = await store.setAgentAvatar(agent.id, null);
+    return c.json(await publicAgent(store, secretBox, updated));
+  });
+
   app.get("/api/agent-profiles/:agentId/memories", async (c) => {
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
-    return c.json(await memory.list({ agentId: agent.id, organizationId: c.get("tenant").organization.id }));
+    const tier = parseTier(c.req.query("tier"));
+    const rows = await memory.list({ agentId: agent.id, organizationId: c.get("tenant").organization.id, tier });
+    return c.json(tier ? rows : rows.filter((row) => row.tier !== "collective"));
   });
 
   app.post("/api/agent-profiles/:agentId/memories", async (c) => {
@@ -477,7 +533,23 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!agent) return missing(c, "Agent not found.");
     const parsed = createMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await memory.add({ ...parsed.data, agentId: agent.id, organizationId: c.get("tenant").organization.id }), 201);
+    const tier = parsed.data.tier ?? "memory";
+    if (tier === "collective") {
+      return c.json({ error: { code: "invalid", message: "Use /api/collective-consciousness for shared memories." } }, 400);
+    }
+    const user = c.get("user");
+    return c.json(
+      await memory.add({
+        ...parsed.data,
+        tier,
+        agentId: agent.id,
+        organizationId: c.get("tenant").organization.id,
+        contributorType: "user",
+        contributorId: user.id,
+        contributorName: user.displayName,
+      }),
+      201,
+    );
   });
 
   app.post("/api/agent-profiles/:agentId/memories/search", async (c) => {
@@ -488,16 +560,76 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json(
       await memory.search(
         parsed.data.query,
-        { agentId: agent.id, projectId: parsed.data.projectId, organizationId: c.get("tenant").organization.id },
+        {
+          agentId: agent.id,
+          projectId: parsed.data.projectId,
+          organizationId: c.get("tenant").organization.id,
+          tier: parsed.data.tier ?? "memory",
+        },
         parsed.data.limit ?? 8,
       ),
     );
+  });
+
+  app.patch("/api/memories/:memoryId", async (c) => {
+    const existing = await store.getMemory(c.req.param("memoryId"));
+    if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
+    const parsed = updateMemorySchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    return c.json(await memory.update(existing.id, parsed.data));
   });
 
   app.delete("/api/memories/:memoryId", async (c) => {
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
     await memory.remove(c.req.param("memoryId"));
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/collective-consciousness", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const query = c.req.query("q")?.trim();
+    if (query) {
+      return c.json(await memory.search(query, { organizationId, tier: "collective" }, 20));
+    }
+    return c.json(await memory.list({ organizationId, tier: "collective" }));
+  });
+
+  app.post("/api/collective-consciousness", async (c) => {
+    const parsed = createMemorySchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const user = c.get("user");
+    return c.json(
+      await memory.add({
+        ...parsed.data,
+        tier: "collective",
+        agentId: null,
+        scope: "project",
+        organizationId: c.get("tenant").organization.id,
+        contributorType: "user",
+        contributorId: user.id,
+        contributorName: user.displayName,
+      }),
+      201,
+    );
+  });
+
+  app.patch("/api/collective-consciousness/:memoryId", async (c) => {
+    const existing = await store.getMemory(c.req.param("memoryId"));
+    if (!existing || existing.organizationId !== c.get("tenant").organization.id || existing.tier !== "collective") {
+      return missing(c, "Memory not found.");
+    }
+    const parsed = updateMemorySchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    return c.json(await memory.update(existing.id, parsed.data));
+  });
+
+  app.delete("/api/collective-consciousness/:memoryId", async (c) => {
+    const existing = await store.getMemory(c.req.param("memoryId"));
+    if (!existing || existing.organizationId !== c.get("tenant").organization.id || existing.tier !== "collective") {
+      return missing(c, "Memory not found.");
+    }
+    await memory.remove(existing.id);
     return c.json({ ok: true });
   });
 
@@ -542,6 +674,45 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       }
       return c.json({ error: { code: "invalid", message } }, 400);
     }
+  });
+
+  app.get("/api/projects/:projectId/agent-roles", async (c) => {
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    return c.json(await store.listProjectAgentRoles(project.id));
+  });
+
+  app.put("/api/projects/:projectId/agent-roles/:agentId", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const project = await requireProject(store, organizationId, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const agent = await requireAgent(store, organizationId, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    const parsed = upsertProjectAgentRoleSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    return c.json(
+      await store.upsertProjectAgentRole({
+        organizationId,
+        projectId: project.id,
+        agentId: agent.id,
+        role: parsed.data.role,
+        responsibilities: parsed.data.responsibilities,
+      }),
+    );
+  });
+
+  app.delete("/api/projects/:projectId/agent-roles/:agentId", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const project = await requireProject(store, organizationId, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const agent = await requireAgent(store, organizationId, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    try {
+      await store.deleteProjectAgentRole(project.id, agent.id);
+    } catch (error) {
+      if (!(error instanceof StoreError) || error.status !== 404) throw error;
+    }
+    return c.json({ ok: true });
   });
 
   app.get("/api/projects/:projectId/board", async (c) => {
@@ -1234,6 +1405,11 @@ function startBackgroundSync(store: Store, secretBox: SecretBox, fetchImpl: type
   }, 15_000);
   timer.unref?.();
   return () => clearInterval(timer);
+}
+
+function parseTier(value: string | undefined): MemoryTier | undefined {
+  if (value === "consciousness" || value === "memory" || value === "collective") return value;
+  return undefined;
 }
 
 async function readJson(c: { req: { json: () => Promise<unknown> } }): Promise<unknown> {
