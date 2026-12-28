@@ -8,8 +8,12 @@ import type {
   Card,
   ConnectedRunnerInfo,
   DetectedCli,
+  ActiveAgentRun,
   Message,
+  MessageAttachment,
+  MessageReactionSummary,
   Organization,
+  SavedMessage,
   OrganizationMember,
   Project,
   ProjectGitIntegration,
@@ -44,6 +48,10 @@ export type {
   Organization,
   OrganizationMember,
   WorkflowColumn,
+  ActiveAgentRun,
+  MessageAttachment,
+  MessageReactionSummary,
+  SavedMessage,
 };
 
 export interface AgentInfo {
@@ -64,7 +72,13 @@ export interface AgentSocketEvent {
 export type SocketPayload =
   | { type: "ready"; roomId: string }
   | { type: "message"; message: Message }
-  | { type: "agent"; runId: string; adapterId: string; event: AgentSocketEvent };
+  | { type: "agent"; runId: string; adapterId: string; handle?: string; name?: string; parentMessageId?: string | null; event: AgentSocketEvent }
+  | { type: "reaction"; messageId: string; reactions: MessageReactionSummary[] };
+
+export interface ThreadPayload {
+  parent: Message;
+  replies: Message[];
+}
 
 export class ApiError extends Error {
   constructor(message: string) {
@@ -99,6 +113,29 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(body?.error?.message ?? response.statusText);
   }
   return (await response.json()) as T;
+}
+
+export async function uploadFile(path: string, form: FormData): Promise<MessageAttachment> {
+  const token = localStorage.getItem("viocode.bearerToken");
+  const organizationId = localStorage.getItem("viocode.organizationId");
+  const response = await fetch(`${apiBase()}${path}`, {
+    method: "POST",
+    credentials: "include",
+    body: form,
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(organizationId ? { "x-viocode-org": organizationId } : {}),
+    },
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+    throw new ApiError(body?.error?.message ?? response.statusText);
+  }
+  return (await response.json()) as MessageAttachment;
+}
+
+export function mediaUrl(path: string): string {
+  return `${apiBase()}${path}`;
 }
 
 export function roomSocket(

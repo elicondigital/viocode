@@ -10,6 +10,7 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
   const [workingDir, setWorkingDir] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [reviewToken, setReviewToken] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -46,13 +47,13 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
   if (!card) return <p className="p-5 text-sm text-muted">Loading card.</p>;
 
   return (
-    <section className="flex h-full min-h-0 min-w-0 flex-col lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
+    <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3">
           <button type="button" onClick={onBack} className="text-sm text-muted hover:text-paper">
             Board
           </button>
-          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{card.title}</h1>
+          <h1 className="min-w-0 basis-full truncate text-base font-semibold sm:basis-auto sm:flex-1">{card.title}</h1>
           <label className="ml-auto flex items-center gap-2 text-xs text-muted">
             Status
             <select
@@ -68,7 +69,7 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
             </select>
           </label>
           <form
-            className="flex items-center gap-2"
+            className="hidden items-center gap-2 md:flex"
             onSubmit={(event) => {
               event.preventDefault();
               if (!room) return;
@@ -94,6 +95,13 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
           </form>
           <button
             type="button"
+            className="text-xs text-muted lg:hidden"
+            onClick={() => setReviewOpen((value) => !value)}
+          >
+            {reviewOpen ? "Hide review" : "Review"}
+          </button>
+          <button
+            type="button"
             className="text-xs text-deny"
             onClick={() => {
               if (!room || !window.confirm(`Delete card room "${card.title}"?`)) return;
@@ -103,12 +111,15 @@ export function CardRoom({ cardId, onBack, onDeleted }: { cardId: string; onBack
             Delete room
           </button>
         </header>
-        <p className="border-b border-line px-4 py-2 font-mono text-[11px] break-all text-muted">
-          {card.branchName} · {card.worktreePath}
-        </p>
+        <div className="hidden flex-wrap items-center gap-2 border-b border-line px-4 py-2 md:flex">
+          <span className="rounded-full border border-line bg-panel px-2 py-0.5 font-mono text-[10px] text-muted">{card.branchName}</span>
+          <span className="font-mono text-[11px] break-all text-muted">{card.worktreePath}</span>
+        </div>
         <ChatPane roomId={card.roomId} onActivity={() => setReviewToken((value) => value + 1)} />
       </div>
-      <ReviewPanel cardId={card.id} refreshToken={reviewToken} />
+      <div className={reviewOpen ? "block" : "hidden lg:block"}>
+        <ReviewPanel cardId={card.id} refreshToken={reviewToken} />
+      </div>
     </section>
   );
 }

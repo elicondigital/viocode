@@ -294,6 +294,44 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
 CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
 
+CREATE TABLE IF NOT EXISTS message_reactions (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES messages(id),
+  user_id TEXT NOT NULL,
+  emoji TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS message_reactions_unique ON message_reactions(message_id, user_id, emoji);
+
+CREATE TABLE IF NOT EXISTS saved_messages (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  message_id TEXT NOT NULL REFERENCES messages(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, organization_id);
+CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
+
+CREATE TABLE IF NOT EXISTS message_attachments (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  message_id TEXT,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  storage_path TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
+CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
+
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS pull_request_status TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_tracker TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_url TEXT;
@@ -305,6 +343,8 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS organization_id TEXT;
 ALTER TABLE provider_configs ADD COLUMN IF NOT EXISTS organization_id TEXT;
 ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS organization_id TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS active_organization_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
+CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id);
 ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS organization_id TEXT NOT NULL DEFAULT '';
 
 ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_slug_key;

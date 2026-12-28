@@ -31,9 +31,13 @@ import {
   type IssueTrackerId,
   type JiraAuthMode,
   type MemoryScope,
+  type ActiveAgentRun,
   type MentionRef,
   type Message,
+  type MessageAttachment,
+  type MessageReactionSummary,
   type Organization,
+  type SavedMessage,
   type OrganizationKind,
   type OrganizationMember,
   type OrganizationRole,
@@ -59,7 +63,7 @@ import {
   type UserRole,
   type WorkflowColumn,
 } from "@viocode/core";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
 
 export class StoreError extends Error {
@@ -443,7 +447,8 @@ export class Store {
   async deleteRoom(id: string): Promise<void> {
     const existing = await this.getRoom(id);
     if (!existing) throw new StoreError(404, "not_found", "Room not found.");
-    const { rooms, messages, agentRuns, guardrailEvents, reviewComments, approvalRequests, cards } = this.t();
+    const { rooms, messages, agentRuns, guardrailEvents, reviewComments, approvalRequests, cards, messageReactions, savedMessages, messageAttachments } =
+      this.t();
     const runs = await many<typeof agentRuns.$inferSelect>(
       this.dialect,
       this.db.select().from(agentRuns).where(eq(agentRuns.roomId, id)),
@@ -451,6 +456,17 @@ export class Store {
     for (const runRow of runs) {
       await run(this.dialect, this.db.delete(guardrailEvents).where(eq(guardrailEvents.agentRunId, runRow.id)));
     }
+    const roomMessages = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messages).where(eq(messages.roomId, id)),
+    );
+    const messageIds = roomMessages.map((row) => row.id);
+    if (messageIds.length > 0) {
+      await run(this.dialect, this.db.delete(messageReactions).where(inArray(messageReactions.messageId, messageIds)));
+      await run(this.dialect, this.db.delete(savedMessages).where(inArray(savedMessages.messageId, messageIds)));
+    }
+    await run(this.dialect, this.db.delete(savedMessages).where(eq(savedMessages.roomId, id)));
+    await run(this.dialect, this.db.delete(messageAttachments).where(eq(messageAttachments.roomId, id)));
     await run(this.dialect, this.db.delete(reviewComments).where(eq(reviewComments.roomId, id)));
     await run(this.dialect, this.db.delete(approvalRequests).where(eq(approvalRequests.roomId, id)));
     await run(this.dialect, this.db.delete(messages).where(eq(messages.roomId, id)));
@@ -504,13 +520,43 @@ export class Store {
     return { card, room };
   }
 
-  async listMessages(roomId: string): Promise<Message[]> {
+  async listMessages(roomId: string, userId?: string): Promise<Message[]> {
     const { messages } = this.t();
     const rows = await many<typeof messages.$inferSelect>(
       this.dialect,
       this.db.select().from(messages).where(eq(messages.roomId, roomId)).orderBy(asc(messages.createdAt)),
     );
-    return rows.map((row) => this.toMessage(row));
+    return this.hydrateMessages(rows, userId);
+  }
+
+  async listRootMessages(roomId: string, userId?: string): Promise<Message[]> {
+    const { messages } = this.t();
+    const rows = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.roomId, roomId), isNull(messages.parentMessageId)))
+        .orderBy(asc(messages.createdAt)),
+    );
+    return this.hydrateMessages(rows, userId);
+  }
+
+  async listThreadReplies(parentMessageId: string, userId?: string): Promise<Message[]> {
+    const { messages } = this.t();
+    const rows = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messages).where(eq(messages.parentMessageId, parentMessageId)).orderBy(asc(messages.createdAt)),
+    );
+    return this.hydrateMessages(rows, userId);
+  }
+
+  async getMessage(id: string, userId?: string): Promise<Message | null> {
+    const { messages } = this.t();
+    const row = await one<typeof messages.$inferSelect>(this.dialect, this.db.select().from(messages).where(eq(messages.id, id)));
+    if (!row) return null;
+    const [hydrated] = await this.hydrateMessages([row], userId);
+    return hydrated ?? null;
   }
 
   async addMessage(input: {
@@ -521,6 +567,7 @@ export class Store {
     body: string;
     mentions?: MentionRef[];
     agentRunId?: string | null;
+    parentMessageId?: string | null;
     createdAt?: Date;
   }): Promise<Message> {
     const { messages } = this.t();
@@ -537,12 +584,209 @@ export class Store {
         body: input.body,
         mentions: this.jsonValue(input.mentions ?? []),
         agentRunId: input.agentRunId ?? null,
+        parentMessageId: input.parentMessageId ?? null,
         createdAt,
       }),
     );
-    const message = await one<typeof messages.$inferSelect>(this.dialect, this.db.select().from(messages).where(eq(messages.id, id)));
+    const message = await this.getMessage(id, input.authorType === "human" ? input.authorId : undefined);
     if (!message) throw new Error("Message insert failed");
-    return this.toMessage(message);
+    return message;
+  }
+
+  async resolveThreadParent(roomId: string, parentMessageId: string): Promise<string> {
+    const parent = await this.getMessage(parentMessageId);
+    if (!parent || parent.roomId !== roomId) throw new StoreError(404, "not_found", "Parent message not found.");
+    return parent.parentMessageId ?? parent.id;
+  }
+
+  async toggleReaction(messageId: string, userId: string, emoji: string): Promise<MessageReactionSummary[]> {
+    const message = await this.getMessage(messageId);
+    if (!message) throw new StoreError(404, "not_found", "Message not found.");
+    const { messageReactions } = this.t();
+    const existing = await one<typeof messageReactions.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(messageReactions)
+        .where(and(eq(messageReactions.messageId, messageId), eq(messageReactions.userId, userId), eq(messageReactions.emoji, emoji))),
+    );
+    if (existing) {
+      await run(this.dialect, this.db.delete(messageReactions).where(eq(messageReactions.id, existing.id)));
+    } else {
+      await run(
+        this.dialect,
+        this.db.insert(messageReactions).values({
+          id: createId("rxn"),
+          messageId,
+          userId,
+          emoji,
+          createdAt: new Date(),
+        }),
+      );
+    }
+    return this.listReactionSummaries([messageId], userId).then((map) => map.get(messageId) ?? []);
+  }
+
+  async saveMessage(input: { userId: string; organizationId: string; messageId: string }): Promise<SavedMessage> {
+    const message = await this.getMessage(input.messageId);
+    if (!message) throw new StoreError(404, "not_found", "Message not found.");
+    const room = await this.getRoom(message.roomId);
+    if (!room) throw new StoreError(404, "not_found", "Room not found.");
+    const project = await this.getProject(room.projectId);
+    if (!project || project.organizationId !== input.organizationId) {
+      throw new StoreError(404, "not_found", "Message not found.");
+    }
+    const { savedMessages } = this.t();
+    const existing = await one<typeof savedMessages.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(savedMessages)
+        .where(and(eq(savedMessages.userId, input.userId), eq(savedMessages.messageId, input.messageId))),
+    );
+    if (!existing) {
+      await run(
+        this.dialect,
+        this.db.insert(savedMessages).values({
+          id: createId("sav"),
+          userId: input.userId,
+          organizationId: input.organizationId,
+          messageId: input.messageId,
+          roomId: message.roomId,
+          createdAt: new Date(),
+        }),
+      );
+    }
+    const listed = await this.listSavedMessages(input.userId, input.organizationId);
+    const saved = listed.find((item) => item.messageId === input.messageId);
+    if (!saved) throw new Error("Save failed");
+    return saved;
+  }
+
+  async unsaveMessage(userId: string, messageId: string): Promise<void> {
+    const { savedMessages } = this.t();
+    await run(
+      this.dialect,
+      this.db.delete(savedMessages).where(and(eq(savedMessages.userId, userId), eq(savedMessages.messageId, messageId))),
+    );
+  }
+
+  async listSavedMessages(userId: string, organizationId: string): Promise<SavedMessage[]> {
+    const { savedMessages } = this.t();
+    const rows = await many<typeof savedMessages.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(savedMessages)
+        .where(and(eq(savedMessages.userId, userId), eq(savedMessages.organizationId, organizationId)))
+        .orderBy(asc(savedMessages.createdAt)),
+    );
+    const items: SavedMessage[] = [];
+    for (const row of [...rows].reverse()) {
+      const message = await this.getMessage(row.messageId);
+      const room = await this.getRoom(row.roomId);
+      if (!message || !room) continue;
+      items.push({
+        id: row.id,
+        userId: row.userId,
+        organizationId: row.organizationId,
+        messageId: row.messageId,
+        roomId: row.roomId,
+        roomName: room.title,
+        roomKind: room.kind,
+        cardId: room.cardId,
+        projectId: room.projectId,
+        authorName: message.authorName,
+        body: message.body,
+        createdAt: message.createdAt,
+        savedAt: iso(row.createdAt),
+      });
+    }
+    return items;
+  }
+
+  async createAttachment(input: {
+    id?: string;
+    organizationId: string;
+    roomId: string;
+    messageId?: string | null;
+    filename: string;
+    mimeType: string;
+    sizeBytes: number;
+    storagePath: string;
+  }): Promise<MessageAttachment> {
+    const { messageAttachments } = this.t();
+    const id = input.id ?? createId("att");
+    const createdAt = new Date();
+    await run(
+      this.dialect,
+      this.db.insert(messageAttachments).values({
+        id,
+        organizationId: input.organizationId,
+        roomId: input.roomId,
+        messageId: input.messageId ?? null,
+        filename: input.filename,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes,
+        storagePath: input.storagePath,
+        createdAt,
+      }),
+    );
+    const attachment = await this.getAttachment(id);
+    if (!attachment) throw new Error("Attachment insert failed");
+    return attachment;
+  }
+
+  async getAttachment(id: string): Promise<(MessageAttachment & { storagePath: string }) | null> {
+    const { messageAttachments } = this.t();
+    const row = await one<typeof messageAttachments.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messageAttachments).where(eq(messageAttachments.id, id)),
+    );
+    return row ? { ...this.toAttachment(row), storagePath: row.storagePath } : null;
+  }
+
+  async attachFilesToMessage(messageId: string, roomId: string, organizationId: string, attachmentIds: string[]): Promise<void> {
+    if (attachmentIds.length === 0) return;
+    const { messageAttachments } = this.t();
+    for (const attachmentId of attachmentIds) {
+      const attachment = await this.getAttachment(attachmentId);
+      if (!attachment) throw new StoreError(404, "not_found", "Attachment not found.");
+      if (attachment.organizationId !== organizationId || attachment.roomId !== roomId) {
+        throw new StoreError(404, "not_found", "Attachment not found.");
+      }
+      if (attachment.messageId && attachment.messageId !== messageId) {
+        throw new StoreError(409, "conflict", "Attachment is already attached to another message.");
+      }
+      await run(
+        this.dialect,
+        this.db.update(messageAttachments).set({ messageId }).where(eq(messageAttachments.id, attachmentId)),
+      );
+    }
+  }
+
+  async listActiveRuns(organizationId: string): Promise<ActiveAgentRun[]> {
+    const { agentRuns } = this.t();
+    const rows = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db.select().from(agentRuns).where(eq(agentRuns.status, "running")).orderBy(asc(agentRuns.createdAt)),
+    );
+    const active: ActiveAgentRun[] = [];
+    for (const row of rows) {
+      const room = await this.getRoom(row.roomId);
+      if (!room) continue;
+      const project = await this.getProject(room.projectId);
+      if (!project || project.organizationId !== organizationId) continue;
+      active.push({
+        id: row.id,
+        roomId: row.roomId,
+        adapterId: row.adapterId,
+        handle: handleForAdapter(row.adapterId),
+        name: nameForAdapter(row.adapterId),
+        status: asRunStatus(row.status),
+      });
+    }
+    return active;
   }
 
   async createAgentRun(input: {
@@ -1859,8 +2103,120 @@ export class Store {
       body: row.body,
       mentions: asJson<MentionRef[]>(row.mentions, []),
       agentRunId: row.agentRunId,
+      parentMessageId: row.parentMessageId ?? null,
+      replyCount: 0,
+      reactions: [],
+      saved: false,
+      attachments: [],
       createdAt: iso(row.createdAt),
     };
+  }
+
+  private toAttachment(row: Tables["messageAttachments"]["$inferSelect"]): MessageAttachment {
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      roomId: row.roomId,
+      messageId: row.messageId ?? null,
+      filename: row.filename,
+      mimeType: row.mimeType,
+      sizeBytes: row.sizeBytes,
+      url: `/api/uploads/${row.id}`,
+      createdAt: iso(row.createdAt),
+    };
+  }
+
+  private async hydrateMessages(rows: Array<Tables["messages"]["$inferSelect"]>, userId?: string): Promise<Message[]> {
+    const messages = rows.map((row) => this.toMessage(row));
+    if (messages.length === 0) return messages;
+    const ids = messages.map((message) => message.id);
+    const replyCounts = await this.replyCounts(ids);
+    const reactions = await this.listReactionSummaries(ids, userId);
+    const saved = userId ? await this.savedMessageIds(userId, ids) : new Set<string>();
+    const attachments = await this.attachmentsForMessages(ids);
+    return messages.map((message) => ({
+      ...message,
+      replyCount: replyCounts.get(message.id) ?? 0,
+      reactions: reactions.get(message.id) ?? [],
+      saved: saved.has(message.id),
+      attachments: attachments.get(message.id) ?? [],
+    }));
+  }
+
+  private async replyCounts(parentIds: string[]): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (parentIds.length === 0) return counts;
+    const { messages } = this.t();
+    const rows = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messages).where(inArray(messages.parentMessageId, parentIds)),
+    );
+    for (const row of rows) {
+      if (!row.parentMessageId) continue;
+      counts.set(row.parentMessageId, (counts.get(row.parentMessageId) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  private async listReactionSummaries(messageIds: string[], userId?: string): Promise<Map<string, MessageReactionSummary[]>> {
+    const map = new Map<string, MessageReactionSummary[]>();
+    if (messageIds.length === 0) return map;
+    const { messageReactions } = this.t();
+    const rows = await many<typeof messageReactions.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messageReactions).where(inArray(messageReactions.messageId, messageIds)),
+    );
+    const grouped = new Map<string, Map<string, { count: number; reacted: boolean }>>();
+    for (const row of rows) {
+      let byEmoji = grouped.get(row.messageId);
+      if (!byEmoji) {
+        byEmoji = new Map();
+        grouped.set(row.messageId, byEmoji);
+      }
+      const current = byEmoji.get(row.emoji) ?? { count: 0, reacted: false };
+      current.count += 1;
+      if (userId && row.userId === userId) current.reacted = true;
+      byEmoji.set(row.emoji, current);
+    }
+    for (const [messageId, byEmoji] of grouped) {
+      map.set(
+        messageId,
+        [...byEmoji.entries()].map(([emoji, value]) => ({ emoji, count: value.count, reacted: value.reacted })),
+      );
+    }
+    return map;
+  }
+
+  private async savedMessageIds(userId: string, messageIds: string[]): Promise<Set<string>> {
+    const saved = new Set<string>();
+    if (messageIds.length === 0) return saved;
+    const { savedMessages } = this.t();
+    const rows = await many<typeof savedMessages.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(savedMessages)
+        .where(and(eq(savedMessages.userId, userId), inArray(savedMessages.messageId, messageIds))),
+    );
+    for (const row of rows) saved.add(row.messageId);
+    return saved;
+  }
+
+  private async attachmentsForMessages(messageIds: string[]): Promise<Map<string, MessageAttachment[]>> {
+    const map = new Map<string, MessageAttachment[]>();
+    if (messageIds.length === 0) return map;
+    const { messageAttachments } = this.t();
+    const rows = await many<typeof messageAttachments.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messageAttachments).where(inArray(messageAttachments.messageId, messageIds)),
+    );
+    for (const row of rows) {
+      if (!row.messageId) continue;
+      const list = map.get(row.messageId) ?? [];
+      list.push(this.toAttachment(row));
+      map.set(row.messageId, list);
+    }
+    return map;
   }
 
   private toRun(row: Tables["agentRuns"]["$inferSelect"]): AgentRun {
@@ -2104,6 +2460,25 @@ export class Store {
       updatedAt: iso(row.updatedAt),
     };
   }
+}
+
+function handleForAdapter(adapterId: string): string {
+  if (adapterId === "mock") return "mock";
+  if (adapterId === "cli-claude" || adapterId === "api-claude") return "claude";
+  if (adapterId === "cli-codex" || adapterId === "api-codex") return "codex";
+  if (adapterId === "api-openai") return "openai";
+  if (adapterId === "cli-opencode") return "opencode";
+  return adapterId;
+}
+
+function nameForAdapter(adapterId: string): string {
+  if (adapterId === "mock") return "Mock";
+  if (adapterId === "cli-claude") return "Claude Code";
+  if (adapterId === "api-claude") return "Claude API";
+  if (adapterId === "cli-codex") return "Codex";
+  if (adapterId === "api-codex" || adapterId === "api-openai") return "OpenAI";
+  if (adapterId === "cli-opencode") return "OpenCode";
+  return adapterId;
 }
 
 function defaultProviderLabel(kind: string): string {

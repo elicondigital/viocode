@@ -18,6 +18,7 @@ const viocode = await createConfiguredApp({
   syncAgents: false,
   materializeWorktrees: config.materializeWorktrees,
   authMode: config.authMode,
+  dataDir: config.dataDir,
 });
 await viocode.seed();
 viocode.startBackgroundSync();

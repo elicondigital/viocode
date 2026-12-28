@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type AuthSessionInfo, type Card, type Organization, type Project, type Room } from "./api";
+import { api, type ActiveAgentRun, type AuthSessionInfo, type Card, type ConnectedRunnerInfo, type Organization, type Project, type Room, type SavedMessage } from "./api";
 import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
 import { CardRoom } from "./components/CardRoom";
 import { LoginView } from "./components/LoginView";
 import { RoomView } from "./components/RoomView";
+import { SavedView } from "./components/SavedView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
 
@@ -20,6 +21,8 @@ export function App() {
   const [dms, setDms] = useState<Room[]>([]);
   const [selection, setSelection] = useState<Selection>({ type: "board" });
   const [error, setError] = useState<string | null>(null);
+  const [agentsRunning, setAgentsRunning] = useState(0);
+  const [runnerOnline, setRunnerOnline] = useState(false);
 
   const refreshRooms = useCallback(async (projectId: string) => {
     const [nextChannels, nextDms] = await Promise.all([
@@ -85,6 +88,33 @@ export function App() {
       setError(reason instanceof Error ? reason.message : "API is not reachable. Start it with npm run dev.");
     });
   }, [loadWorkspace, session]);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    async function poll() {
+      try {
+        const [runs, runners] = await Promise.all([
+          api<ActiveAgentRun[]>("/api/agent-runs/active"),
+          api<ConnectedRunnerInfo[]>("/api/runners"),
+        ]);
+        if (cancelled) return;
+        setAgentsRunning(runs.length);
+        setRunnerOnline(runners.length > 0);
+      } catch {
+        if (!cancelled) {
+          setAgentsRunning(0);
+          setRunnerOnline(false);
+        }
+      }
+    }
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [session]);
 
   async function switchOrganization(organizationId: string) {
     await api("/api/organizations/active", { method: "POST", body: JSON.stringify({ organizationId }) });
@@ -180,6 +210,8 @@ export function App() {
         onDeleteRoom={(roomId) => void deleteRoom(roomId)}
         onLogout={() => void logout()}
         onLogin={() => setNeedsLogin(true)}
+        agentsRunning={agentsRunning}
+        runnerOnline={runnerOnline}
       />
       <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
         {error && !project ? <p className="p-6 text-sm text-deny">{error}</p> : null}
@@ -187,6 +219,7 @@ export function App() {
           <Board
             project={project}
             projects={projects}
+            agentsRunning={agentsRunning}
             onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })}
             onSelectProject={(projectId) => void selectProject(projectId)}
             onCreateProject={createProject}
@@ -218,6 +251,17 @@ export function App() {
             onPromoted={(card: Card) => {
               void refreshRooms(project.id);
               setSelection({ type: "card", cardId: card.id });
+            }}
+          />
+        ) : null}
+        {selection.type === "saved" ? (
+          <SavedView
+            onJump={(item: SavedMessage) => {
+              void (async () => {
+                if (item.projectId !== project?.id) await selectProject(item.projectId);
+                if (item.cardId) setSelection({ type: "card", cardId: item.cardId });
+                else setSelection({ type: "room", roomId: item.roomId, kind: item.roomKind === "dm" ? "dm" : "channel" });
+              })();
             }}
           />
         ) : null}

@@ -295,6 +295,44 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 
 CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
 CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
+
+CREATE TABLE IF NOT EXISTS message_reactions (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL REFERENCES messages(id),
+  user_id TEXT NOT NULL,
+  emoji TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS message_reactions_unique ON message_reactions(message_id, user_id, emoji);
+
+CREATE TABLE IF NOT EXISTS saved_messages (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  organization_id TEXT NOT NULL,
+  message_id TEXT NOT NULL REFERENCES messages(id),
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, organization_id);
+CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
+
+CREATE TABLE IF NOT EXISTS message_attachments (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  message_id TEXT,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  storage_path TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
+CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
 `;
 
 const DEFAULT_COLUMNS = [
@@ -361,6 +399,8 @@ export function migrate(sqlite: Database.Database): void {
   ensureColumn(sqlite, "provider_configs", "organization_id", "ALTER TABLE provider_configs ADD COLUMN organization_id TEXT");
   ensureColumn(sqlite, "agent_memories", "organization_id", "ALTER TABLE agent_memories ADD COLUMN organization_id TEXT");
   ensureColumn(sqlite, "users", "active_organization_id", "ALTER TABLE users ADD COLUMN active_organization_id TEXT");
+  ensureColumn(sqlite, "messages", "parent_message_id", "ALTER TABLE messages ADD COLUMN parent_message_id TEXT");
+  sqlite.exec(`CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id)`);
 
   const projectsSql = tableSql(sqlite, "projects");
   if (projectsSql.includes("slug TEXT NOT NULL UNIQUE") || projectsSql.includes("slug TEXT UNIQUE")) {

@@ -143,8 +143,10 @@ Tables added after the scaffold:
 - `project_git_integrations`
 - `project_jira_configs`
 - `approval_requests`
+- `organizations`, `organization_members`, `board_columns`
+- `message_reactions`, `saved_messages`, `message_attachments`
 
-Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Cards also store `pull_request_status`, `external_tracker`, and `external_url`. Connected runners are in-memory sessions, not database rows.
+Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `pull_request_status`, `external_tracker`, and `external_url`. Connected runners are in-memory sessions, not database rows.
 
 ## 9. HTTP surface
 
@@ -173,6 +175,13 @@ The original board, room, and review routes remain. New routes include:
 | POST | `/api/cards/:id/approval/reject` | Reject the pending push |
 | POST | `/api/cards/:id/sync-pr` | Import pull request comments and status |
 | GET | `/ws/runner` | Outbound runner WebSocket |
+| GET | `/api/messages/:id/thread` | Parent message and threaded replies |
+| POST | `/api/messages/:id/reactions` | Toggle the current user's emoji reaction |
+| POST, DELETE | `/api/messages/:id/save` | Save or unsave a message |
+| GET | `/api/saved-messages` | Saved messages for the active organization |
+| POST | `/api/uploads` | Upload an image or video for a room |
+| GET | `/api/uploads/:id` | Authenticated attachment download with Range support |
+| GET | `/api/agent-runs/active` | Agent runs currently in `running` status |
 
 ## 10. Web UI and Settings
 

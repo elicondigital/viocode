@@ -89,6 +89,24 @@ export interface MentionRef {
   adapterId: string | null;
 }
 
+export interface MessageReactionSummary {
+  emoji: string;
+  count: number;
+  reacted: boolean;
+}
+
+export interface MessageAttachment {
+  id: string;
+  organizationId: string;
+  roomId: string;
+  messageId: string | null;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: string;
+}
+
 export interface Message {
   id: string;
   roomId: string;
@@ -98,7 +116,37 @@ export interface Message {
   body: string;
   mentions: MentionRef[];
   agentRunId: string | null;
+  parentMessageId: string | null;
+  replyCount: number;
+  reactions: MessageReactionSummary[];
+  saved: boolean;
+  attachments: MessageAttachment[];
   createdAt: string;
+}
+
+export interface SavedMessage {
+  id: string;
+  userId: string;
+  organizationId: string;
+  messageId: string;
+  roomId: string;
+  roomName: string;
+  roomKind: RoomKind;
+  cardId: string | null;
+  projectId: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+  savedAt: string;
+}
+
+export interface ActiveAgentRun {
+  id: string;
+  roomId: string;
+  adapterId: string;
+  handle: string;
+  name: string;
+  status: AgentRunStatus;
 }
 
 export interface AgentRun {

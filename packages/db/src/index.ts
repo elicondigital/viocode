@@ -25,4 +25,7 @@ export {
   projectGitIntegrations,
   projectJiraConfigs,
   approvalRequests,
+  messageReactions,
+  savedMessages,
+  messageAttachments,
 } from "./schema.js";

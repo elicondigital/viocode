@@ -73,8 +73,18 @@ export const promoteRoomSchema = z.object({
   status: z.string().trim().min(1).max(64).optional(),
 });
 
-export const createMessageSchema = z.object({
-  body: z.string().trim().min(1).max(8000),
+export const createMessageSchema = z
+  .object({
+    body: z.string().max(8000).optional().default(""),
+    parentMessageId: z.string().trim().min(1).nullable().optional(),
+    attachmentIds: z.array(z.string().trim().min(1)).max(12).optional(),
+  })
+  .refine((value) => value.body.trim().length > 0 || (value.attachmentIds?.length ?? 0) > 0, {
+    message: "Message body or an attachment is required.",
+  });
+
+export const toggleReactionSchema = z.object({
+  emoji: z.string().trim().min(1).max(16),
 });
 
 export const roomKindSchema = z.enum(ROOM_KINDS);
@@ -246,6 +256,7 @@ export type CreateRoomInput = z.infer<typeof createRoomSchema>;
 export type UpdateRoomInput = z.infer<typeof updateRoomSchema>;
 export type PromoteRoomInput = z.infer<typeof promoteRoomSchema>;
 export type CreateMessageInput = z.infer<typeof createMessageSchema>;
+export type ToggleReactionInput = z.infer<typeof toggleReactionSchema>;
 export type CreateAgentInput = z.infer<typeof createAgentSchema>;
 export type UpdateAgentInput = z.infer<typeof updateAgentSchema>;
 export type UpsertEnvVarInput = z.infer<typeof upsertEnvVarSchema>;

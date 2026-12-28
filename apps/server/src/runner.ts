@@ -46,6 +46,7 @@ export async function startAgentRuns(options: {
   decryptEnv: (agentId: string) => Promise<Record<string, string>>;
   runners?: RunnerRegistry;
   organizationId?: string;
+  parentMessageId?: string | null;
 }): Promise<void> {
   const runAll = () => Promise.all(options.targets.map((target) => runAdapter(options, target)));
   const tasks = options.organizationId
@@ -93,6 +94,7 @@ async function runAdapter(
     decryptEnv: (agentId: string) => Promise<Record<string, string>>;
     runners?: RunnerRegistry;
     organizationId?: string;
+    parentMessageId?: string | null;
   },
   target: RunTarget,
 ): Promise<void> {
@@ -105,6 +107,7 @@ async function runAdapter(
       authorId: "viocode",
       authorName: "Viocode",
       body: `No adapter is registered for @${target.handle}.`,
+      parentMessageId: options.parentMessageId ?? null,
     });
     options.hub.publish(options.room.id, { type: "message", message });
     return;
@@ -120,6 +123,9 @@ async function runAdapter(
     type: "agent",
     runId: run.id,
     adapterId,
+    handle: target.handle,
+    name: target.agent?.name ?? adapter.label,
+    parentMessageId: options.parentMessageId ?? null,
     event: { type: "status", status: "running" },
   });
 
@@ -145,6 +151,7 @@ async function runAdapter(
         authorName: "Viocode",
         body: detail,
         agentRunId: run.id,
+        parentMessageId: options.parentMessageId ?? null,
       });
       options.hub.publish(options.room.id, { type: "message", message });
     }
@@ -174,6 +181,9 @@ async function runAdapter(
           memories: memories.map((item) => item.text),
           env,
           hub: options.hub,
+          handle: target.handle,
+          name: target.agent?.name ?? adapter.label,
+          parentMessageId: options.parentMessageId ?? null,
         })
       : null;
     const local = dispatched
@@ -192,7 +202,15 @@ async function runAdapter(
           },
           {
             emit: (event) => {
-              options.hub.publish(options.room.id, { type: "agent", runId: run.id, adapterId, event });
+              options.hub.publish(options.room.id, {
+                type: "agent",
+                runId: run.id,
+                adapterId,
+                handle: target.handle,
+                name: target.agent?.name ?? adapter.label,
+                parentMessageId: options.parentMessageId ?? null,
+                event,
+              });
             },
           },
         );
@@ -281,6 +299,7 @@ async function runAdapter(
       authorName: target.agent?.name ?? adapter.label,
       body: result.output || "The agent finished without output.",
       agentRunId: run.id,
+      parentMessageId: options.parentMessageId ?? null,
     });
     options.hub.publish(options.room.id, { type: "message", message });
     if (summaryBody) {
@@ -291,6 +310,7 @@ async function runAdapter(
         authorName: "Guardrails",
         body: summaryBody,
         agentRunId: run.id,
+        parentMessageId: options.parentMessageId ?? null,
       });
       options.hub.publish(options.room.id, { type: "message", message: summary });
     }
@@ -310,6 +330,9 @@ async function runAdapter(
       type: "agent",
       runId: run.id,
       adapterId,
+      handle: target.handle,
+      name: target.agent?.name ?? adapter.label,
+      parentMessageId: options.parentMessageId ?? null,
       event: { type: "done", status },
     });
   } catch (error) {
@@ -322,12 +345,16 @@ async function runAdapter(
       authorName: "Viocode",
       body: detail,
       agentRunId: run.id,
+      parentMessageId: options.parentMessageId ?? null,
     });
     options.hub.publish(options.room.id, { type: "message", message });
     options.hub.publish(options.room.id, {
       type: "agent",
       runId: run.id,
       adapterId,
+      handle: target.handle,
+      name: target.agent?.name ?? adapter.label,
+      parentMessageId: options.parentMessageId ?? null,
       event: { type: "error", message: detail },
     });
   }
@@ -352,6 +379,9 @@ async function dispatchToRunner(options: {
   memories: string[];
   env: Record<string, string>;
   hub: RoomHub;
+  handle: string;
+  name: string;
+  parentMessageId?: string | null;
 }): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[] }> {
   const command = cliCommandForAdapter(options.adapterId);
   if (!command || command === "mock") {
@@ -376,6 +406,9 @@ async function dispatchToRunner(options: {
         type: "agent",
         runId: options.runId,
         adapterId: options.adapterId,
+        handle: options.handle,
+        name: options.name,
+        parentMessageId: options.parentMessageId ?? null,
         event: { type: "token", text },
       });
     },
