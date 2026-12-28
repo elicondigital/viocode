@@ -1,0 +1,152 @@
+import { useEffect, useState } from "react";
+import { api, type ReviewPayload } from "../api";
+
+export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refreshToken?: number }) {
+  const [review, setReview] = useState<ReviewPayload | null>(null);
+  const [tab, setTab] = useState<"diff" | "guardrails">("diff");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setReview(null);
+  }, [cardId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<ReviewPayload>(`/api/cards/${cardId}/review`)
+      .then((payload) => {
+        if (!cancelled) {
+          setReview(payload);
+          setError(null);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load review");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cardId, refreshToken]);
+
+  return (
+    <aside className="flex max-h-[34vh] min-h-0 min-w-0 flex-col border-t border-line bg-panel lg:max-h-none lg:border-t-0 lg:border-l">
+      <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+        <TabButton active={tab === "diff"} onClick={() => setTab("diff")}>
+          Diff
+        </TabButton>
+        <TabButton active={tab === "guardrails"} onClick={() => setTab("guardrails")}>
+          Guardrails
+        </TabButton>
+        <span className="ml-auto font-mono text-[10px] uppercase tracking-wider text-muted">{review?.source ?? ""}</span>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-3">
+        {error ? <p className="text-sm text-deny">{error}</p> : null}
+        {!review && !error ? <p className="text-sm text-muted">Loading review.</p> : null}
+        {review && tab === "diff" ? <DiffView review={review} /> : null}
+        {review && tab === "guardrails" ? <GuardrailView review={review} /> : null}
+      </div>
+    </aside>
+  );
+}
+
+function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded px-2 py-1 text-sm ${active ? "bg-ink text-paper" : "text-muted"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function DiffView({ review }: { review: ReviewPayload }) {
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted">{review.note}</p>
+      {review.files.map((file) => (
+        <section key={file.path} className="overflow-hidden rounded border border-line">
+          <header className="flex items-center justify-between bg-panel-2 px-2 py-1 font-mono text-[11px]">
+            <span>{file.path}</span>
+            <span className="text-muted">
+              +{file.additions} -{file.deletions}
+            </span>
+          </header>
+          {file.hunks.map((hunk) => (
+            <pre key={hunk.header} className="max-w-full overflow-x-auto font-mono text-[12px] leading-5">
+              <div className="bg-ink px-2 text-muted">{hunk.header}</div>
+              {hunk.lines.map((line, index) => (
+                <div key={`${hunk.header}-${index}`} className={lineClass(line.kind)}>
+                  {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
+                  {line.text}
+                </div>
+              ))}
+            </pre>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function lineClass(kind: "context" | "add" | "del"): string {
+  if (kind === "add") return "bg-ok/10 px-2 text-ok";
+  if (kind === "del") return "bg-deny/10 px-2 text-deny";
+  return "px-2 text-paper/80";
+}
+
+function GuardrailView({ review }: { review: ReviewPayload }) {
+  const gates = review.guardrails.gates.length ? review.guardrails.gates.join(", ") : "none";
+  return (
+    <div className="space-y-4 text-sm">
+      <dl className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+        <Stat label="Steps" value={String(review.guardrails.budgets.maxSteps)} />
+        <Stat label="Minutes" value={String(review.guardrails.budgets.maxMinutes)} />
+        <Stat label="Tokens" value={String(review.guardrails.budgets.maxTokens)} />
+      </dl>
+      <p className="text-xs text-muted">Approval gates: {gates}</p>
+      <div>
+        <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted">Required checks</h3>
+        <ul className="space-y-1">
+          {review.guardrails.checks.map((check) => (
+            <li key={check.name} className="font-mono text-[12px] text-hold">
+              {check.name}: pending · {check.command}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted">Events</h3>
+        {review.guardrails.events.length === 0 ? (
+          <p className="text-xs text-muted">No guardrail events yet. Mention @mock in this card to run the factory preview.</p>
+        ) : (
+          <ul className="space-y-2">
+            {review.guardrails.events.map((event) => (
+              <li key={event.id} className="rounded border border-line px-2 py-1.5">
+                <div className="flex items-center gap-2">
+                  <Badge decision={event.decision} />
+                  <span className="font-mono text-[11px]">{event.subject}</span>
+                </div>
+                <p className="mt-1 text-xs text-muted">{event.detail}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded border border-line px-2 py-1">
+      <div className="text-muted">{label}</div>
+      <div className="text-paper">{value}</div>
+    </div>
+  );
+}
+
+function Badge({ decision }: { decision: "allow" | "deny" | "hold" }) {
+  const color = decision === "allow" ? "text-ok" : decision === "deny" ? "text-deny" : "text-hold";
+  return <span className={`font-mono text-[10px] uppercase ${color}`}>{decision}</span>;
+}

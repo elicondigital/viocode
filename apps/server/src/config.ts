@@ -1,0 +1,32 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  dataDir: string;
+  repoRoot: string | null;
+  materializeWorktrees: boolean;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const port = Number(env.VIOCODE_PORT ?? 8787);
+  return {
+    host: env.VIOCODE_HOST ?? "127.0.0.1",
+    port: Number.isFinite(port) && port > 0 ? port : 8787,
+    dataDir: env.VIOCODE_DATA_DIR ?? path.join(process.cwd(), "data"),
+    repoRoot: env.VIOCODE_REPO_ROOT?.trim() || null,
+    materializeWorktrees: env.VIOCODE_MATERIALIZE_WORKTREES === "1",
+  };
+}
+
+export function findRepoRoot(start: string): string {
+  let dir = path.resolve(start);
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (existsSync(path.join(dir, "guardrails.example.yaml"))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.resolve(start);
+}
