@@ -17,6 +17,7 @@ export {
   agents,
   agentEnvVars,
   agentMemories,
+  projectAgentRoles,
   reviewComments,
   appSettings,
   users,

@@ -13,6 +13,10 @@ import {
   type AgentProfile,
   type AgentRun,
   type AgentRunStatus,
+  type CardAgentBadge,
+  type ContributorType,
+  type MemoryTier,
+  type ProjectAgentRole,
   type AppSettings,
   type ApprovalRequest,
   type ApprovalStatus,
@@ -31,6 +35,7 @@ import {
   type IssueTrackerId,
   type JiraAuthMode,
   type MemoryScope,
+  type UpdateMemoryInput,
   type ActiveAgentRun,
   type MentionRef,
   type Message,
@@ -171,6 +176,16 @@ function asProviderKind(value: string): ProviderKind {
 
 function asScope(value: string): MemoryScope {
   return value === "project" ? "project" : "agent";
+}
+
+function asTier(value: string | null | undefined): MemoryTier {
+  if (value === "consciousness" || value === "collective") return value;
+  return "memory";
+}
+
+function asContributorType(value: string | null | undefined): ContributorType | null {
+  if (value === "user" || value === "agent") return value;
+  return null;
 }
 
 function normalizeHandle(handle: string): string {
@@ -365,13 +380,17 @@ export class Store {
     if (!project) throw new StoreError(404, "not_found", "Project not found.");
     const items = await this.listCards(projectId);
     const workflow = await this.listWorkflow(projectId);
+    const cards: Card[] = [];
+    for (const card of items) {
+      cards.push({ ...card, agents: await this.listCardAgentBadges(card.id, projectId) });
+    }
     return {
       project,
       columns: workflow.map((column) => ({
         id: column.key,
         title: column.label,
         color: column.color,
-        cards: items.filter((card) => card.status === column.key),
+        cards: cards.filter((card) => card.status === column.key),
       })),
     };
   }
@@ -1034,6 +1053,7 @@ export class Store {
           provider: input.provider,
           model: input.model ?? null,
           instructions: input.instructions ?? "",
+          avatarUrl: null,
           createdAt: now,
           updatedAt: now,
         }),
@@ -1062,6 +1082,7 @@ export class Store {
             provider: patch.provider ?? existing.provider,
             model: patch.model === undefined ? existing.model : patch.model,
             instructions: patch.instructions ?? existing.instructions,
+            avatarUrl: patch.avatarUrl === undefined ? existing.avatarUrl : patch.avatarUrl,
             updatedAt: new Date(),
           })
           .where(eq(agents.id, id)),
@@ -1078,10 +1099,24 @@ export class Store {
   async deleteAgent(id: string): Promise<void> {
     const existing = await this.getAgent(id);
     if (!existing) throw new StoreError(404, "not_found", "Agent not found.");
-    const { agents, agentEnvVars, agentMemories } = this.t();
+    const { agents, agentEnvVars, agentMemories, projectAgentRoles } = this.t();
     await run(this.dialect, this.db.delete(agentEnvVars).where(eq(agentEnvVars.agentId, id)));
     await run(this.dialect, this.db.delete(agentMemories).where(eq(agentMemories.agentId, id)));
+    await run(this.dialect, this.db.delete(projectAgentRoles).where(eq(projectAgentRoles.agentId, id)));
     await run(this.dialect, this.db.delete(agents).where(eq(agents.id, id)));
+  }
+
+  async setAgentAvatar(id: string, avatarUrl: string | null): Promise<AgentProfile> {
+    const existing = await this.getAgent(id);
+    if (!existing) throw new StoreError(404, "not_found", "Agent not found.");
+    const { agents } = this.t();
+    await run(
+      this.dialect,
+      this.db.update(agents).set({ avatarUrl, updatedAt: new Date() }).where(eq(agents.id, id)),
+    );
+    const agent = await this.getAgent(id);
+    if (!agent) throw new Error("Agent avatar update failed");
+    return agent;
   }
 
   async listEnvVars(agentId: string): Promise<Array<AgentEnvVar & { encryptedValue: string }>> {
@@ -1144,24 +1179,36 @@ export class Store {
   }
 
   async insertMemory(
-    input: CreateMemoryInput & { agentId: string | null; embedding: number[]; organizationId?: string | null },
+    input: CreateMemoryInput & {
+      agentId: string | null;
+      embedding: number[];
+      organizationId?: string | null;
+      contributorType?: ContributorType | null;
+      contributorId?: string | null;
+      contributorName?: string | null;
+    },
   ): Promise<AgentMemory> {
     const { agentMemories } = this.t();
     const now = new Date();
     const id = createId("mem");
+    const tier = input.tier ?? (input.agentId ? "memory" : "collective");
     await run(
       this.dialect,
       this.db.insert(agentMemories).values({
         id,
         organizationId: input.organizationId ?? null,
-        agentId: input.agentId,
+        agentId: tier === "collective" ? null : input.agentId,
         projectId: input.projectId ?? null,
-        scope: input.scope ?? (input.agentId ? "agent" : "project"),
+        scope: input.scope ?? (tier === "collective" ? "project" : "agent"),
+        tier,
         text: input.text,
         tags: this.jsonValue(input.tags ?? []),
         metadata: this.jsonValue(input.metadata ?? {}),
         sourceRoomId: input.sourceRoomId ?? null,
         sourceCardId: input.sourceCardId ?? null,
+        contributorType: input.contributorType ?? null,
+        contributorId: input.contributorId ?? null,
+        contributorName: input.contributorName ?? null,
         embedding: JSON.stringify(input.embedding),
         createdAt: now,
         updatedAt: now,
@@ -1169,6 +1216,32 @@ export class Store {
     );
     const memory = await this.getMemory(id);
     if (!memory) throw new Error("Memory insert failed");
+    return memory;
+  }
+
+  async updateMemory(
+    id: string,
+    patch: UpdateMemoryInput & { embedding?: number[] },
+  ): Promise<AgentMemory> {
+    const existing = await this.getMemory(id);
+    if (!existing) throw new StoreError(404, "not_found", "Memory not found.");
+    const { agentMemories } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .update(agentMemories)
+        .set({
+          text: patch.text ?? existing.text,
+          tags: this.jsonValue(patch.tags ?? existing.tags),
+          metadata: this.jsonValue(patch.metadata ?? existing.metadata),
+          tier: patch.tier ?? existing.tier,
+          embedding: patch.embedding ? JSON.stringify(patch.embedding) : undefined,
+          updatedAt: new Date(),
+        })
+        .where(eq(agentMemories.id, id)),
+    );
+    const memory = await this.getMemory(id);
+    if (!memory) throw new Error("Memory update failed");
     return memory;
   }
 
@@ -1218,6 +1291,133 @@ export class Store {
     if (!existing) throw new StoreError(404, "not_found", "Memory not found.");
     const { agentMemories } = this.t();
     await run(this.dialect, this.db.delete(agentMemories).where(eq(agentMemories.id, id)));
+  }
+
+  async listProjectAgentRoles(projectId: string): Promise<ProjectAgentRole[]> {
+    const { projectAgentRoles } = this.t();
+    const rows = await many<typeof projectAgentRoles.$inferSelect>(
+      this.dialect,
+      this.db.select().from(projectAgentRoles).where(eq(projectAgentRoles.projectId, projectId)).orderBy(asc(projectAgentRoles.createdAt)),
+    );
+    const roles: ProjectAgentRole[] = [];
+    for (const row of rows) {
+      const mapped = await this.toProjectAgentRole(row);
+      if (mapped) roles.push(mapped);
+    }
+    return roles;
+  }
+
+  async getProjectAgentRole(projectId: string, agentId: string): Promise<ProjectAgentRole | null> {
+    const { projectAgentRoles } = this.t();
+    const row = await one<typeof projectAgentRoles.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(projectAgentRoles)
+        .where(and(eq(projectAgentRoles.projectId, projectId), eq(projectAgentRoles.agentId, agentId))),
+    );
+    return row ? this.toProjectAgentRole(row) : null;
+  }
+
+  async upsertProjectAgentRole(input: {
+    organizationId: string;
+    projectId: string;
+    agentId: string;
+    role: string;
+    responsibilities?: string;
+  }): Promise<ProjectAgentRole> {
+    const agent = await this.getAgent(input.agentId);
+    if (!agent) throw new StoreError(404, "not_found", "Agent not found.");
+    const existing = await this.getProjectAgentRole(input.projectId, input.agentId);
+    const { projectAgentRoles } = this.t();
+    const now = new Date();
+    if (existing) {
+      await run(
+        this.dialect,
+        this.db
+          .update(projectAgentRoles)
+          .set({
+            role: input.role,
+            responsibilities: input.responsibilities ?? existing.responsibilities,
+            updatedAt: now,
+          })
+          .where(eq(projectAgentRoles.id, existing.id)),
+      );
+      const updated = await this.getProjectAgentRole(input.projectId, input.agentId);
+      if (!updated) throw new Error("Project agent role update failed");
+      return updated;
+    }
+    const id = createId("rol");
+    await run(
+      this.dialect,
+      this.db.insert(projectAgentRoles).values({
+        id,
+        organizationId: input.organizationId,
+        projectId: input.projectId,
+        agentId: input.agentId,
+        role: input.role,
+        responsibilities: input.responsibilities ?? "",
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const created = await this.getProjectAgentRole(input.projectId, input.agentId);
+    if (!created) throw new Error("Project agent role insert failed");
+    return created;
+  }
+
+  async deleteProjectAgentRole(projectId: string, agentId: string): Promise<void> {
+    const existing = await this.getProjectAgentRole(projectId, agentId);
+    if (!existing) throw new StoreError(404, "not_found", "Project agent role not found.");
+    const { projectAgentRoles } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .delete(projectAgentRoles)
+        .where(and(eq(projectAgentRoles.projectId, projectId), eq(projectAgentRoles.agentId, agentId))),
+    );
+  }
+
+  async listCardAgentBadges(cardId: string, projectId: string): Promise<CardAgentBadge[]> {
+    const { agentRuns } = this.t();
+    const rows = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db.select().from(agentRuns).where(eq(agentRuns.cardId, cardId)).orderBy(asc(agentRuns.createdAt)),
+    );
+    const roles = await this.listProjectAgentRoles(projectId);
+    const roleByHandle = new Map(roles.map((item) => [item.agentHandle, item]));
+    const seen = new Set<string>();
+    const badges: CardAgentBadge[] = [];
+    for (const row of rows) {
+      const room = await this.getRoom(row.roomId);
+      const agents = room ? await this.listAgents((await this.getProject(room.projectId))?.organizationId ?? undefined) : [];
+      const profile =
+        agents.find((agent) => agent.provider === row.adapterId || agent.handle === handleForAdapter(row.adapterId)) ??
+        agents.find((agent) => agent.id === row.adapterId);
+      const handle = profile?.handle ?? handleForAdapter(row.adapterId);
+      if (seen.has(handle)) continue;
+      seen.add(handle);
+      const assigned = roleByHandle.get(handle);
+      badges.push({
+        id: profile?.id ?? handle,
+        name: profile?.name ?? nameForAdapter(row.adapterId),
+        handle,
+        avatarUrl: profile?.avatarUrl ?? assigned?.avatarUrl ?? null,
+        role: assigned?.role ?? null,
+      });
+    }
+    if (badges.length === 0) {
+      for (const role of roles) {
+        badges.push({
+          id: role.agentId,
+          name: role.agentName,
+          handle: role.agentHandle,
+          avatarUrl: role.avatarUrl,
+          role: role.role,
+        });
+      }
+    }
+    return badges;
   }
 
   async listReviewComments(cardId: string): Promise<ReviewComment[]> {
@@ -2289,7 +2489,26 @@ export class Store {
       provider: row.provider,
       model: row.model,
       instructions: row.instructions,
+      avatarUrl: row.avatarUrl ?? null,
       envVars: envVars.map(({ encryptedValue: _encrypted, ...rest }) => rest),
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private async toProjectAgentRole(row: Tables["projectAgentRoles"]["$inferSelect"]): Promise<ProjectAgentRole | null> {
+    const agent = await this.getAgent(row.agentId);
+    if (!agent) return null;
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      projectId: row.projectId,
+      agentId: row.agentId,
+      role: row.role,
+      responsibilities: row.responsibilities,
+      agentName: agent.name,
+      agentHandle: agent.handle,
+      avatarUrl: agent.avatarUrl,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };
@@ -2302,11 +2521,15 @@ export class Store {
       agentId: row.agentId,
       projectId: row.projectId,
       scope: asScope(row.scope),
+      tier: asTier(row.tier),
       text: row.text,
       tags: asJson<string[]>(row.tags, []),
       metadata: asJson<Record<string, unknown>>(row.metadata, {}),
       sourceRoomId: row.sourceRoomId,
       sourceCardId: row.sourceCardId,
+      contributorType: asContributorType(row.contributorType),
+      contributorId: row.contributorId ?? null,
+      contributorName: row.contributorName ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };

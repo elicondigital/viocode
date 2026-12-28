@@ -1,3 +1,4 @@
+import { AgentAvatar, RolePill } from "./AgentAvatar";
 import { MarkdownBody } from "./MarkdownBody";
 
 export interface LiveAgent {
@@ -7,12 +8,15 @@ export interface LiveAgent {
   phase: "thinking" | "writing";
   text: string;
   parentMessageId: string | null;
+  avatarUrl?: string | null;
+  role?: string | null;
 }
 
 export function AgentActivity({ agent }: { agent: LiveAgent }) {
   return (
     <article className="rounded-lg border-l-2 border-signal px-2 py-1.5">
       <div className="flex items-center gap-2 text-sm">
+        <AgentAvatar name={agent.name} avatarUrl={agent.avatarUrl} size={22} />
         <span className="thinking-dots" aria-hidden="true">
           <span />
           <span />
@@ -21,6 +25,7 @@ export function AgentActivity({ agent }: { agent: LiveAgent }) {
         <span className="font-medium">
           @{agent.handle} is {agent.phase}...
         </span>
+        <RolePill role={agent.role} />
       </div>
       {agent.text ? <MarkdownBody body={agent.text} muted /> : null}
     </article>

@@ -1,0 +1,100 @@
+import type { AgentMemory, AgentProfile, ProjectAgentRole } from "@viocode/core";
+import { MEMORY_DIRECTIVE_INSTRUCTIONS } from "./memory-directives.js";
+import type { MemoryStore } from "./memory.js";
+import type { Store } from "./store.js";
+
+export const MAX_AGENT_HOPS = 3;
+
+export async function composeAgentInstructions(options: {
+  store: Store;
+  memory: MemoryStore;
+  agent: AgentProfile | null;
+  prompt: string;
+  projectId: string;
+  organizationId?: string;
+}): Promise<{ instructions: string; memories: string[] }> {
+  const sections: string[] = [];
+  if (options.agent?.instructions.trim()) sections.push(options.agent.instructions.trim());
+
+  const consciousness = options.agent
+    ? await options.memory.list({
+        agentId: options.agent.id,
+        organizationId: options.organizationId,
+        tier: "consciousness",
+      })
+    : [];
+  if (consciousness.length > 0) {
+    sections.push(`Consciousness (always loaded):\n${consciousness.map((item) => `- ${item.text}`).join("\n")}`);
+  }
+
+  const lookup = options.agent
+    ? await options.memory.search(
+        options.prompt,
+        {
+          agentId: options.agent.id,
+          projectId: options.projectId,
+          organizationId: options.organizationId,
+          tier: "memory",
+        },
+        6,
+      )
+    : await options.memory.search(
+        options.prompt,
+        { projectId: options.projectId, organizationId: options.organizationId, tier: "memory" },
+        6,
+      );
+  if (lookup.length > 0) {
+    sections.push(`Relevant memories:\n${lookup.map((item) => `- ${item.text}`).join("\n")}`);
+  }
+
+  const collective = await options.memory.search(
+    options.prompt,
+    { organizationId: options.organizationId, tier: "collective" },
+    6,
+  );
+  if (collective.length > 0) {
+    sections.push(`Collective Consciousness:\n${collective.map((item) => `- ${item.text}`).join("\n")}`);
+  }
+
+  const roster = await options.store.listProjectAgentRoles(options.projectId);
+  if (roster.length > 0) {
+    sections.push(`Project roster:\n${roster.map(formatRosterLine).join("\n")}`);
+    sections.push(
+      "To hand work to another agent on this project, mention their @handle in your reply. They will be invoked in this same room and thread.",
+    );
+  } else {
+    const agents = await options.store.listAgents(options.organizationId);
+    if (agents.length > 0) {
+      sections.push(
+        `Workspace agents:\n${agents.map((agent) => `- @${agent.handle} (${agent.name})`).join("\n")}`,
+      );
+    }
+  }
+
+  if (options.agent) sections.push(MEMORY_DIRECTIVE_INSTRUCTIONS);
+
+  const memories = [...lookup, ...collective].map((item) => item.text);
+  return { instructions: sections.join("\n\n"), memories };
+}
+
+function formatRosterLine(role: ProjectAgentRole): string {
+  const duties = role.responsibilities.trim() ? `: ${role.responsibilities.trim()}` : "";
+  return `- @${role.agentHandle} (${role.agentName}), ${role.role}${duties}`;
+}
+
+export function mentionedAgentHandles(body: string, agents: AgentProfile[], selfHandle: string): string[] {
+  const handles = new Set(agents.map((agent) => agent.handle));
+  const found: string[] = [];
+  const pattern = /@([A-Za-z][A-Za-z0-9_-]{0,63})/g;
+  for (const match of body.matchAll(pattern)) {
+    const handle = (match[1] ?? "").toLowerCase();
+    if (!handles.has(handle)) continue;
+    if (handle === selfHandle.toLowerCase()) continue;
+    if (!found.includes(handle)) found.push(handle);
+  }
+  return found;
+}
+
+export function memoryTexts(rows: AgentMemory[]): string[] {
+  return rows.map((item) => item.text);
+}

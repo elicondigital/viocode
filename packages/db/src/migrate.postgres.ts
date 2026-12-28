@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS agents (
   provider TEXT NOT NULL,
   model TEXT,
   instructions TEXT NOT NULL DEFAULT '',
+  avatar_url TEXT,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
@@ -171,11 +172,15 @@ CREATE TABLE IF NOT EXISTS agent_memories (
   agent_id TEXT REFERENCES agents(id),
   project_id TEXT REFERENCES projects(id),
   scope TEXT NOT NULL DEFAULT 'agent',
+  tier TEXT NOT NULL DEFAULT 'memory',
   text TEXT NOT NULL,
   tags JSONB NOT NULL DEFAULT '[]'::jsonb,
   metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   source_room_id TEXT,
   source_card_id TEXT,
+  contributor_type TEXT,
+  contributor_id TEXT,
+  contributor_name TEXT,
   embedding TEXT,
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
@@ -184,6 +189,22 @@ CREATE TABLE IF NOT EXISTS agent_memories (
 CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
 CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
 CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
+CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
+
+CREATE TABLE IF NOT EXISTS project_agent_roles (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  agent_id TEXT NOT NULL REFERENCES agents(id),
+  role TEXT NOT NULL,
+  responsibilities TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id);
+CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id);
 
 CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY,
@@ -345,6 +366,13 @@ ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS organization_id TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS active_organization_id TEXT;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
 CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id);
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT 'memory';
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS contributor_type TEXT;
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS contributor_id TEXT;
+ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS contributor_name TEXT;
+UPDATE agent_memories SET tier = 'memory' WHERE tier IS NULL OR tier = '';
+CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
 ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS organization_id TEXT NOT NULL DEFAULT '';
 
 ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_slug_key;
