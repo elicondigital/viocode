@@ -95,7 +95,9 @@ The loader reads `guardrails.yaml` from the repo root and falls back to `guardra
 
 `review_comments` stores inline comments anchored to file and line. `POST /api/cards/:id/comments` saves the comment and posts a linked message into the card room.
 
-GitHub, Bitbucket Cloud, and Bitbucket Server remain behind `GitProvider`.
+GitHub, Bitbucket Cloud, and Bitbucket Server remain behind `GitProvider`. Each project can store provider, base URL, owner or workspace, repo slug, default base branch, and an encrypted token. If the executing agent profile has `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, that token is used for the push and pull request. Tokens are never written into git remote URLs on disk.
+
+When `guardrails.yaml` requires approval for `push` or `open_pull_request`, the runner creates an `approval_requests` row. The Review panel shows Approve Push and Open PR, or Reject. Approval pushes the worktree branch with an HTTP extra header, opens or updates the pull request, stores `prUrl`, `prNumber`, and `prStatus` on the card, and posts a system message. Sync PR Comments and Status imports remote review comments and check state.
 
 ## 7. Data
 
@@ -109,8 +111,12 @@ Tables added in this milestone:
 - `agent_memories`
 - `review_comments`
 - `app_settings`
+- `users`, `sessions`, `project_members`
+- `project_git_integrations`
+- `project_jira_configs`
+- `approval_requests`
 
-Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`.
+Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Cards also store `pull_request_status`, `external_tracker`, and `external_url`.
 
 ## 8. HTTP surface
 
@@ -128,15 +134,29 @@ The original board, room, and review routes remain. New routes include:
 | POST | `/api/agent-profiles/:id/memories/search` | Semantic search |
 | POST | `/api/projects/:id/attach-repo` | Attach a local git checkout |
 | GET, POST | `/api/cards/:id/comments` | Inline review comments |
+| POST | `/api/auth/register`, `/login`, `/logout`, `/tokens` | Accounts, cookie sessions, desktop Bearer tokens |
+| GET | `/api/auth/me` | Current user and auth mode |
+| GET, PUT | `/api/projects/:id/git` | Per-project GitHub or Bitbucket settings, token masked |
+| GET, PUT | `/api/projects/:id/jira` | Per-project Jira settings, token masked |
+| POST | `/api/projects/:id/sync` | Native no-op or Jira pull, push, or bidirectional sync |
+| GET | `/api/cards/:id/approval` | Current approval request |
+| POST | `/api/cards/:id/approval/approve` | Approve, push, and open or update the pull request |
+| POST | `/api/cards/:id/approval/reject` | Reject the pending push |
+| POST | `/api/cards/:id/sync-pr` | Import pull request comments and status |
 
 ## 9. Desktop shell
 
 `apps/desktop` is an Electron window around the web UI. It can start the local server, open a directory picker, and detect CLIs. `npm run desktop` and `make desktop` launch it. Headless `dev`, `build`, and `test` do not.
 
-## 10. Still later
+## 10. Jira sync
+
+`JiraIssueTrackerAdapter` supports Jira Cloud REST v3 with email plus API token, and Jira Server or Data Center REST v2 with Bearer PAT or Basic auth. Pull sync upserts cards by `externalKey` and creates the card room once. Repeated syncs do not duplicate cards. Push sync transitions the linked issue through the configured column map when a card moves, and can post a comment.
+
+## 11. Auth
+
+`VIOCODE_AUTH_MODE=local` is the default for `npm run dev`. The server auto-authenticates the local owner so the UI opens immediately. Register and login still work for testing. `required` is the Docker default. Passwords use `crypto.scrypt` with a per-user salt. Web clients get an HTTP-only session cookie. Desktop clients connecting to a remote control plane can mint a Bearer token from `/api/auth/tokens`.
+
+## 12. Still later
 
 - Executing `checks.required` from a chat mention.
-- Pushing branches or opening pull requests before a person clears `awaiting_approval`.
-- Two-way Jira reconciliation.
-- Accounts, sessions, and organization scoping.
-- A hosted multi-tenant deployment.
+- Organization scoping and a hosted multi-tenant deployment.

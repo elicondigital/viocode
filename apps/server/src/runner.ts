@@ -12,6 +12,7 @@ import type { RoomHub } from "./hub.js";
 import type { MemoryStore } from "./memory.js";
 import type { Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
+import { ensureApprovalRequest } from "./factory.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
 
@@ -183,6 +184,14 @@ async function runAdapter(
           subject: evaluation.action,
           detail: `${evaluation.action} requires human approval.`,
         });
+        if (options.room.cardId) {
+          await ensureApprovalRequest({
+            store: options.store,
+            cardId: options.room.cardId,
+            policy: options.policy,
+            agentRunId: run.id,
+          });
+        }
       }
       for (const check of evaluation.checks) {
         await options.store.addGuardrailEvent({

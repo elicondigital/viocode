@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Project, Room } from "../api";
+import type { Project, Room, UserAccount } from "../api";
 
 export type Selection =
   | { type: "board" }
@@ -13,11 +13,15 @@ interface SidebarProps {
   channels: Room[];
   dms: Room[];
   selection: Selection;
+  user: UserAccount;
+  authMode: "local" | "required";
   onSelect: (selection: Selection) => void;
   onCreateRoom: (kind: "channel" | "dm", title: string) => Promise<void>;
+  onLogout: () => void;
+  onLogin: () => void;
 }
 
-export function Sidebar({ project, channels, dms, selection, onSelect, onCreateRoom }: SidebarProps) {
+export function Sidebar({ project, channels, dms, selection, user, authMode, onSelect, onCreateRoom, onLogout, onLogin }: SidebarProps) {
   return (
     <aside className="flex max-h-[28vh] flex-col overflow-hidden border-b border-line bg-panel md:h-full md:max-h-none md:border-r md:border-b-0">
       <div className="flex items-center gap-2 px-4 py-4">
@@ -63,6 +67,21 @@ export function Sidebar({ project, channels, dms, selection, onSelect, onCreateR
         ))}
         <RoomForm kind="dm" onCreate={onCreateRoom} />
       </nav>
+      <div className="border-t border-line px-4 py-3">
+        <div className="truncate text-sm">{user.displayName}</div>
+        <div className="truncate font-mono text-[11px] text-muted">@{user.handle}</div>
+        <div className="mt-2 flex gap-2">
+          {authMode === "local" && user.id === "local" ? (
+            <button type="button" onClick={onLogin} className="text-xs text-signal">
+              Sign in
+            </button>
+          ) : (
+            <button type="button" onClick={onLogout} className="text-xs text-muted hover:text-paper">
+              Log out
+            </button>
+          )}
+        </div>
+      </div>
     </aside>
   );
 }

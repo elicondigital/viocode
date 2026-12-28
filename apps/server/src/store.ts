@@ -15,6 +15,8 @@ import {
   type AgentRun,
   type AgentRunStatus,
   type AppSettings,
+  type ApprovalRequest,
+  type ApprovalStatus,
   type Board,
   type Card,
   type CardStatus,
@@ -25,12 +27,16 @@ import {
   type CreateReviewCommentInput,
   type CreateRoomInput,
   type GitProviderId,
+  type GitSyncDirection,
   type GuardrailEvent,
   type IssueTrackerId,
+  type JiraAuthMode,
   type MemoryScope,
   type MentionRef,
   type Message,
   type Project,
+  type ProjectGitIntegration,
+  type ProjectJiraConfig,
   type PromoteRoomInput,
   type ProviderConfig,
   type ProviderKind,
@@ -41,7 +47,11 @@ import {
   type UpdateCardInput,
   type UpdateProjectInput,
   type UpdateSettingsInput,
+  type UpsertGitIntegrationInput,
+  type UpsertJiraConfigInput,
   type UpsertProviderInput,
+  type UserAccount,
+  type UserRole,
 } from "@viocode/core";
 import { and, asc, eq } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
@@ -242,6 +252,9 @@ export class Store {
           worktreePath: plan.worktreePath,
           pullRequestUrl: null,
           pullRequestNumber: null,
+          pullRequestStatus: null,
+          externalTracker: null,
+          externalUrl: null,
           createdAt: now,
           updatedAt: now,
         }),
@@ -280,6 +293,9 @@ export class Store {
           externalKey: patch.externalKey === undefined ? existing.externalKey : patch.externalKey,
           pullRequestUrl: patch.pullRequestUrl === undefined ? existing.pullRequestUrl : patch.pullRequestUrl,
           pullRequestNumber: patch.pullRequestNumber === undefined ? existing.pullRequestNumber : patch.pullRequestNumber,
+          pullRequestStatus: patch.pullRequestStatus === undefined ? existing.pullRequestStatus : patch.pullRequestStatus,
+          externalTracker: patch.externalTracker === undefined ? existing.externalTracker : patch.externalTracker,
+          externalUrl: patch.externalUrl === undefined ? existing.externalUrl : patch.externalUrl,
           updatedAt: new Date(),
         })
         .where(eq(cards.id, id)),
@@ -377,6 +393,9 @@ export class Store {
           worktreePath: plan.worktreePath,
           pullRequestUrl: null,
           pullRequestNumber: null,
+          pullRequestStatus: null,
+          externalTracker: null,
+          externalUrl: null,
           createdAt: now,
           updatedAt: now,
         }),
@@ -840,7 +859,16 @@ export class Store {
     return rows.map((row) => this.toComment(row));
   }
 
-  async addReviewComment(input: CreateReviewCommentInput & { cardId: string; roomId: string; authorName: string; messageId: string | null }): Promise<ReviewComment> {
+  async addReviewComment(
+    input: CreateReviewCommentInput & {
+      cardId: string;
+      roomId: string;
+      authorName: string;
+      authorId?: string | null;
+      messageId: string | null;
+      externalId?: string | null;
+    },
+  ): Promise<ReviewComment> {
     const { reviewComments } = this.t();
     const id = createId("cmt");
     const createdAt = new Date();
@@ -855,7 +883,9 @@ export class Store {
         side: input.side ?? "new",
         body: input.body,
         authorName: input.authorName,
+        authorId: input.authorId ?? null,
         messageId: input.messageId,
+        externalId: input.externalId ?? null,
         createdAt,
       }),
     );
@@ -868,9 +898,29 @@ export class Store {
       side: input.side ?? "new",
       body: input.body,
       authorName: input.authorName,
+      authorId: input.authorId ?? null,
       messageId: input.messageId,
+      externalId: input.externalId ?? null,
       createdAt: createdAt.toISOString(),
     };
+  }
+
+  async findReviewCommentByExternalId(cardId: string, externalId: string): Promise<ReviewComment | null> {
+    const { reviewComments } = this.t();
+    const row = await one<typeof reviewComments.$inferSelect>(
+      this.dialect,
+      this.db.select().from(reviewComments).where(and(eq(reviewComments.cardId, cardId), eq(reviewComments.externalId, externalId))),
+    );
+    return row ? this.toComment(row) : null;
+  }
+
+  async findCardByExternalKey(projectId: string, externalKey: string): Promise<Card | null> {
+    const { cards } = this.t();
+    const row = await one<typeof cards.$inferSelect>(
+      this.dialect,
+      this.db.select().from(cards).where(and(eq(cards.projectId, projectId), eq(cards.externalKey, externalKey))),
+    );
+    return row ? this.toCard(row) : null;
   }
 
   async getSettings(): Promise<AppSettings> {
@@ -905,6 +955,394 @@ export class Store {
       return;
     }
     await run(this.dialect, this.db.insert(appSettings).values({ key, value, updatedAt: now }));
+  }
+
+  async listUsers(): Promise<UserAccount[]> {
+    const { users } = this.t();
+    const rows = await many<typeof users.$inferSelect>(this.dialect, this.db.select().from(users).orderBy(asc(users.createdAt)));
+    return rows.map((row) => this.toUser(row));
+  }
+
+  async getUser(id: string): Promise<UserAccount | null> {
+    const { users } = this.t();
+    const row = await one<typeof users.$inferSelect>(this.dialect, this.db.select().from(users).where(eq(users.id, id)));
+    return row ? this.toUser(row) : null;
+  }
+
+  async getUserByEmail(email: string): Promise<(UserAccount & { passwordHash: string; passwordSalt: string }) | null> {
+    const { users } = this.t();
+    const row = await one<typeof users.$inferSelect>(
+      this.dialect,
+      this.db.select().from(users).where(eq(users.email, email.trim().toLowerCase())),
+    );
+    return row ? { ...this.toUser(row), passwordHash: row.passwordHash, passwordSalt: row.passwordSalt } : null;
+  }
+
+  async getUserByHandle(handle: string): Promise<UserAccount | null> {
+    const { users } = this.t();
+    const row = await one<typeof users.$inferSelect>(
+      this.dialect,
+      this.db.select().from(users).where(eq(users.handle, handle.trim().toLowerCase())),
+    );
+    return row ? this.toUser(row) : null;
+  }
+
+  async createUser(input: {
+    id?: string;
+    email: string;
+    handle: string;
+    displayName: string;
+    passwordHash: string;
+    passwordSalt: string;
+    role?: UserRole;
+  }): Promise<UserAccount> {
+    const { users } = this.t();
+    const now = new Date();
+    const id = input.id ?? createId("usr");
+    try {
+      await run(
+        this.dialect,
+        this.db.insert(users).values({
+          id,
+          email: input.email.trim().toLowerCase(),
+          handle: input.handle.trim().toLowerCase(),
+          displayName: input.displayName,
+          passwordHash: input.passwordHash,
+          passwordSalt: input.passwordSalt,
+          role: input.role ?? "member",
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new StoreError(409, "conflict", "An account with that email or handle already exists.");
+      throw error;
+    }
+    const user = await this.getUser(id);
+    if (!user) throw new Error("User insert failed");
+    return user;
+  }
+
+  async createSession(input: { userId: string; tokenHash: string; kind: "cookie" | "bearer"; expiresAt: Date }): Promise<string> {
+    const { sessions } = this.t();
+    const id = createId("ses");
+    await run(
+      this.dialect,
+      this.db.insert(sessions).values({
+        id,
+        userId: input.userId,
+        tokenHash: input.tokenHash,
+        kind: input.kind,
+        expiresAt: input.expiresAt,
+        createdAt: new Date(),
+      }),
+    );
+    return id;
+  }
+
+  async getSessionByTokenHash(tokenHash: string): Promise<{ id: string; userId: string; expiresAt: Date } | null> {
+    const { sessions } = this.t();
+    const row = await one<typeof sessions.$inferSelect>(
+      this.dialect,
+      this.db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)),
+    );
+    if (!row) return null;
+    return { id: row.id, userId: row.userId, expiresAt: row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt) };
+  }
+
+  async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
+    const { sessions } = this.t();
+    await run(this.dialect, this.db.delete(sessions).where(eq(sessions.tokenHash, tokenHash)));
+  }
+
+  async addProjectMember(projectId: string, userId: string, role: UserRole = "member"): Promise<void> {
+    const existing = await this.getProjectMember(projectId, userId);
+    if (existing) return;
+    const { projectMembers } = this.t();
+    await run(
+      this.dialect,
+      this.db.insert(projectMembers).values({
+        id: createId("pmm"),
+        projectId,
+        userId,
+        role,
+        createdAt: new Date(),
+      }),
+    );
+  }
+
+  async getProjectMember(projectId: string, userId: string): Promise<{ role: UserRole } | null> {
+    const { projectMembers } = this.t();
+    const row = await one<typeof projectMembers.$inferSelect>(
+      this.dialect,
+      this.db.select().from(projectMembers).where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, userId))),
+    );
+    if (!row) return null;
+    return { role: row.role === "owner" ? "owner" : "member" };
+  }
+
+  async listProjectMembers(projectId: string): Promise<Array<{ userId: string; role: UserRole }>> {
+    const { projectMembers } = this.t();
+    const rows = await many<typeof projectMembers.$inferSelect>(
+      this.dialect,
+      this.db.select().from(projectMembers).where(eq(projectMembers.projectId, projectId)),
+    );
+    return rows.map((row) => ({ userId: row.userId, role: row.role === "owner" ? "owner" : "member" }));
+  }
+
+  async getGitIntegration(projectId: string): Promise<(ProjectGitIntegration & { encryptedToken: string | null }) | null> {
+    const { projectGitIntegrations } = this.t();
+    const row = await one<typeof projectGitIntegrations.$inferSelect>(
+      this.dialect,
+      this.db.select().from(projectGitIntegrations).where(eq(projectGitIntegrations.projectId, projectId)),
+    );
+    return row ? { ...this.toGitIntegration(row, null), encryptedToken: row.encryptedToken } : null;
+  }
+
+  async upsertGitIntegration(
+    projectId: string,
+    input: UpsertGitIntegrationInput & { encryptedToken?: string | null; tokenPreview?: string | null },
+  ): Promise<ProjectGitIntegration> {
+    if (!(await this.getProject(projectId))) throw new StoreError(404, "not_found", "Project not found.");
+    const existing = await this.getGitIntegration(projectId);
+    const now = new Date();
+    const { projectGitIntegrations } = this.t();
+    if (!existing) {
+      await run(
+        this.dialect,
+        this.db.insert(projectGitIntegrations).values({
+          projectId,
+          provider: input.provider,
+          baseUrl: input.baseUrl ?? null,
+          owner: input.owner,
+          repo: input.repo,
+          defaultBaseBranch: input.defaultBaseBranch ?? "main",
+          username: input.username ?? null,
+          encryptedToken: input.encryptedToken ?? null,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    } else {
+      await run(
+        this.dialect,
+        this.db
+          .update(projectGitIntegrations)
+          .set({
+            provider: input.provider,
+            baseUrl: input.baseUrl === undefined ? existing.baseUrl : input.baseUrl,
+            owner: input.owner,
+            repo: input.repo,
+            defaultBaseBranch: input.defaultBaseBranch ?? existing.defaultBaseBranch,
+            username: input.username === undefined ? existing.username : input.username,
+            encryptedToken: input.encryptedToken === undefined ? existing.encryptedToken : input.encryptedToken,
+            updatedAt: now,
+          })
+          .where(eq(projectGitIntegrations.projectId, projectId)),
+      );
+    }
+    const saved = await this.getGitIntegration(projectId);
+    if (!saved) throw new Error("Git integration upsert failed");
+    return this.toGitIntegration(
+      {
+        projectId: saved.projectId,
+        provider: saved.provider,
+        baseUrl: saved.baseUrl,
+        owner: saved.owner,
+        repo: saved.repo,
+        defaultBaseBranch: saved.defaultBaseBranch,
+        username: saved.username,
+        encryptedToken: saved.encryptedToken,
+        createdAt: new Date(saved.createdAt),
+        updatedAt: new Date(saved.updatedAt),
+      },
+      input.tokenPreview ?? saved.tokenPreview,
+    );
+  }
+
+  async getJiraConfig(projectId: string): Promise<(ProjectJiraConfig & { encryptedToken: string | null }) | null> {
+    const { projectJiraConfigs } = this.t();
+    const row = await one<typeof projectJiraConfigs.$inferSelect>(
+      this.dialect,
+      this.db.select().from(projectJiraConfigs).where(eq(projectJiraConfigs.projectId, projectId)),
+    );
+    return row ? { ...this.toJiraConfig(row, null), encryptedToken: row.encryptedToken } : null;
+  }
+
+  async listEnabledJiraConfigs(): Promise<Array<ProjectJiraConfig & { encryptedToken: string | null }>> {
+    const { projectJiraConfigs } = this.t();
+    const rows = await many<typeof projectJiraConfigs.$inferSelect>(this.dialect, this.db.select().from(projectJiraConfigs));
+    return rows.filter((row) => Boolean(row.enabled)).map((row) => ({ ...this.toJiraConfig(row, null), encryptedToken: row.encryptedToken }));
+  }
+
+  async upsertJiraConfig(
+    projectId: string,
+    input: UpsertJiraConfigInput & { encryptedToken?: string | null; tokenPreview?: string | null },
+  ): Promise<ProjectJiraConfig> {
+    if (!(await this.getProject(projectId))) throw new StoreError(404, "not_found", "Project not found.");
+    const existing = await this.getJiraConfig(projectId);
+    const now = new Date();
+    const { projectJiraConfigs } = this.t();
+    const mapping = input.statusMapping ?? existing?.statusMapping ?? {};
+    if (!existing) {
+      await run(
+        this.dialect,
+        this.db.insert(projectJiraConfigs).values({
+          projectId,
+          enabled: input.enabled ?? false,
+          baseUrl: input.baseUrl ?? "",
+          authMode: input.authMode ?? "basic",
+          email: input.email ?? null,
+          encryptedToken: input.encryptedToken ?? null,
+          projectKey: input.projectKey ?? "",
+          jqlFilter: input.jqlFilter ?? null,
+          syncDirection: input.syncDirection ?? "bidirectional",
+          statusMapping: this.jsonValue(mapping),
+          syncIntervalSeconds: input.syncIntervalSeconds ?? 0,
+          lastSyncedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    } else {
+      await run(
+        this.dialect,
+        this.db
+          .update(projectJiraConfigs)
+          .set({
+            enabled: input.enabled ?? existing.enabled,
+            baseUrl: input.baseUrl ?? existing.baseUrl,
+            authMode: input.authMode ?? existing.authMode,
+            email: input.email === undefined ? existing.email : input.email,
+            encryptedToken: input.encryptedToken === undefined ? existing.encryptedToken : input.encryptedToken,
+            projectKey: input.projectKey ?? existing.projectKey,
+            jqlFilter: input.jqlFilter === undefined ? existing.jqlFilter : input.jqlFilter,
+            syncDirection: input.syncDirection ?? existing.syncDirection,
+            statusMapping: this.jsonValue(mapping),
+            syncIntervalSeconds: input.syncIntervalSeconds ?? existing.syncIntervalSeconds,
+            updatedAt: now,
+          })
+          .where(eq(projectJiraConfigs.projectId, projectId)),
+      );
+    }
+    const saved = await this.getJiraConfig(projectId);
+    if (!saved) throw new Error("Jira config upsert failed");
+    return this.toJiraConfig(
+      {
+        projectId: saved.projectId,
+        enabled: saved.enabled,
+        baseUrl: saved.baseUrl,
+        authMode: saved.authMode,
+        email: saved.email,
+        encryptedToken: saved.encryptedToken,
+        projectKey: saved.projectKey,
+        jqlFilter: saved.jqlFilter,
+        syncDirection: saved.syncDirection,
+        statusMapping: saved.statusMapping,
+        syncIntervalSeconds: saved.syncIntervalSeconds,
+        lastSyncedAt: saved.lastSyncedAt ? new Date(saved.lastSyncedAt) : null,
+        createdAt: new Date(saved.createdAt),
+        updatedAt: new Date(saved.updatedAt),
+      },
+      input.tokenPreview ?? saved.tokenPreview,
+    );
+  }
+
+  async markJiraSynced(projectId: string): Promise<void> {
+    const { projectJiraConfigs } = this.t();
+    await run(
+      this.dialect,
+      this.db.update(projectJiraConfigs).set({ lastSyncedAt: new Date(), updatedAt: new Date() }).where(eq(projectJiraConfigs.projectId, projectId)),
+    );
+  }
+
+  async createApproval(input: {
+    projectId: string;
+    cardId: string;
+    roomId: string;
+    agentRunId?: string | null;
+    action?: string;
+    requestedBy?: string | null;
+    detail?: string;
+  }): Promise<ApprovalRequest> {
+    const pending = await this.getPendingApproval(input.cardId);
+    if (pending) return pending;
+    const { approvalRequests } = this.t();
+    const now = new Date();
+    const id = createId("apr");
+    await run(
+      this.dialect,
+      this.db.insert(approvalRequests).values({
+        id,
+        projectId: input.projectId,
+        cardId: input.cardId,
+        roomId: input.roomId,
+        agentRunId: input.agentRunId ?? null,
+        action: input.action ?? "push_and_pr",
+        status: "pending",
+        requestedBy: input.requestedBy ?? null,
+        decidedBy: null,
+        decidedAt: null,
+        detail: input.detail ?? "Push and pull request are waiting for a person.",
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    const created = await this.getApproval(id);
+    if (!created) throw new Error("Approval insert failed");
+    return created;
+  }
+
+  async getApproval(id: string): Promise<ApprovalRequest | null> {
+    const { approvalRequests } = this.t();
+    const row = await one<typeof approvalRequests.$inferSelect>(
+      this.dialect,
+      this.db.select().from(approvalRequests).where(eq(approvalRequests.id, id)),
+    );
+    return row ? this.toApproval(row) : null;
+  }
+
+  async getPendingApproval(cardId: string): Promise<ApprovalRequest | null> {
+    const { approvalRequests } = this.t();
+    const rows = await many<typeof approvalRequests.$inferSelect>(
+      this.dialect,
+      this.db.select().from(approvalRequests).where(eq(approvalRequests.cardId, cardId)).orderBy(asc(approvalRequests.createdAt)),
+    );
+    const pending = [...rows].reverse().find((row) => row.status === "pending");
+    return pending ? this.toApproval(pending) : null;
+  }
+
+  async getLatestApproval(cardId: string): Promise<ApprovalRequest | null> {
+    const { approvalRequests } = this.t();
+    const rows = await many<typeof approvalRequests.$inferSelect>(
+      this.dialect,
+      this.db.select().from(approvalRequests).where(eq(approvalRequests.cardId, cardId)).orderBy(asc(approvalRequests.createdAt)),
+    );
+    const latest = rows[rows.length - 1];
+    return latest ? this.toApproval(latest) : null;
+  }
+
+  async decideApproval(id: string, status: ApprovalStatus, decidedBy: string, detail?: string): Promise<ApprovalRequest> {
+    const existing = await this.getApproval(id);
+    if (!existing) throw new StoreError(404, "not_found", "Approval request not found.");
+    if (existing.status !== "pending") throw new StoreError(409, "conflict", "This approval request is already decided.");
+    const { approvalRequests } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .update(approvalRequests)
+        .set({
+          status,
+          decidedBy,
+          decidedAt: new Date(),
+          detail: detail ?? existing.detail,
+          updatedAt: new Date(),
+        })
+        .where(eq(approvalRequests.id, id)),
+    );
+    const updated = await this.getApproval(id);
+    if (!updated) throw new Error("Approval update failed");
+    return updated;
   }
 
   private jsonValue(value: unknown): never {
@@ -952,6 +1390,9 @@ export class Store {
       worktreePath: row.worktreePath,
       pullRequestUrl: row.pullRequestUrl,
       pullRequestNumber: row.pullRequestNumber,
+      pullRequestStatus: row.pullRequestStatus ?? null,
+      externalTracker: row.externalTracker === "jira" || row.externalTracker === "native" ? row.externalTracker : null,
+      externalUrl: row.externalUrl ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };
@@ -1086,8 +1527,116 @@ export class Store {
       side: row.side === "old" ? "old" : "new",
       body: row.body,
       authorName: row.authorName,
+      authorId: row.authorId ?? null,
       messageId: row.messageId,
+      externalId: row.externalId ?? null,
       createdAt: iso(row.createdAt),
+    };
+  }
+
+  private toUser(row: Tables["users"]["$inferSelect"]): UserAccount {
+    return {
+      id: row.id,
+      email: row.email,
+      handle: row.handle,
+      displayName: row.displayName,
+      role: row.role === "owner" ? "owner" : "member",
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private toGitIntegration(
+    row: {
+      projectId: string;
+      provider: string;
+      baseUrl: string | null;
+      owner: string;
+      repo: string;
+      defaultBaseBranch: string;
+      username: string | null;
+      encryptedToken: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    preview: string | null,
+  ): ProjectGitIntegration {
+    const hasToken = Boolean(row.encryptedToken);
+    return {
+      projectId: row.projectId,
+      provider: asGitProvider(row.provider) ?? "github",
+      baseUrl: row.baseUrl,
+      owner: row.owner,
+      repo: row.repo,
+      defaultBaseBranch: row.defaultBaseBranch,
+      username: row.username,
+      hasToken,
+      tokenPreview: preview ?? (hasToken ? "********" : null),
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private toJiraConfig(
+    row: {
+      projectId: string;
+      enabled: boolean | number;
+      baseUrl: string;
+      authMode: string;
+      email: string | null;
+      encryptedToken: string | null;
+      projectKey: string;
+      jqlFilter: string | null;
+      syncDirection: string;
+      statusMapping: unknown;
+      syncIntervalSeconds: number;
+      lastSyncedAt: Date | string | number | null;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    preview: string | null,
+  ): ProjectJiraConfig {
+    const hasToken = Boolean(row.encryptedToken);
+    const direction: GitSyncDirection =
+      row.syncDirection === "pull" || row.syncDirection === "push" || row.syncDirection === "bidirectional"
+        ? row.syncDirection
+        : "bidirectional";
+    const authMode: JiraAuthMode = row.authMode === "bearer" ? "bearer" : "basic";
+    return {
+      projectId: row.projectId,
+      enabled: Boolean(row.enabled),
+      baseUrl: row.baseUrl,
+      authMode,
+      email: row.email,
+      hasToken,
+      tokenPreview: preview ?? (hasToken ? "********" : null),
+      projectKey: row.projectKey,
+      jqlFilter: row.jqlFilter,
+      syncDirection: direction,
+      statusMapping: asJson<Record<string, string>>(row.statusMapping, {}),
+      syncIntervalSeconds: row.syncIntervalSeconds,
+      lastSyncedAt: isoOrNull(row.lastSyncedAt),
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private toApproval(row: Tables["approvalRequests"]["$inferSelect"]): ApprovalRequest {
+    const status: ApprovalStatus = row.status === "approved" || row.status === "rejected" ? row.status : "pending";
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      cardId: row.cardId,
+      roomId: row.roomId,
+      agentRunId: row.agentRunId,
+      action: row.action,
+      status,
+      requestedBy: row.requestedBy,
+      decidedBy: row.decidedBy,
+      decidedAt: isoOrNull(row.decidedAt),
+      detail: row.detail,
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
     };
   }
 }

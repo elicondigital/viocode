@@ -48,6 +48,9 @@ export const updateCardSchema = z
     externalKey: z.string().trim().min(1).max(64).nullable().optional(),
     pullRequestUrl: z.string().trim().url().nullable().optional(),
     pullRequestNumber: z.number().int().positive().nullable().optional(),
+    pullRequestStatus: z.string().trim().max(40).nullable().optional(),
+    externalTracker: z.enum(ISSUE_TRACKERS).nullable().optional(),
+    externalUrl: z.string().trim().max(500).nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
 
@@ -144,6 +147,59 @@ export const createReviewCommentSchema = z.object({
   body: z.string().trim().min(1).max(4000),
 });
 
+export const registerSchema = z.object({
+  email: z.string().trim().email().max(200),
+  password: z.string().min(8).max(200),
+  displayName: z.string().trim().min(1).max(80),
+  handle: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)
+    .optional(),
+});
+
+export const loginSchema = z.object({
+  email: z.string().trim().min(1).max(200),
+  password: z.string().min(1).max(200),
+});
+
+export const createTokenSchema = z.object({
+  label: z.string().trim().max(80).optional(),
+});
+
+export const upsertGitIntegrationSchema = z.object({
+  provider: z.enum(GIT_PROVIDERS),
+  baseUrl: z.string().trim().max(500).nullable().optional(),
+  owner: z.string().trim().min(1).max(200),
+  repo: z.string().trim().min(1).max(200),
+  defaultBaseBranch: z.string().trim().min(1).max(200).optional(),
+  username: z.string().trim().max(200).nullable().optional(),
+  token: z.string().max(8000).nullable().optional(),
+});
+
+export const upsertJiraConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  baseUrl: z.string().trim().max(500).optional(),
+  authMode: z.enum(["basic", "bearer"]).optional(),
+  email: z.string().trim().max(200).nullable().optional(),
+  token: z.string().max(8000).nullable().optional(),
+  projectKey: z.string().trim().max(40).optional(),
+  jqlFilter: z.string().trim().max(1000).nullable().optional(),
+  syncDirection: z.enum(["pull", "push", "bidirectional"]).optional(),
+  statusMapping: z.record(z.string()).optional(),
+  syncIntervalSeconds: z.number().int().min(0).max(86_400).optional(),
+});
+
+export const approvalDecisionSchema = z.object({
+  detail: z.string().trim().max(2000).optional(),
+});
+
+export const jiraPushCommentSchema = z.object({
+  body: z.string().trim().min(1).max(4000),
+});
+
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 export type UpdateProjectInput = z.infer<typeof updateProjectSchema>;
 export type AttachRepoInput = z.infer<typeof attachRepoSchema>;
@@ -160,3 +216,10 @@ export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;
 export type CreateMemoryInput = z.infer<typeof createMemorySchema>;
 export type SearchMemoryInput = z.infer<typeof searchMemorySchema>;
 export type CreateReviewCommentInput = z.infer<typeof createReviewCommentSchema>;
+export type RegisterInput = z.infer<typeof registerSchema>;
+export type LoginInput = z.infer<typeof loginSchema>;
+export type CreateTokenInput = z.infer<typeof createTokenSchema>;
+export type UpsertGitIntegrationInput = z.infer<typeof upsertGitIntegrationSchema>;
+export type UpsertJiraConfigInput = z.infer<typeof upsertJiraConfigSchema>;
+export type ApprovalDecisionInput = z.infer<typeof approvalDecisionSchema>;
+export type JiraPushCommentInput = z.infer<typeof jiraPushCommentSchema>;

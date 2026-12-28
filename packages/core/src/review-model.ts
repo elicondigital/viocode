@@ -1,6 +1,6 @@
 import type { CheckPlan, GuardrailPolicy } from "./guardrails.js";
 import type { ReviewFile } from "./diff.js";
-import type { GitProviderId, GuardedAction, GuardrailEvent, ReviewComment } from "./models.js";
+import type { ApprovalRequest, GitProviderId, GuardedAction, GuardrailEvent, RemoteCheckStatus, ReviewComment } from "./models.js";
 
 export interface ReviewPullRequest {
   number: number;
@@ -15,6 +15,9 @@ export interface ReviewPayload {
   pullRequest: ReviewPullRequest | null;
   files: ReviewFile[];
   comments: ReviewComment[];
+  checks: RemoteCheckStatus[];
+  approval: ApprovalRequest | null;
+  canPush: boolean;
   guardrails: {
     budgets: GuardrailPolicy["budgets"];
     gates: GuardedAction[];

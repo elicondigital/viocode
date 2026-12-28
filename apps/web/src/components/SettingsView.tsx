@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AppSettings, type DetectedCli, type Project, type ProviderConfig } from "../api";
+import { api, type AppSettings, type DetectedCli, type Project, type ProjectGitIntegration, type ProjectJiraConfig, type ProviderConfig } from "../api";
 import { desktop } from "../desktop";
 
 const PROVIDERS: Array<{ kind: ProviderConfig["kind"]; label: string; secret: boolean }> = [
@@ -20,17 +20,75 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [git, setGit] = useState({
+    provider: "github" as ProjectGitIntegration["provider"],
+    baseUrl: "",
+    owner: "",
+    repo: "",
+    defaultBaseBranch: "main",
+    username: "",
+    token: "",
+  });
+  const [gitPreview, setGitPreview] = useState<string | null>(null);
+  const [jira, setJira] = useState({
+    enabled: false,
+    baseUrl: "",
+    authMode: "basic" as ProjectJiraConfig["authMode"],
+    email: "",
+    token: "",
+    projectKey: "",
+    jqlFilter: "",
+    syncDirection: "bidirectional" as ProjectJiraConfig["syncDirection"],
+    syncIntervalSeconds: 0,
+    mappingBacklog: "To Do",
+    mappingProgress: "In Progress",
+    mappingReview: "In Review",
+    mappingDone: "Done",
+  });
+  const [jiraPreview, setJiraPreview] = useState<string | null>(null);
 
   async function load() {
-    const [nextSettings, nextProviders, nextDetected] = await Promise.all([
+    const [nextSettings, nextProviders, nextDetected, nextGit, nextJira] = await Promise.all([
       api<AppSettings>("/api/settings"),
       api<ProviderConfig[]>("/api/providers"),
       api<DetectedCli[]>("/api/providers/detect"),
+      api<ProjectGitIntegration | null>(`/api/projects/${project.id}/git`),
+      api<ProjectJiraConfig | null>(`/api/projects/${project.id}/jira`),
     ]);
     setSettings(nextSettings);
     setProviders(nextProviders);
     setDetected(nextDetected);
     if (nextSettings.controlPlaneUrl) setControlPlaneUrl(nextSettings.controlPlaneUrl);
+    if (nextGit) {
+      setGit({
+        provider: nextGit.provider,
+        baseUrl: nextGit.baseUrl ?? "",
+        owner: nextGit.owner,
+        repo: nextGit.repo,
+        defaultBaseBranch: nextGit.defaultBaseBranch,
+        username: nextGit.username ?? "",
+        token: "",
+      });
+      setGitPreview(nextGit.tokenPreview);
+    }
+    if (nextJira) {
+      setJira({
+        enabled: nextJira.enabled,
+        baseUrl: nextJira.baseUrl,
+        authMode: nextJira.authMode,
+        email: nextJira.email ?? "",
+        token: "",
+        projectKey: nextJira.projectKey,
+        jqlFilter: nextJira.jqlFilter ?? "",
+        syncDirection: nextJira.syncDirection,
+        syncIntervalSeconds: nextJira.syncIntervalSeconds,
+        mappingBacklog: nextJira.statusMapping.backlog ?? "To Do",
+        mappingProgress: nextJira.statusMapping.in_progress ?? "In Progress",
+        mappingReview: nextJira.statusMapping.review ?? "In Review",
+        mappingDone: nextJira.statusMapping.done ?? "Done",
+      });
+      setJiraPreview(nextJira.tokenPreview);
+    }
   }
 
   useEffect(() => {
@@ -146,6 +204,198 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
               </li>
             ))}
           </ul>
+        </section>
+
+        <section className="rounded border border-line bg-panel p-4">
+          <h2 className="text-sm font-medium">GitHub and Bitbucket</h2>
+          <p className="mt-1 text-xs text-muted">Project token is encrypted at rest. Agent env vars such as GITHUB_TOKEN override it for that agent.</p>
+          <div className="mt-3 grid gap-2">
+            <label className="text-xs text-muted">
+              Provider
+              <select
+                value={git.provider}
+                onChange={(event) => setGit((current) => ({ ...current, provider: event.target.value as ProjectGitIntegration["provider"] }))}
+                className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper"
+              >
+                <option value="github">GitHub</option>
+                <option value="bitbucket-cloud">Bitbucket Cloud</option>
+                <option value="bitbucket-server">Bitbucket Server</option>
+              </select>
+            </label>
+            <label className="text-xs text-muted">
+              Base URL
+              <input value={git.baseUrl} onChange={(event) => setGit((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="GitHub Enterprise or Bitbucket Server" className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Owner, workspace, or project key
+              <input value={git.owner} onChange={(event) => setGit((current) => ({ ...current, owner: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Repository slug
+              <input value={git.repo} onChange={(event) => setGit((current) => ({ ...current, repo: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Default base branch
+              <input value={git.defaultBaseBranch} onChange={(event) => setGit((current) => ({ ...current, defaultBaseBranch: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Bitbucket username
+              <input value={git.username} onChange={(event) => setGit((current) => ({ ...current, username: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Project token
+              <input type="password" value={git.token} onChange={(event) => setGit((current) => ({ ...current, token: event.target.value }))} placeholder={gitPreview ? `Saved token ${gitPreview}` : "Paste a token"} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                void api<ProjectGitIntegration>(`/api/projects/${project.id}/git`, {
+                  method: "PUT",
+                  body: JSON.stringify({
+                    provider: git.provider,
+                    baseUrl: git.baseUrl || null,
+                    owner: git.owner,
+                    repo: git.repo,
+                    defaultBaseBranch: git.defaultBaseBranch,
+                    username: git.username || null,
+                    token: git.token || undefined,
+                  }),
+                })
+                  .then((saved) => {
+                    setError(null);
+                    setGitPreview(saved.tokenPreview);
+                    setGit((current) => ({ ...current, token: "" }));
+                    setNotice("Git integration saved.");
+                    onProject({ ...project, gitProvider: saved.provider });
+                  })
+                  .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save Git settings"))
+              }
+              className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink"
+            >
+              Save Git integration
+            </button>
+          </div>
+        </section>
+
+        <section className="rounded border border-line bg-panel p-4">
+          <h2 className="text-sm font-medium">Jira sync</h2>
+          <p className="mt-1 text-xs text-muted">Optional two-way Kanban sync. The Viocode board stays usable with Jira off.</p>
+          <label className="mt-3 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={jira.enabled} onChange={(event) => setJira((current) => ({ ...current, enabled: event.target.checked }))} />
+            Enable Jira for this project
+          </label>
+          <div className="mt-3 grid gap-2">
+            <label className="text-xs text-muted">
+              Base URL
+              <input value={jira.baseUrl} onChange={(event) => setJira((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="https://your-domain.atlassian.net" className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Auth mode
+              <select value={jira.authMode} onChange={(event) => setJira((current) => ({ ...current, authMode: event.target.value as ProjectJiraConfig["authMode"] }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper">
+                <option value="basic">Basic (email or username + token)</option>
+                <option value="bearer">Bearer PAT</option>
+              </select>
+            </label>
+            <label className="text-xs text-muted">
+              Email or username
+              <input value={jira.email} onChange={(event) => setJira((current) => ({ ...current, email: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              API token or PAT
+              <input type="password" value={jira.token} onChange={(event) => setJira((current) => ({ ...current, token: event.target.value }))} placeholder={jiraPreview ? `Saved token ${jiraPreview}` : "Paste a token"} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Project key
+              <input value={jira.projectKey} onChange={(event) => setJira((current) => ({ ...current, projectKey: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              JQL filter
+              <input value={jira.jqlFilter} onChange={(event) => setJira((current) => ({ ...current, jqlFilter: event.target.value }))} placeholder="Optional" className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Sync direction
+              <select value={jira.syncDirection} onChange={(event) => setJira((current) => ({ ...current, syncDirection: event.target.value as ProjectJiraConfig["syncDirection"] }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper">
+                <option value="pull">Pull</option>
+                <option value="push">Push</option>
+                <option value="bidirectional">Bidirectional</option>
+              </select>
+            </label>
+            <label className="text-xs text-muted">
+              Backlog maps to
+              <input value={jira.mappingBacklog} onChange={(event) => setJira((current) => ({ ...current, mappingBacklog: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              In Progress maps to
+              <input value={jira.mappingProgress} onChange={(event) => setJira((current) => ({ ...current, mappingProgress: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Review maps to
+              <input value={jira.mappingReview} onChange={(event) => setJira((current) => ({ ...current, mappingReview: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Done maps to
+              <input value={jira.mappingDone} onChange={(event) => setJira((current) => ({ ...current, mappingDone: event.target.value }))} className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper" />
+            </label>
+            <label className="text-xs text-muted">
+              Background sync interval (seconds, 0 disables)
+              <input
+                type="number"
+                min={0}
+                value={jira.syncIntervalSeconds}
+                onChange={(event) => setJira((current) => ({ ...current, syncIntervalSeconds: Number(event.target.value) }))}
+                className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper"
+              />
+            </label>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  void api<ProjectJiraConfig>(`/api/projects/${project.id}/jira`, {
+                    method: "PUT",
+                    body: JSON.stringify({
+                      enabled: jira.enabled,
+                      baseUrl: jira.baseUrl,
+                      authMode: jira.authMode,
+                      email: jira.email || null,
+                      token: jira.token || undefined,
+                      projectKey: jira.projectKey,
+                      jqlFilter: jira.jqlFilter || null,
+                      syncDirection: jira.syncDirection,
+                      syncIntervalSeconds: jira.syncIntervalSeconds,
+                      statusMapping: {
+                        backlog: jira.mappingBacklog,
+                        in_progress: jira.mappingProgress,
+                        review: jira.mappingReview,
+                        done: jira.mappingDone,
+                      },
+                    }),
+                  })
+                    .then((saved) => {
+                      setError(null);
+                      setJiraPreview(saved.tokenPreview);
+                      setJira((current) => ({ ...current, token: "" }));
+                      setNotice("Jira settings saved.");
+                      onProject({ ...project, issueTracker: saved.enabled ? "jira" : project.issueTracker });
+                    })
+                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save Jira settings"))
+                }
+                className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink"
+              >
+                Save Jira
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void api(`/api/projects/${project.id}/sync`, { method: "POST" })
+                    .then(() => setNotice("Jira sync finished."))
+                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
+                }
+                className="rounded border border-signal px-3 py-2 text-sm text-signal"
+              >
+                Sync Now
+              </button>
+            </div>
+          </div>
         </section>
 
         <section className="rounded border border-line bg-panel p-4">

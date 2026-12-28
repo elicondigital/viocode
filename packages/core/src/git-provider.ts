@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ReviewFile } from "./diff.js";
 import { parseBitbucketServerDiff, parseUnifiedDiff } from "./diff.js";
-import type { GitProviderId } from "./models.js";
+import type { GitProviderId, RemoteCheckStatus, RemoteReviewComment } from "./models.js";
 
 export class AdapterConfigError extends Error {
   constructor(message: string) {
@@ -27,11 +27,20 @@ export interface CreatePullRequestInput {
   targetBranch: string;
 }
 
+export interface UpdatePullRequestInput {
+  title?: string;
+  body?: string;
+}
+
 export interface GitProvider {
   readonly id: GitProviderId;
   getPullRequest(number: number): Promise<PullRequestSummary>;
   getDiff(number: number): Promise<ReviewFile[]>;
   createPullRequest(input: CreatePullRequestInput): Promise<PullRequestSummary>;
+  updatePullRequest(number: number, input: UpdatePullRequestInput): Promise<PullRequestSummary>;
+  findPullRequestByBranch(sourceBranch: string): Promise<PullRequestSummary | null>;
+  listReviewComments(number: number): Promise<RemoteReviewComment[]>;
+  listChecks(number: number): Promise<RemoteCheckStatus[]>;
 }
 
 export interface GithubConfig {
@@ -163,6 +172,114 @@ export class GithubProvider implements GitProvider {
         base: input.targetBranch,
       }),
     );
+    return this.toSummary(data);
+  }
+
+  async updatePullRequest(number: number, input: UpdatePullRequestInput): Promise<PullRequestSummary> {
+    const data = githubPullSchema.parse(
+      await this.sendJson(this.pullRequestUrl(number), { title: input.title, body: input.body }, "PATCH"),
+    );
+    return this.toSummary(data);
+  }
+
+  async findPullRequestByBranch(sourceBranch: string): Promise<PullRequestSummary | null> {
+    const query = new URLSearchParams({
+      state: "open",
+      head: `${this.owner}:${sourceBranch}`,
+      per_page: "10",
+    });
+    const rows = z.array(githubPullSchema).parse(await this.getJson(`${this.pullsUrl()}?${query.toString()}`));
+    const match = rows.find((row) => row.head.ref === sourceBranch) ?? rows[0];
+    return match ? this.toSummary(match) : null;
+  }
+
+  async listReviewComments(number: number): Promise<RemoteReviewComment[]> {
+    const review = z
+      .array(
+        z.object({
+          id: z.number(),
+          body: z.string(),
+          path: z.string().optional(),
+          line: z.number().nullable().optional(),
+          user: z.object({ login: z.string() }).nullable().optional(),
+          created_at: z.string().optional(),
+        }),
+      )
+      .parse(await this.getJson(`${this.pullRequestUrl(number)}/comments?per_page=100`));
+    const issue = z
+      .array(
+        z.object({
+          id: z.number(),
+          body: z.string(),
+          user: z.object({ login: z.string() }).nullable().optional(),
+          created_at: z.string().optional(),
+        }),
+      )
+      .parse(await this.getJson(`${this.apiBaseUrl}/repos/${this.owner}/${this.repo}/issues/${number}/comments?per_page=100`));
+    return [
+      ...review.map((item) => ({
+        id: `review:${item.id}`,
+        authorName: item.user?.login ?? "github",
+        body: item.body,
+        filePath: item.path ?? null,
+        line: item.line ?? null,
+        createdAt: item.created_at ?? null,
+      })),
+      ...issue.map((item) => ({
+        id: `issue:${item.id}`,
+        authorName: item.user?.login ?? "github",
+        body: item.body,
+        filePath: null,
+        line: null,
+        createdAt: item.created_at ?? null,
+      })),
+    ];
+  }
+
+  async listChecks(number: number): Promise<RemoteCheckStatus[]> {
+    const pull = z
+      .object({ head: z.object({ sha: z.string() }) })
+      .parse(await this.getJson(this.pullRequestUrl(number)));
+    const combined = z
+      .object({
+        statuses: z.array(
+          z.object({
+            context: z.string(),
+            state: z.string(),
+            target_url: z.string().nullable().optional(),
+          }),
+        ),
+      })
+      .parse(await this.getJson(`${this.apiBaseUrl}/repos/${this.owner}/${this.repo}/commits/${pull.head.sha}/status`));
+    const runs = z
+      .object({
+        check_runs: z.array(
+          z.object({
+            name: z.string(),
+            status: z.string(),
+            conclusion: z.string().nullable(),
+            html_url: z.string().nullable().optional(),
+          }),
+        ),
+      })
+      .parse(await this.getJson(`${this.apiBaseUrl}/repos/${this.owner}/${this.repo}/commits/${pull.head.sha}/check-runs`));
+    return [
+      ...combined.statuses.map((item) => ({
+        name: item.context,
+        status: item.state,
+        conclusion: item.state,
+        url: item.target_url ?? null,
+      })),
+      ...runs.check_runs.map((item) => ({
+        name: item.name,
+        status: item.status,
+        conclusion: item.conclusion,
+        url: item.html_url ?? null,
+      })),
+    ];
+  }
+
+  private toSummary(data: z.infer<typeof githubPullSchema>): PullRequestSummary {
     return {
       id: String(data.number),
       number: data.number,
@@ -180,9 +297,9 @@ export class GithubProvider implements GitProvider {
     return response.json() as Promise<unknown>;
   }
 
-  private async sendJson(url: string, body: unknown): Promise<unknown> {
+  private async sendJson(url: string, body: unknown, method = "POST"): Promise<unknown> {
     const response = await this.fetchImpl(url, {
-      method: "POST",
+      method,
       headers: { ...this.headers(), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -266,6 +383,75 @@ export class BitbucketCloudProvider implements GitProvider {
     return this.toSummary(data);
   }
 
+  async updatePullRequest(number: number, input: UpdatePullRequestInput): Promise<PullRequestSummary> {
+    const data = bitbucketPullSchema.parse(
+      await this.sendJson(this.pullRequestUrl(number), { title: input.title, description: input.body }, "PUT"),
+    );
+    return this.toSummary(data);
+  }
+
+  async findPullRequestByBranch(sourceBranch: string): Promise<PullRequestSummary | null> {
+    const query = new URLSearchParams({
+      q: `source.branch.name="${sourceBranch}" AND state="OPEN"`,
+      pagelen: "10",
+    });
+    const data = z
+      .object({ values: z.array(bitbucketPullSchema) })
+      .parse(await this.getJson(`${this.apiBaseUrl}/repositories/${this.workspace}/${this.repo}/pullrequests?${query.toString()}`));
+    const match = data.values.find((row) => row.source.branch.name === sourceBranch) ?? data.values[0];
+    return match ? this.toSummary(match) : null;
+  }
+
+  async listReviewComments(number: number): Promise<RemoteReviewComment[]> {
+    const data = z
+      .object({
+        values: z.array(
+          z.object({
+            id: z.number(),
+            content: z.object({ raw: z.string() }).optional(),
+            user: z.object({ display_name: z.string().optional(), nickname: z.string().optional() }).optional(),
+            inline: z.object({ path: z.string().optional(), to: z.number().nullable().optional() }).optional(),
+            created_on: z.string().optional(),
+          }),
+        ),
+      })
+      .parse(await this.getJson(`${this.pullRequestUrl(number)}/comments?pagelen=100`));
+    return data.values.map((item) => ({
+      id: `cloud:${item.id}`,
+      authorName: item.user?.display_name ?? item.user?.nickname ?? "bitbucket",
+      body: item.content?.raw ?? "",
+      filePath: item.inline?.path ?? null,
+      line: item.inline?.to ?? null,
+      createdAt: item.created_on ?? null,
+    }));
+  }
+
+  async listChecks(number: number): Promise<RemoteCheckStatus[]> {
+    const pull = z
+      .object({ source: z.object({ commit: z.object({ hash: z.string() }).optional() }).optional() })
+      .parse(await this.getJson(this.pullRequestUrl(number)));
+    const hash = pull.source?.commit?.hash;
+    if (!hash) return [];
+    const data = z
+      .object({
+        values: z.array(
+          z.object({
+            key: z.string().optional(),
+            name: z.string().optional(),
+            state: z.string(),
+            url: z.string().nullable().optional(),
+          }),
+        ),
+      })
+      .parse(await this.getJson(`${this.apiBaseUrl}/repositories/${this.workspace}/${this.repo}/commit/${hash}/statuses`));
+    return data.values.map((item) => ({
+      name: item.name ?? item.key ?? "status",
+      status: item.state,
+      conclusion: item.state,
+      url: item.url ?? null,
+    }));
+  }
+
   private toSummary(data: z.infer<typeof bitbucketPullSchema>): PullRequestSummary {
     return {
       id: String(data.id),
@@ -293,9 +479,9 @@ export class BitbucketCloudProvider implements GitProvider {
     return response.json() as Promise<unknown>;
   }
 
-  private async sendJson(url: string, body: unknown): Promise<unknown> {
+  private async sendJson(url: string, body: unknown, method = "POST"): Promise<unknown> {
     const response = await this.fetchImpl(url, {
-      method: "POST",
+      method,
       headers: { ...this.headers(), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -309,9 +495,11 @@ export class BitbucketCloudProvider implements GitProvider {
 const serverPullSchema = z.object({
   id: z.number(),
   title: z.string(),
+  description: z.string().optional(),
   state: z.string(),
+  version: z.number().optional(),
   links: z.object({ self: z.array(z.object({ href: z.string() })).optional() }).optional(),
-  fromRef: z.object({ displayId: z.string() }),
+  fromRef: z.object({ displayId: z.string(), latestCommit: z.string().optional() }),
   toRef: z.object({ displayId: z.string() }),
 });
 
@@ -366,6 +554,100 @@ export class BitbucketServerProvider implements GitProvider {
     return this.toSummary(data);
   }
 
+  async updatePullRequest(number: number, input: UpdatePullRequestInput): Promise<PullRequestSummary> {
+    const current = serverPullSchema.parse(await this.getJson(this.pullRequestUrl(number)));
+    const data = serverPullSchema.parse(
+      await this.sendJson(
+        this.pullRequestUrl(number),
+        {
+          version: current.version ?? 0,
+          title: input.title ?? current.title,
+          description: input.body ?? current.description ?? "",
+        },
+        "PUT",
+      ),
+    );
+    return this.toSummary(data);
+  }
+
+  async findPullRequestByBranch(sourceBranch: string): Promise<PullRequestSummary | null> {
+    const query = new URLSearchParams({
+      direction: "OUTGOING",
+      at: `refs/heads/${sourceBranch}`,
+      state: "OPEN",
+      limit: "10",
+    });
+    const data = z
+      .object({ values: z.array(serverPullSchema) })
+      .parse(
+        await this.getJson(
+          `${this.baseUrl}/rest/api/1.0/projects/${this.projectKey}/repos/${this.repo}/pull-requests?${query.toString()}`,
+        ),
+      );
+    const match = data.values.find((row) => row.fromRef.displayId === sourceBranch) ?? data.values[0];
+    return match ? this.toSummary(match) : null;
+  }
+
+  async listReviewComments(number: number): Promise<RemoteReviewComment[]> {
+    const data = z
+      .object({
+        values: z.array(
+          z.object({
+            id: z.number(),
+            action: z.string().optional(),
+            comment: z
+              .object({
+                id: z.number().optional(),
+                text: z.string().optional(),
+                author: z.object({ displayName: z.string().optional(), name: z.string().optional() }).optional(),
+                createdDate: z.number().optional(),
+              })
+              .optional(),
+            commentAnchor: z.object({ path: z.string().optional(), line: z.number().optional() }).optional(),
+          }),
+        ),
+      })
+      .parse(await this.getJson(`${this.pullRequestUrl(number)}/activities?limit=100`));
+    return data.values
+      .filter((item) => item.comment?.text)
+      .map((item) => ({
+        id: `server:${item.comment?.id ?? item.id}`,
+        authorName: item.comment?.author?.displayName ?? item.comment?.author?.name ?? "bitbucket",
+        body: item.comment?.text ?? "",
+        filePath: item.commentAnchor?.path ?? null,
+        line: item.commentAnchor?.line ?? null,
+        createdAt: item.comment?.createdDate ? new Date(item.comment.createdDate).toISOString() : null,
+      }));
+  }
+
+  async listChecks(number: number): Promise<RemoteCheckStatus[]> {
+    const pull = serverPullSchema.parse(await this.getJson(this.pullRequestUrl(number)));
+    const commit = pull.fromRef.latestCommit;
+    if (!commit) return [];
+    const data = z
+      .object({
+        values: z.array(
+          z.object({
+            key: z.string().optional(),
+            name: z.string().optional(),
+            state: z.string(),
+            url: z.string().nullable().optional(),
+          }),
+        ),
+      })
+      .parse(
+        await this.getJson(
+          `${this.baseUrl}/rest/build-status/1.0/commits/${commit}`,
+        ),
+      );
+    return data.values.map((item) => ({
+      name: item.name ?? item.key ?? "build",
+      status: item.state,
+      conclusion: item.state,
+      url: item.url ?? null,
+    }));
+  }
+
   private toSummary(data: z.infer<typeof serverPullSchema>): PullRequestSummary {
     return {
       id: String(data.id),
@@ -390,9 +672,9 @@ export class BitbucketServerProvider implements GitProvider {
     return response.json() as Promise<unknown>;
   }
 
-  private async sendJson(url: string, body: unknown): Promise<unknown> {
+  private async sendJson(url: string, body: unknown, method = "POST"): Promise<unknown> {
     const response = await this.fetchImpl(url, {
-      method: "POST",
+      method,
       headers: { ...this.headers(), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -412,4 +694,13 @@ export function createGitProvider(config: GitProviderConfig, fetchImpl?: FetchLi
   if (config.id === "github") return new GithubProvider(config, fetchImpl);
   if (config.id === "bitbucket-cloud") return new BitbucketCloudProvider(config, fetchImpl);
   return new BitbucketServerProvider(config, fetchImpl);
+}
+
+export { GithubProvider as GitHubProvider };
+
+export function createBitbucketProvider(
+  config: ({ id: "bitbucket-cloud" } & BitbucketCloudConfig) | ({ id: "bitbucket-server" } & BitbucketServerConfig),
+  fetchImpl?: FetchLike,
+): GitProvider {
+  return createGitProvider(config, fetchImpl);
 }

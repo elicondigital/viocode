@@ -4,12 +4,12 @@ Open-source agentic development environment. [viocode.dev](https://viocode.dev)
 
 Viocode is a self-hosted workspace where people and coding agents share one timeline. A guardrailed software factory runs the agent. A review-first diff sits beside the conversation. A native Kanban board tracks the work, with Jira available as an optional adapter.
 
-This repository is the Milestone 2 factory: local CLI and API agents, custom agent profiles, semantic memory, real git worktrees, inline review comments, and a desktop shell. It is meant to be run by you, not as a hosted Grok Build app.
+This repository is the Milestone 3 control plane: GitHub and Bitbucket pull requests, approval-gated push, optional two-way Jira sync, and user accounts. It is meant to be run by you, not as a hosted Grok Build app.
 
 ## Two layers
 
 1. **Desktop app and local runner (`apps/desktop`).** Runs on your computer so it can spawn local CLI agents (Claude Code, Codex, OpenCode), manage isolated `git worktree`s against your repos, and connect to any Viocode control plane URL.
-2. **Self-hostable control plane (`apps/server`).** Stores accounts later, provider settings, agent profiles, rooms, kanban boards, diffs, reviews, and semantic memories. Use SQLite for zero-config local dev, or Postgres plus Qdrant in Docker.
+2. **Self-hostable control plane (`apps/server`).** Stores accounts, provider settings, agent profiles, rooms, kanban boards, diffs, reviews, and semantic memories. Use SQLite for zero-config local dev, or Postgres plus Qdrant in Docker.
 
 You can run everything on one machine, or later point the desktop app at a hosted Viocode cloud.
 
@@ -21,15 +21,15 @@ Each card gets an isolated `git worktree` and a branch (`viocode/card-<id>`). `g
 
 ### Multiplayer rooms
 
-A room is a card, a channel, or a direct message. All three share one message table and one WebSocket stream. Mention `@mock` for the built-in local agent, `@claude`, `@codex`, or `@opencode` for those CLIs, or a custom handle such as `@backend` after you create that agent profile.
+A room is a card, a channel, or a direct message. All three share one message table and one WebSocket stream. Messages, inline review comments, and push approvals are attributed to the signed-in user. Mention `@mock` for the built-in local agent, `@claude`, `@codex`, or `@opencode` for those CLIs, or a custom handle such as `@backend` after you create that agent profile.
 
 ### Review-first diffs
 
-The card view shows the real worktree diff next to the chat. Click a line to leave an inline review comment. The comment is stored on the diff and posted into the card room timeline.
+The card view shows the real worktree diff next to the chat. Click a line to leave an inline review comment. When `guardrails.yaml` holds push and pull request, the Review panel shows **Approve Push & Open PR** and **Reject**. After approval, Viocode pushes `viocode/card-<id>` and opens or updates the GitHub or Bitbucket pull request. **Sync PR Comments & Status** pulls review comments and checks back into the card room.
 
 ### Native Kanban, optional Jira
 
-Backlog, In Progress, Review, and Done live in Viocode. The board is the source of truth. Jira is an `IssueTrackerAdapter` you can turn on per project.
+Backlog, In Progress, Review, and Done live in Viocode. The board is the source of truth. Jira is an optional `IssueTrackerAdapter` with pull, push, or bidirectional sync, a **Sync Now** button, and an optional background interval.
 
 ## Architecture
 
@@ -77,7 +77,7 @@ npm run dev
 - Web: http://localhost:5173
 - API: http://localhost:8787
 
-This path is zero-config. SQLite is the database. Semantic search uses a local hash embedding and in-database cosine similarity when Qdrant is not running.
+This path is zero-config. SQLite is the database. `VIOCODE_AUTH_MODE` defaults to `local`, so the local owner is signed in automatically. Semantic search uses a local hash embedding and in-database cosine similarity when Qdrant is not running.
 
 Open Settings to attach a local git repository, detect CLIs, and store API keys. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
 
@@ -106,7 +106,7 @@ npm start
 make up
 ```
 
-This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Open http://localhost:8787.
+This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787.
 
 ```bash
 make logs
@@ -130,9 +130,10 @@ Copy `.env.example` if you want to override the host, port, data directory, or p
 | `VIOCODE_SECRET_KEY` | AES-256-GCM key material for API keys and agent env vars. A development fallback is used when unset, with a warning. |
 | `VIOCODE_REPO_ROOT` | Git checkout the factory refers to. Defaults to this repository. |
 | `VIOCODE_MATERIALIZE_WORKTREES` | Set to `0` to skip `git worktree add` on agent runs. Default is on. |
-| `GITHUB_TOKEN`, `GITHUB_OWNER`, `GITHUB_REPO` | Optional live GitHub diffs. |
+| `VIOCODE_AUTH_MODE` | `local` (default) auto-authenticates the local owner. `required` demands login. |
+| `GITHUB_TOKEN`, `GITHUB_OWNER`, `GITHUB_REPO` | Optional live GitHub diffs. Prefer per-project Git settings in the UI. |
 | `BITBUCKET_*` / `BITBUCKET_SERVER_*` | Optional Bitbucket Cloud or Server diffs. |
-| `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | Optional Jira sync. |
+| `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | Optional Jira fallback. Prefer per-project Jira settings in the UI. |
 
 CLI adapters do not shell out through a string. They spawn `claude`, `codex`, or `opencode` when that binary is on `PATH`. If it is missing, the room gets a clear failure instead of a fake reply. API adapters stream from Anthropic or OpenAI-compatible endpoints when a key is stored in Settings.
 
@@ -142,10 +143,8 @@ Secrets are never returned raw. The API sends masked previews only.
 
 1. **Scaffold.** Rooms, board, mock streaming, guardrail evaluator, provider interfaces, SQLite.
 2. **Factory execution (this milestone).** Worktrees, local and API providers, agent profiles, semantic memory, real diffs, inline review, desktop shell, Docker Postgres and Qdrant.
-3. **Live review.** Read and comment on GitHub and Bitbucket pull requests from the diff panel, using the providers already in `packages/core`.
-4. **Jira sync.** Two-way pull and push through `IssueTrackerAdapter`, with the status map in core.
-5. **Presence and permissions.** More than one person in a room, sign-in, and per-project access.
-6. **Hosted cloud.** Organizations on `organization_id`, and hosted runners. The self-hosted path stays the default for this repo.
+3. **Live review, Jira, and accounts (this milestone).** Approval-gated GitHub and Bitbucket push and pull requests, optional two-way Jira sync, and local or required auth.
+4. **Hosted cloud.** Organizations on `organization_id`, and hosted runners. The self-hosted path stays the default for this repo.
 
 ## License
 

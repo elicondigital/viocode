@@ -47,6 +47,7 @@ export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refr
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {error ? <p className="text-sm text-deny">{error}</p> : null}
         {!review && !error ? <p className="text-sm text-muted">Loading review.</p> : null}
+        {review ? <ApprovalBar review={review} cardId={cardId} onChanged={() => void load()} /> : null}
         {review && tab === "diff" ? <DiffView review={review} cardId={cardId} onCommented={() => void load()} /> : null}
         {review && tab === "guardrails" ? <GuardrailView review={review} /> : null}
       </div>
@@ -63,6 +64,90 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
     >
       {children}
     </button>
+  );
+}
+
+function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; cardId: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = review.approval?.status === "pending";
+
+  async function decide(path: "approve" | "reject") {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/cards/${cardId}/approval/${path}`, { method: "POST", body: JSON.stringify({}) });
+      onChanged();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update approval");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncPr() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/cards/${cardId}/sync-pr`, { method: "POST" });
+      onChanged();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not sync the pull request");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!pending && !review.pullRequest && review.checks.length === 0) return null;
+
+  return (
+    <div className="mb-3 space-y-2 rounded border border-line bg-ink p-2">
+      {review.pullRequest ? (
+        <p className="text-xs text-muted">
+          PR {review.pullRequest.number} ({review.pullRequest.state}){" "}
+          {review.pullRequest.url ? (
+            <a href={review.pullRequest.url} className="text-signal" target="_blank" rel="noreferrer">
+              Open
+            </a>
+          ) : null}
+        </p>
+      ) : null}
+      {review.checks.length > 0 ? (
+        <ul className="space-y-1 font-mono text-[11px] text-muted">
+          {review.checks.map((check) => (
+            <li key={`${check.name}-${check.status}`}>
+              {check.name}: {check.conclusion ?? check.status}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {pending ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void decide("approve")}
+            className="rounded bg-signal px-2 py-1 text-xs font-medium text-ink disabled:opacity-50"
+          >
+            Approve Push & Open PR
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void decide("reject")}
+            className="rounded border border-deny px-2 py-1 text-xs text-deny disabled:opacity-50"
+          >
+            Reject
+          </button>
+        </div>
+      ) : null}
+      {review.pullRequest ? (
+        <button type="button" disabled={busy} onClick={() => void syncPr()} className="text-xs text-signal disabled:opacity-50">
+          Sync PR Comments & Status
+        </button>
+      ) : null}
+      {error ? <p className="text-xs text-deny">{error}</p> : null}
+    </div>
   );
 }
 
