@@ -1,0 +1,31 @@
+# Viocode guardrails.
+# Copy this file to guardrails.yaml in the repository agents are allowed to edit.
+version: 1
+paths:
+  allow:
+    - "src/**"
+    - "packages/**"
+    - "apps/**"
+    - "tests/**"
+    - "docs/**"
+  deny:
+    - ".env"
+    - ".env.*"
+    - "**/*.pem"
+    - "**/*.key"
+    - "secrets/**"
+    - ".git/**"
+checks:
+  required:
+    - name: typecheck
+      command: "npm run typecheck"
+    - name: test
+      command: "npm test"
+budgets:
+  maxSteps: 40
+  maxMinutes: 30
+  maxTokens: 200000
+gates:
+  requireHumanApproval:
+    - push
+    - open_pull_request

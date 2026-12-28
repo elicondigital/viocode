@@ -1,0 +1,15 @@
+services:
+  viocode:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      VIOCODE_HOST: 0.0.0.0
+      VIOCODE_PORT: "8787"
+      VIOCODE_DATA_DIR: /data
+    volumes:
+      - viocode-data:/data
+    restart: unless-stopped
+
+volumes:
+  viocode-data:
