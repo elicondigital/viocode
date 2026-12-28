@@ -19,9 +19,11 @@ export function Board({
   onSelectProject,
   onCreateProject,
   onProject,
+  agentsRunning = 0,
 }: {
   project: Project | null;
   projects: Project[];
+  agentsRunning?: number;
   onOpenCard: (card: Card) => void;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, repoRoot: string) => Promise<void>;
@@ -71,7 +73,14 @@ export function Board({
     <section className="flex h-full min-h-0 min-w-0 flex-col">
       <header className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-5 py-4">
         <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Boards</div>
+          <div className="flex items-center gap-2">
+            <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Boards</div>
+            {agentsRunning > 0 ? (
+              <span className="rounded-full border border-signal/30 bg-signal/10 px-2 py-0.5 font-mono text-[10px] text-signal">
+                {agentsRunning} agents running
+              </span>
+            ) : null}
+          </div>
           <h1 className="text-xl font-semibold tracking-tight">{project?.name ?? "No board selected"}</h1>
           {project?.description ? <p className="mt-1 max-w-xl text-sm text-muted">{project.description}</p> : null}
         </div>
@@ -80,7 +89,7 @@ export function Board({
             value={project?.id ?? ""}
             onChange={(event) => onSelectProject(event.target.value)}
             aria-label="Board"
-            className="rounded border border-line bg-panel px-3 py-2 text-sm"
+            className="rounded-md border border-line bg-panel px-3 py-2 text-sm"
           >
             {projects.map((item) => (
               <option key={item.id} value={item.id}>
@@ -88,11 +97,11 @@ export function Board({
               </option>
             ))}
           </select>
-          <button type="button" onClick={() => setCreating((value) => !value)} className="rounded border border-line px-3 py-2 text-sm">
+          <button type="button" onClick={() => setCreating((value) => !value)} className="rounded-md border border-line px-3 py-2 text-sm hover:border-muted">
             New board
           </button>
           {project ? (
-            <button type="button" onClick={() => setWorkflowOpen((value) => !value)} className="rounded border border-line px-3 py-2 text-sm">
+            <button type="button" onClick={() => setWorkflowOpen((value) => !value)} className="rounded-md border border-line px-3 py-2 text-sm hover:border-muted">
               Workflow
             </button>
           ) : null}
@@ -126,9 +135,9 @@ export function Board({
                 onChange={(event) => setTitle(event.target.value)}
                 placeholder="New card title"
                 aria-label="New card title"
-                className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-2 text-sm sm:w-64 sm:flex-none"
+                className="min-w-0 flex-1 rounded-md border border-line bg-panel px-3 py-2 text-sm sm:w-64 sm:flex-none"
               />
-              <button type="submit" className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink">
+              <button type="submit" className="rounded-md bg-signal px-3 py-2 text-sm font-medium text-ink">
                 Add card
               </button>
             </form>
@@ -200,7 +209,7 @@ export function Board({
       {!project ? <p className="px-5 py-4 text-sm text-muted">No board in this workspace yet. Create one to get started.</p> : null}
       <div className="flex min-h-0 flex-1 gap-3 overflow-auto p-4">
         {(board?.columns ?? []).map((column) => (
-          <div key={column.id} className="flex w-72 shrink-0 flex-col rounded border border-line bg-panel/60">
+          <div key={column.id} className="flex w-72 shrink-0 flex-col rounded-xl border border-line bg-panel/70">
             <div className="flex items-center gap-2 border-b border-line px-3 py-2">
               <span className={`h-2 w-2 rounded-full ${COLUMN_ACCENT[column.color ?? column.id] ?? "bg-muted"}`} />
               <h2 className="text-sm font-medium">{column.title}</h2>
@@ -213,10 +222,15 @@ export function Board({
                   key={card.id}
                   type="button"
                   onClick={() => onOpenCard(card)}
-                  className="rounded border border-line bg-ink px-3 py-2 text-left hover:border-muted"
+                  className="rounded-lg border border-line bg-ink px-3 py-2.5 text-left transition-colors hover:border-muted hover:bg-panel"
                 >
                   <div className="text-sm leading-snug">{card.title}</div>
-                  <div className="mt-2 font-mono text-[10px] text-muted">{card.externalKey ?? card.branchName}</div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {card.externalKey ? (
+                      <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.externalKey}</span>
+                    ) : null}
+                    <span className="rounded-full border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.branchName}</span>
+                  </div>
                 </button>
               ))}
             </div>

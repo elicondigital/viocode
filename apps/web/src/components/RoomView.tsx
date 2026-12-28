@@ -74,8 +74,8 @@ export function RoomView({
   const effectiveDir = room.workingDir || project.repoRoot || "Project default";
 
   return (
-    <section className="flex h-full min-h-0 min-w-0 flex-col">
-      <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
+    <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+      <header className="flex flex-wrap items-center gap-3 border-b border-line bg-panel/40 px-4 py-3">
         <button type="button" onClick={onBack} className="text-sm text-muted hover:text-paper">
           {room.kind === "dm" ? "Direct" : "Rooms"}
         </button>

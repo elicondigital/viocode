@@ -6,7 +6,8 @@ export type Selection =
   | { type: "card"; cardId: string }
   | { type: "room"; roomId: string; kind: "channel" | "dm" }
   | { type: "settings" }
-  | { type: "agents" };
+  | { type: "agents" }
+  | { type: "saved" };
 
 interface SidebarProps {
   organization: Organization | null;
@@ -25,6 +26,8 @@ interface SidebarProps {
   onDeleteRoom: (roomId: string) => void;
   onLogout: () => void;
   onLogin: () => void;
+  agentsRunning?: number;
+  runnerOnline?: boolean;
 }
 
 export function Sidebar({
@@ -44,24 +47,33 @@ export function Sidebar({
   onDeleteRoom,
   onLogout,
   onLogin,
+  agentsRunning = 0,
+  runnerOnline = false,
 }: SidebarProps) {
   return (
-    <aside className="flex max-h-[28vh] flex-col overflow-hidden border-b border-line bg-panel md:h-full md:max-h-none md:border-r md:border-b-0">
-      <div className="flex items-center gap-2 px-4 py-4">
-        <span className="inline-block h-3 w-3 rotate-45 bg-signal" aria-hidden="true" />
-        <div>
-          <div className="text-sm font-semibold tracking-tight">Viocode</div>
-          <div className="hidden font-mono text-[11px] text-muted md:block">viocode.elicon.io</div>
+    <aside className="flex max-h-[34vh] flex-col overflow-hidden border-b border-line bg-panel md:h-full md:max-h-none md:border-r md:border-b-0">
+      <div className="flex items-center justify-between gap-2 px-4 py-3 md:py-4">
+        <div className="flex items-center gap-2">
+          <span className="inline-block h-3 w-3 rotate-45 bg-signal" aria-hidden="true" />
+          <div>
+            <div className="text-sm font-semibold tracking-tight">Viocode</div>
+            <div className="hidden font-mono text-[11px] text-muted md:block">viocode.elicon.io</div>
+          </div>
         </div>
+        {agentsRunning > 0 ? (
+          <span className="rounded-full border border-signal/30 bg-signal/10 px-2 py-0.5 font-mono text-[10px] text-signal">
+            {agentsRunning} running
+          </span>
+        ) : null}
       </div>
-      <div className="px-3 pb-3">
+      <div className="px-3 pb-2 md:pb-3">
         <label className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
           Workspace
           <select
             value={organization?.id ?? ""}
             onChange={(event) => onSwitchOrganization(event.target.value)}
             aria-label="Workspace"
-            className="mt-1 w-full rounded border border-line bg-ink px-2 py-1.5 text-sm text-paper"
+            className="mt-1 w-full rounded-md border border-line bg-ink px-2 py-1.5 text-sm text-paper"
           >
             {organizations.map((item) => (
               <option key={item.id} value={item.id}>
@@ -71,25 +83,46 @@ export function Sidebar({
           </select>
         </label>
       </div>
-      <div className="px-4 pb-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted">
+      <div className="hidden px-4 pb-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted md:block">
         {project?.name ?? "No project"}
       </div>
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <NavButton active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
+      <div className="flex gap-1 overflow-x-auto px-2 pb-2 md:hidden">
+        <Chip active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
           Boards
-        </NavButton>
-        <NavButton active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
+        </Chip>
+        <Chip active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
           Agents
-        </NavButton>
-        <NavButton active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
+        </Chip>
+        <Chip active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })}>
+          Saved
+        </Chip>
+        <Chip active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
           Settings
-        </NavButton>
-        <Section label="Boards" />
-        {projects.map((item) => (
-          <NavButton key={item.id} active={project?.id === item.id && selection.type === "board"} onClick={() => onSelectProject(item.id)}>
-            {item.name}
+        </Chip>
+      </div>
+      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <div className="hidden md:block">
+          <NavButton active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
+            Boards
           </NavButton>
-        ))}
+          <NavButton active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
+            Agents
+          </NavButton>
+          <NavButton active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })}>
+            Saved
+          </NavButton>
+          <NavButton active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
+            Settings
+          </NavButton>
+        </div>
+        <div className="hidden md:block">
+          <Section label="Boards" />
+          {projects.map((item) => (
+            <NavButton key={item.id} active={project?.id === item.id && selection.type === "board"} onClick={() => onSelectProject(item.id)}>
+              {item.name}
+            </NavButton>
+          ))}
+        </div>
         <Section label="Rooms" />
         {channels.map((room) => (
           <RoomRow
@@ -113,10 +146,16 @@ export function Sidebar({
         ))}
         <RoomForm kind="dm" onCreate={onCreateRoom} />
       </nav>
-      <div className="border-t border-line px-4 py-3">
-        <div className="truncate text-sm">{user.displayName}</div>
-        <div className="truncate font-mono text-[11px] text-muted">@{user.handle}</div>
-        <div className="mt-2 flex gap-2">
+      <div className="border-t border-line px-4 py-2 md:py-3">
+        <div className="mb-2 hidden items-center gap-1.5 rounded-full border border-line bg-ink px-2 py-0.5 md:inline-flex">
+          <span className={`h-1.5 w-1.5 rounded-full ${runnerOnline ? "bg-ok" : "bg-muted"}`} />
+          <span className="font-mono text-[10px] text-muted">{runnerOnline ? "Runner online" : "Runner offline"}</span>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate text-sm">{user.displayName}</div>
+            <div className="truncate font-mono text-[11px] text-muted">@{user.handle}</div>
+          </div>
           {authMode === "local" && user.id === "local" ? (
             <button type="button" onClick={onLogin} className="text-xs text-signal">
               Sign in
@@ -132,6 +171,20 @@ export function Sidebar({
   );
 }
 
+function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`shrink-0 rounded-full border px-2.5 py-1 text-xs ${
+        active ? "border-signal/40 bg-signal/10 text-paper" : "border-line text-muted"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
 function Section({ label }: { label: string }) {
   return <div className="px-2 pt-4 pb-1 font-mono text-[10px] uppercase tracking-[0.16em] text-muted">{label}</div>;
 }
@@ -141,7 +194,7 @@ function NavButton({ active, onClick, children }: { active: boolean; onClick: ()
     <button
       type="button"
       onClick={onClick}
-      className={`block w-full rounded px-2 py-1.5 text-left text-sm ${
+      className={`block w-full rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
         active ? "bg-panel-2 text-paper" : "text-muted hover:bg-panel-2 hover:text-paper"
       }`}
     >

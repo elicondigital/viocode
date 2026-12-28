@@ -34,7 +34,7 @@ export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refr
   }, [cardId, refreshToken]);
 
   return (
-    <aside className="flex max-h-[34vh] min-h-0 min-w-0 flex-col border-t border-line bg-panel lg:max-h-none lg:border-t-0 lg:border-l">
+    <aside className="flex max-h-[22vh] min-h-0 min-w-0 shrink-0 flex-col border-t border-line bg-panel lg:max-h-none lg:border-t-0 lg:border-l">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <TabButton active={tab === "diff"} onClick={() => setTab("diff")}>
           Diff

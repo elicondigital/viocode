@@ -125,9 +125,13 @@ export const messages = sqliteTable(
     body: text("body").notNull(),
     mentions: text("mentions").notNull().default("[]"),
     agentRunId: text("agent_run_id"),
+    parentMessageId: text("parent_message_id"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (table) => [index("messages_room_created").on(table.roomId, table.createdAt)],
+  (table) => [
+    index("messages_room_created").on(table.roomId, table.createdAt),
+    index("messages_parent").on(table.parentMessageId),
+  ],
 );
 
 export const agentRuns = sqliteTable(
@@ -378,6 +382,61 @@ export const approvalRequests = sqliteTable(
   (table) => [index("approval_requests_card").on(table.cardId), index("approval_requests_status").on(table.status)],
 );
 
+export const messageReactions = sqliteTable(
+  "message_reactions",
+  {
+    id: text("id").primaryKey(),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => messages.id),
+    userId: text("user_id").notNull(),
+    emoji: text("emoji").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("message_reactions_message").on(table.messageId),
+    uniqueIndex("message_reactions_unique").on(table.messageId, table.userId, table.emoji),
+  ],
+);
+
+export const savedMessages = sqliteTable(
+  "saved_messages",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    organizationId: text("organization_id").notNull(),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => messages.id),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("saved_messages_user_org").on(table.userId, table.organizationId),
+    uniqueIndex("saved_messages_user_message").on(table.userId, table.messageId),
+  ],
+);
+
+export const messageAttachments = sqliteTable(
+  "message_attachments",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    messageId: text("message_id"),
+    filename: text("filename").notNull(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    storagePath: text("storage_path").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("message_attachments_room").on(table.roomId), index("message_attachments_message").on(table.messageId)],
+);
+
 export const sqliteSchema = {
   organizations,
   organizationMembers,
@@ -400,4 +459,7 @@ export const sqliteSchema = {
   projectGitIntegrations,
   projectJiraConfigs,
   approvalRequests,
+  messageReactions,
+  savedMessages,
+  messageAttachments,
 };

@@ -1,21 +1,28 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api, roomSocket, type Message, type SocketPayload } from "../api";
+import { AgentActivity, type LiveAgent } from "./AgentActivity";
+import { Composer } from "./Composer";
+import { MessageItem } from "./MessageItem";
+import { ThreadPanel } from "./ThreadPanel";
 
 export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: () => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
-  const [streaming, setStreaming] = useState("");
-  const [agentLabel, setAgentLabel] = useState<string | null>(null);
+  const [agents, setAgents] = useState<LiveAgent[]>([]);
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [threadTick, setThreadTick] = useState(0);
   const [live, setLive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const onActivityRef = useRef(onActivity);
   onActivityRef.current = onActivity;
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
 
   useEffect(() => {
     let cancelled = false;
     setMessages([]);
-    setStreaming("");
+    setAgents([]);
+    setThreadId(null);
     api<Message[]>(`/api/rooms/${roomId}/messages`)
       .then((rows) => {
         if (!cancelled) setMessages(rows);
@@ -32,7 +39,7 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
     const close = roomSocket(
       roomId,
       (payload) => {
-        applyPayload(payload, setMessages, setStreaming, setAgentLabel);
+        applyPayload(payload, setMessages, setAgents, threadIdRef.current, () => setThreadTick((value) => value + 1));
         if (payload.type === "message" && payload.message.authorType !== "human") onActivityRef.current?.();
         if (payload.type === "agent" && (payload.event.type === "done" || payload.event.type === "error")) {
           onActivityRef.current?.();
@@ -45,77 +52,58 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
-  }, [messages, streaming]);
+  }, [messages, agents]);
 
-  async function send() {
-    const body = draft.trim();
-    if (!body) return;
-    setDraft("");
-    setError(null);
-    try {
-      const message = await api<Message>(`/api/rooms/${roomId}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ body }),
-      });
-      setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, message]));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not send");
-    }
+  function patchMessage(next: Message) {
+    setMessages((current) => current.map((item) => (item.id === next.id ? { ...item, ...next } : item)));
   }
 
+  const roomAgents = agents.filter((agent) => !agent.parentMessageId);
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div ref={scroller} className="min-h-0 flex-1 space-y-4 overflow-auto px-5 py-4">
-        {messages.length === 0 && !streaming ? <p className="text-sm text-muted">No messages yet.</p> : null}
-        {messages.map((message) => (
-          <article key={message.id} className={`border-l-2 pl-3 ${borderFor(message.authorType)}`}>
-            <div className="flex items-baseline gap-2">
-              <span className="text-sm font-medium">{message.authorName}</span>
-              <time className="font-mono text-[11px] text-muted">{formatTime(message.createdAt)}</time>
-            </div>
-            <p className={`mt-1 text-sm leading-relaxed whitespace-pre-wrap ${message.authorType === "system" ? "text-muted" : ""}`}>
-              {message.body}
-            </p>
-          </article>
-        ))}
-        {streaming ? (
-          <article className="border-l-2 border-signal pl-3">
-            <div className="text-sm font-medium">{displayAgent(agentLabel)}</div>
-            <p className="mt-1 text-sm leading-relaxed whitespace-pre-wrap">{streaming}</p>
-          </article>
-        ) : null}
-      </div>
-      <form
-        className="border-t border-line p-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-      >
-        {error ? <p className="mb-2 text-xs text-deny">{error}</p> : null}
-        <textarea
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-          rows={3}
-          placeholder="Message the room. Mention @mock to stream a local agent."
-          aria-label="Message"
-          className="w-full resize-none rounded border border-line bg-ink px-3 py-2 text-sm"
-        />
-        <div className="mt-2 flex items-center justify-between gap-3">
-          <p className="font-mono text-[11px] text-muted">
-            {live ? "Live" : "Offline"} · @mock @claude @codex @opencode @backend
-          </p>
-          <button type="submit" className="rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink">
-            Send
-          </button>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={scroller} className="min-h-0 flex-1 space-y-2 overflow-auto px-4 py-4">
+          {messages.length === 0 && roomAgents.length === 0 ? <p className="text-sm text-muted">No messages yet.</p> : null}
+          {messages.map((message) => (
+            <MessageItem
+              key={message.id}
+              message={message}
+              onReply={(item) => setThreadId(item.parentMessageId ?? item.id)}
+              onChanged={patchMessage}
+            />
+          ))}
+          {roomAgents.map((agent) => (
+            <AgentActivity key={agent.runId} agent={agent} />
+          ))}
         </div>
-      </form>
+        {error ? <p className="px-4 text-xs text-deny">{error}</p> : null}
+        <Composer
+          roomId={roomId}
+          placeholder="Message the room. Mention @mock to stream a local agent."
+          onSend={async (body, attachmentIds) => {
+            const message = await api<Message>(`/api/rooms/${roomId}/messages`, {
+              method: "POST",
+              body: JSON.stringify({ body, attachmentIds }),
+            });
+            setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, message]));
+          }}
+        />
+        <p className="hidden px-4 pb-2 font-mono text-[11px] text-muted sm:block">
+          {live ? "Live" : "Offline"} · @mock @claude @codex @opencode @backend
+        </p>
+      </div>
+      {threadId ? (
+        <div className="absolute inset-0 z-30 flex justify-end bg-ink/50">
+          <ThreadPanel
+            roomId={roomId}
+            messageId={threadId}
+            liveTick={threadTick}
+            agents={agents.filter((agent) => agent.parentMessageId === threadId)}
+            onClose={() => setThreadId(null)}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -123,46 +111,62 @@ export function ChatPane({ roomId, onActivity }: { roomId: string; onActivity?: 
 function applyPayload(
   payload: SocketPayload,
   setMessages: Dispatch<SetStateAction<Message[]>>,
-  setStreaming: Dispatch<SetStateAction<string>>,
-  setAgentLabel: Dispatch<SetStateAction<string | null>>,
+  setAgents: Dispatch<SetStateAction<LiveAgent[]>>,
+  threadId: string | null,
+  bumpThread: () => void,
 ) {
+  if (payload.type === "reaction") {
+    setMessages((current) =>
+      current.map((item) => (item.id === payload.messageId ? { ...item, reactions: payload.reactions } : item)),
+    );
+    bumpThread();
+    return;
+  }
   if (payload.type === "message") {
-    setMessages((current) => (current.some((item) => item.id === payload.message.id) ? current : [...current, payload.message]));
-    if (payload.message.authorType !== "human") {
-      setStreaming("");
-      setAgentLabel(null);
+    const incoming = payload.message;
+    if (incoming.parentMessageId) {
+      setMessages((current) =>
+        current.map((item) =>
+          item.id === incoming.parentMessageId ? { ...item, replyCount: item.replyCount + (currentHas(current, incoming.id) ? 0 : 1) } : item,
+        ),
+      );
+      if (threadId && (threadId === incoming.parentMessageId || threadId === incoming.id)) bumpThread();
+    } else {
+      setMessages((current) => (current.some((item) => item.id === incoming.id) ? current : [...current, incoming]));
+    }
+    if (incoming.authorType !== "human") {
+      setAgents((current) => current.filter((agent) => agent.runId !== incoming.agentRunId));
     }
     return;
   }
   if (payload.type !== "agent") return;
+  const handle = payload.handle ?? payload.adapterId;
+  const name = payload.name ?? payload.adapterId;
+  const parentMessageId = payload.parentMessageId ?? null;
+  if (payload.event.type === "status" && payload.event.status === "running") {
+    setAgents((current) =>
+      current.some((agent) => agent.runId === payload.runId)
+        ? current
+        : [...current, { runId: payload.runId, handle, name, phase: "thinking", text: "", parentMessageId }],
+    );
+  }
   if (payload.event.type === "token") {
-    setAgentLabel(payload.adapterId);
-    setStreaming((current) => current + (payload.event.text ?? ""));
+    setAgents((current) => {
+      const existing = current.find((agent) => agent.runId === payload.runId);
+      if (!existing) {
+        return [...current, { runId: payload.runId, handle, name, phase: "writing", text: payload.event.text ?? "", parentMessageId }];
+      }
+      return current.map((agent) =>
+        agent.runId === payload.runId ? { ...agent, phase: "writing", text: agent.text + (payload.event.text ?? "") } : agent,
+      );
+    });
   }
   if (payload.event.type === "done" || payload.event.type === "error") {
-    setStreaming("");
-    setAgentLabel(null);
+    setAgents((current) => current.filter((agent) => agent.runId !== payload.runId));
   }
+  if (parentMessageId && threadId === parentMessageId) bumpThread();
 }
 
-function displayAgent(adapterId: string | null): string {
-  if (adapterId === "mock") return "Mock";
-  if (adapterId === "cli-claude" || adapterId === "claude-code") return "Claude Code";
-  if (adapterId === "api-claude") return "Claude API";
-  if (adapterId === "cli-codex" || adapterId === "codex") return "Codex";
-  if (adapterId === "api-codex" || adapterId === "api-openai") return "OpenAI";
-  if (adapterId === "cli-opencode" || adapterId === "opencode") return "OpenCode";
-  return adapterId ?? "Agent";
-}
-
-function borderFor(authorType: Message["authorType"]): string {
-  if (authorType === "agent") return "border-signal";
-  if (authorType === "system") return "border-line";
-  return "border-info";
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function currentHas(messages: Message[], id: string): boolean {
+  return messages.some((item) => item.id === id);
 }

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -12,6 +12,7 @@ import {
   createCardSchema,
   createMemorySchema,
   createMessageSchema,
+  toggleReactionSchema,
   createProjectSchema,
   createReviewCommentSchema,
   createOrganizationSchema,
@@ -72,6 +73,7 @@ import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
 import { readWebFile, resolveWebFile } from "./static.js";
 import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
+import { fileResponse, storeUpload } from "./uploads.js";
 import { attachLocalRepo, WorktreeManager } from "./worktree-manager.js";
 
 export interface AppOptions {
@@ -89,6 +91,7 @@ export interface AppOptions {
   authMode?: AuthMode;
   fetchImpl?: typeof fetch;
   runners?: RunnerRegistry;
+  dataDir?: string;
 }
 
 export interface ViocodeApp {
@@ -107,6 +110,8 @@ export interface ViocodeApp {
 
 export function createApp(options: AppOptions = {}): ViocodeApp {
   const repoRoot = options.repoRoot ?? process.cwd();
+  const dataDir = options.dataDir ?? process.env.VIOCODE_DATA_DIR ?? path.join(process.cwd(), "data");
+  mkdirSync(dataDir, { recursive: true });
   const handle = options.handle ?? openSqliteHandle(options.databaseFile ?? ":memory:");
   const store = new Store(handle);
   const hub = new RoomHub();
@@ -821,7 +826,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/rooms/:roomId/messages", async (c) => {
     const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
     if (!room) return missing(c, "Room not found.");
-    return c.json(await store.listMessages(room.id));
+    return c.json(await store.listRootMessages(room.id, c.get("user").id));
   });
 
   app.post("/api/rooms/:roomId/messages", async (c) => {
@@ -831,18 +836,28 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const organizationId = c.get("tenant").organization.id;
     const agents = await store.listAgents(organizationId);
-    const mentions = mentionRecords(parsed.data.body, agents);
+    const body = parsed.data.body.trim();
+    const mentions = mentionRecords(body, agents);
     const user = c.get("user");
+    let parentMessageId: string | null = null;
+    if (parsed.data.parentMessageId) {
+      parentMessageId = await store.resolveThreadParent(room.id, parsed.data.parentMessageId);
+    }
     const message = await store.addMessage({
       roomId: room.id,
       authorType: "human",
       authorId: user.id,
       authorName: user.displayName,
-      body: parsed.data.body,
+      body,
       mentions,
+      parentMessageId,
     });
-    hub.publish(room.id, { type: "message", message });
-    const targets = await resolveRunTargets(store, parsed.data.body, organizationId);
+    if (parsed.data.attachmentIds?.length) {
+      await store.attachFilesToMessage(message.id, room.id, organizationId, parsed.data.attachmentIds);
+    }
+    const hydrated = (await store.getMessage(message.id, user.id)) ?? message;
+    hub.publish(room.id, { type: "message", message: hydrated });
+    const targets = await resolveRunTargets(store, body, organizationId);
     if (targets.length > 0) {
       await startAgentRuns({
         store,
@@ -850,7 +865,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         registry,
         policy,
         room,
-        prompt: parsed.data.body,
+        prompt: body,
         targets,
         sync: syncAgents,
         streamDelayMs,
@@ -860,9 +875,115 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         decryptEnv: async (agentId) => decryptAgentEnv(store, secretBox, agentId),
         runners,
         organizationId,
+        parentMessageId,
       });
     }
-    return c.json(message, 201);
+    return c.json(hydrated, 201);
+  });
+
+  app.get("/api/messages/:messageId/thread", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const message = await store.getMessage(c.req.param("messageId"), c.get("user").id);
+    if (!message) return missing(c, "Message not found.");
+    const room = await requireRoom(store, organizationId, message.roomId);
+    if (!room) return missing(c, "Message not found.");
+    const parentId = message.parentMessageId ?? message.id;
+    const parent = await store.getMessage(parentId, c.get("user").id);
+    if (!parent) return missing(c, "Message not found.");
+    return c.json({ parent, replies: await store.listThreadReplies(parentId, c.get("user").id) });
+  });
+
+  app.post("/api/messages/:messageId/reactions", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const message = await store.getMessage(c.req.param("messageId"));
+    if (!message) return missing(c, "Message not found.");
+    const room = await requireRoom(store, organizationId, message.roomId);
+    if (!room) return missing(c, "Message not found.");
+    const parsed = toggleReactionSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const reactions = await store.toggleReaction(message.id, c.get("user").id, parsed.data.emoji);
+    hub.publish(room.id, { type: "reaction", messageId: message.id, reactions });
+    return c.json({ messageId: message.id, reactions });
+  });
+
+  app.post("/api/messages/:messageId/save", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const message = await store.getMessage(c.req.param("messageId"));
+    if (!message) return missing(c, "Message not found.");
+    const room = await requireRoom(store, organizationId, message.roomId);
+    if (!room) return missing(c, "Message not found.");
+    const saved = await store.saveMessage({
+      userId: c.get("user").id,
+      organizationId,
+      messageId: message.id,
+    });
+    return c.json(saved, 201);
+  });
+
+  app.delete("/api/messages/:messageId/save", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const message = await store.getMessage(c.req.param("messageId"));
+    if (!message) return missing(c, "Message not found.");
+    const room = await requireRoom(store, organizationId, message.roomId);
+    if (!room) return missing(c, "Message not found.");
+    await store.unsaveMessage(c.get("user").id, message.id);
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/saved-messages", async (c) => {
+    return c.json(await store.listSavedMessages(c.get("user").id, c.get("tenant").organization.id));
+  });
+
+  app.get("/api/agent-runs/active", async (c) => {
+    return c.json(await store.listActiveRuns(c.get("tenant").organization.id));
+  });
+
+  app.post("/api/uploads", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const body = await c.req.parseBody();
+    const roomId = typeof body.roomId === "string" ? body.roomId : "";
+    const room = await requireRoom(store, organizationId, roomId);
+    if (!room) return missing(c, "Room not found.");
+    const file = body.file;
+    if (!file || typeof file === "string") {
+      return c.json({ error: { code: "invalid", message: "A file is required." } }, 400);
+    }
+    try {
+      const bytes = Buffer.from(await file.arrayBuffer());
+      const stored = await storeUpload({
+        dataDir,
+        filename: file.name || "upload",
+        mimeType: file.type || "application/octet-stream",
+        bytes,
+      });
+      const attachment = await store.createAttachment({
+        id: stored.id,
+        organizationId,
+        roomId: room.id,
+        filename: stored.filename,
+        mimeType: stored.mimeType,
+        sizeBytes: stored.sizeBytes,
+        storagePath: stored.storagePath,
+      });
+      return c.json(attachment, 201);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not store the upload.";
+      return c.json({ error: { code: "invalid", message } }, 400);
+    }
+  });
+
+  app.get("/api/uploads/:attachmentId", async (c) => {
+    const organizationId = c.get("tenant").organization.id;
+    const attachment = await store.getAttachment(c.req.param("attachmentId"));
+    if (!attachment || attachment.organizationId !== organizationId) return missing(c, "Attachment not found.");
+    const room = await requireRoom(store, organizationId, attachment.roomId);
+    if (!room) return missing(c, "Attachment not found.");
+    return fileResponse({
+      storagePath: attachment.storagePath,
+      mimeType: attachment.mimeType,
+      filename: attachment.filename,
+      rangeHeader: c.req.header("range"),
+    });
   });
 
   app.notFound(async (c) => {
