@@ -37,6 +37,8 @@ export const createCardSchema = z.object({
   projectId: z.string().trim().min(1),
   title: z.string().trim().min(1).max(200),
   body: z.string().max(20_000).optional(),
+  spec: z.string().max(50_000).optional(),
+  plan: z.string().max(50_000).optional(),
   status: z.string().trim().min(1).max(64).optional(),
 });
 
@@ -44,6 +46,8 @@ export const updateCardSchema = z
   .object({
     title: z.string().trim().min(1).max(200).optional(),
     body: z.string().max(20_000).optional(),
+    spec: z.string().max(50_000).optional(),
+    plan: z.string().max(50_000).optional(),
     status: z.string().trim().min(1).max(64).optional(),
     externalKey: z.string().trim().min(1).max(64).nullable().optional(),
     pullRequestUrl: z.string().trim().url().nullable().optional(),

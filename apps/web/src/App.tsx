@@ -238,6 +238,7 @@ export function App() {
               if (project) void refreshRooms(project.id);
               setSelection({ type: "board" });
             }}
+            onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
           />
         ) : null}
         {project && selection.type === "room" ? (
@@ -253,6 +254,7 @@ export function App() {
               void refreshRooms(project.id);
               setSelection({ type: "card", cardId: card.id });
             }}
+            onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
           />
         ) : null}
         {selection.type === "saved" ? (

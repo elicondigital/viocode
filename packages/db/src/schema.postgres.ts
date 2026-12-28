@@ -86,6 +86,8 @@ export const cards = pgTable(
     roomId: text("room_id"),
     title: text("title").notNull(),
     body: text("body").notNull().default(""),
+    spec: text("spec").notNull().default(""),
+    plan: text("plan").notNull().default(""),
     status: text("status").notNull().default("backlog"),
     externalKey: text("external_key"),
     branchName: text("branch_name").notNull(),

@@ -12,6 +12,15 @@ export interface LiveAgent {
   role?: string | null;
 }
 
+export function stripLiveDirectives(text: string): string {
+  return text
+    .replace(/\[\[CARD:(?:UPDATE|CREATE)\]\][\s\S]*?(?:\[\[\/CARD\]\]|$)/gi, "")
+    .replace(/```viocode-card[\s\S]*?(?:```|$)/gi, "")
+    .replace(/\[\[MEMORY:(?:CONSCIOUSNESS|STORE|COLLECTIVE)\]\][^\n]*/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function AgentActivity({ agent }: { agent: LiveAgent }) {
   return (
     <article className="rounded-lg border-l-2 border-signal px-2 py-1.5">
@@ -27,7 +36,7 @@ export function AgentActivity({ agent }: { agent: LiveAgent }) {
         </span>
         <RolePill role={agent.role} />
       </div>
-      {agent.text ? <MarkdownBody body={agent.text} muted /> : null}
+      {agent.text ? <MarkdownBody body={stripLiveDirectives(agent.text)} muted /> : null}
     </article>
   );
 }

@@ -34,6 +34,7 @@ export class MockAdapter implements AgentAdapter {
       input.instructions?.includes("Project roster:") ? "Project roster loaded." : "",
       input.env && Object.keys(input.env).length > 0 ? `Env keys: ${Object.keys(input.env).join(", ")}` : "I would not touch .env.",
       "Opening a pull request waits for a person.",
+      cardDirectiveReply(input.prompt),
     ]
       .filter(Boolean)
       .join("\n");
@@ -56,6 +57,10 @@ function profileInstructions(instructions: string): string {
     "\n\nProject roster:",
     "\n\nWorkspace agents:",
     "\n\nYou can store knowledge",
+    "\n\nCurrent card:",
+    "\n\nCurrent room:",
+    "\n\nProject cards:",
+    "\n\nYou can create or update Kanban cards",
   ];
   let cut = instructions.trim();
   for (const marker of markers) {
@@ -63,4 +68,39 @@ function profileInstructions(instructions: string): string {
     if (index >= 0) cut = cut.slice(0, index);
   }
   return cut.trim();
+}
+
+function cardDirectiveReply(prompt: string): string {
+  if (/\[\[CARD:(?:UPDATE|CREATE)\]\]/i.test(prompt) || /```viocode-card/.test(prompt)) return "";
+
+  const text = prompt.replace(/@\S+/g, " ").trim();
+  const lower = text.toLowerCase();
+  if (/\bcreate (?:a |an |new )?card\b/.test(lower)) {
+    const title = capture(text, /(?:titled|called|named)\s+"([^"]+)"/i) ?? capture(text, /(?:titled|called|named)\s+'([^']+)'/i) ?? capture(text, /card(?: titled| called| named)?\s+(.+?)(?:\s+with\b|$)/i) ?? "New card";
+    const spec = capture(text, /\bspec(?:ification)?(?:\s+to|\s*[:=]|\s+)\s*(.+?)(?:\s+(?:and\s+)?plan\b|$)/i) ?? "";
+    const plan = capture(text, /\bplan(?:\s+to|\s*[:=]|\s+)\s*(.+)$/i) ?? "";
+    const status = capture(text, /\bstatus(?:\s+to|\s*[:=])\s+([a-z0-9_]+)/i);
+    return ["Created the card.", "[[CARD:CREATE]]", JSON.stringify({ title: title.trim(), spec: spec.trim(), plan: plan.trim(), ...(status ? { status } : {}) }), "[[/CARD]]"].join("\n");
+  }
+  if (/\b(update|set|write|fill|change)\b/.test(lower) && /\b(spec|plan|title|status|card)\b/.test(lower)) {
+    const payload: Record<string, string> = {};
+    const title = capture(text, /\btitle(?:\s+to|\s*[:=])\s+"([^"]+)"/i) ?? capture(text, /\btitle(?:\s+to|\s*[:=])\s+(.+?)(?:\s+(?:and\s+)?(?:spec|plan|status)\b|$)/i);
+    const spec = capture(text, /\bspec(?:ification)?(?:\s+to|\s*[:=])\s+(.+?)(?:\s+(?:and\s+)?(?:also\s+)?(?:update\s+)?(?:the\s+)?plan\b|$)/i);
+    const plan = capture(text, /\bplan(?:\s+to|\s*[:=])\s+(.+)$/i);
+    const status = capture(text, /\bstatus(?:\s+to|\s*[:=])\s+([a-z0-9_]+)/i);
+    const cardId = capture(text, /\b(crd_[A-Za-z0-9]+)\b/);
+    if (title) payload.title = title.trim();
+    if (spec) payload.spec = spec.trim();
+    if (plan) payload.plan = plan.trim();
+    if (status) payload.status = status.trim();
+    if (cardId) payload.cardId = cardId;
+    if (Object.keys(payload).length === 0) return "";
+    return ["Updated the card.", "[[CARD:UPDATE]]", JSON.stringify(payload), "[[/CARD]]"].join("\n");
+  }
+  return "";
+}
+
+function capture(text: string, pattern: RegExp): string | null {
+  const match = pattern.exec(text);
+  return match?.[1]?.trim() || null;
 }

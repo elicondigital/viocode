@@ -11,6 +11,7 @@ export function ThreadPanel({
   agents,
   profiles = [],
   roles = [],
+  onOpenCard,
   onClose,
 }: {
   roomId: string;
@@ -19,6 +20,7 @@ export function ThreadPanel({
   agents: LiveAgent[];
   profiles?: AgentProfile[];
   roles?: ProjectAgentRole[];
+  onOpenCard?: (cardId: string) => void;
   onClose: () => void;
 }) {
   const [parent, setParent] = useState<Message | null>(null);
@@ -64,6 +66,7 @@ export function ThreadPanel({
             avatarUrl={profiles.find((item) => item.id === parent.authorId)?.avatarUrl}
             role={roles.find((item) => item.agentId === parent.authorId)?.role}
             onChanged={patch}
+            onOpenCard={onOpenCard}
           />
         ) : (
           <p className="text-sm text-muted">Loading thread.</p>
@@ -75,6 +78,7 @@ export function ThreadPanel({
             avatarUrl={profiles.find((item) => item.id === reply.authorId)?.avatarUrl}
             role={roles.find((item) => item.agentId === reply.authorId)?.role}
             onChanged={patch}
+            onOpenCard={onOpenCard}
           />
         ))}
         {agents.map((agent) => (

@@ -6,18 +6,40 @@ import remarkGfm from "remark-gfm";
 
 const MENTION = /(@[A-Za-z][A-Za-z0-9_-]{0,63})/g;
 
-export function MarkdownBody({ body, muted = false }: { body: string; muted?: boolean }) {
+export function MarkdownBody({
+  body,
+  muted = false,
+  onCardLink,
+}: {
+  body: string;
+  muted?: boolean;
+  onCardLink?: (cardId: string) => void;
+}) {
   return (
     <div className={`markdown-body text-sm leading-relaxed ${muted ? "text-muted" : ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeSanitize]}
         components={{
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noreferrer" className="text-info underline decoration-info/40 underline-offset-2">
-              {children}
-            </a>
-          ),
+          a: ({ href, children }) => {
+            const cardId = cardIdFromHref(href);
+            if (cardId) {
+              return (
+                <button
+                  type="button"
+                  className="card-action-pill"
+                  onClick={() => onCardLink?.(cardId)}
+                >
+                  {children}
+                </button>
+              );
+            }
+            return (
+              <a href={href} target="_blank" rel="noreferrer" className="text-info underline decoration-info/40 underline-offset-2">
+                {children}
+              </a>
+            );
+          },
           p: ({ children }) => <p className="my-1.5 whitespace-pre-wrap">{withMentions(children)}</p>,
           li: ({ children }) => <li className="my-0.5">{withMentions(children)}</li>,
           h1: ({ children }) => <h1 className="mt-3 mb-1 text-lg font-semibold">{withMentions(children)}</h1>,
@@ -113,4 +135,10 @@ function splitMentions(text: string): ReactNode {
 
 function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function cardIdFromHref(href: string | undefined): string | null {
+  if (!href) return null;
+  const match = /^(?:viocode:\/\/card\/|#card\/)([A-Za-z0-9_]+)$/.exec(href);
+  return match?.[1] ?? null;
 }

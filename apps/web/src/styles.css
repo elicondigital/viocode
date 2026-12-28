@@ -45,6 +45,22 @@ body {
   scrollbar-color: #2c343c transparent;
 }
 
+.card-action-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid #d6ff4a55;
+  background: #d6ff4a14;
+  padding: 0.1rem 0.55rem;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #d6ff4a;
+}
+
+.card-action-pill:hover {
+  border-color: #d6ff4a;
+}
+
 .mention-pill {
   display: inline-flex;
   align-items: center;
