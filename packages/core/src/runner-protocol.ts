@@ -1,0 +1,101 @@
+import type { PathDecision } from "./guardrails.js";
+
+export const RUNNER_CLI_COMMANDS = ["claude", "codex", "opencode", "git"] as const;
+export type RunnerCliCommand = (typeof RUNNER_CLI_COMMANDS)[number];
+
+export const RUNNER_JOB_COMMANDS = ["claude", "codex", "opencode", "mock"] as const;
+export type RunnerJobCommand = (typeof RUNNER_JOB_COMMANDS)[number];
+
+export interface RunnerCliDetection {
+  claude: boolean;
+  codex: boolean;
+  opencode: boolean;
+  git: boolean;
+}
+
+export interface ConnectedRunnerInfo {
+  id: string;
+  name: string;
+  hostname: string;
+  status: "online";
+  clis: RunnerCliDetection;
+  repos: string[];
+  lastSeen: string;
+}
+
+export interface RunnerGuardrailReport {
+  paths: PathDecision[];
+}
+
+export type RunnerClientMessage =
+  | {
+      type: "runner:hello";
+      runnerId: string;
+      name: string;
+      hostname: string;
+      clis: RunnerCliDetection;
+      repos: string[];
+    }
+  | { type: "runner:heartbeat"; runnerId: string }
+  | { type: "runner:chunk"; jobId: string; stream: "stdout" | "stderr"; text: string }
+  | {
+      type: "runner:complete";
+      jobId: string;
+      status: "succeeded" | "failed" | "cancelled";
+      output: string;
+      changedFiles: string[];
+      unifiedDiff: string;
+      worktreePath: string | null;
+      guardrails?: RunnerGuardrailReport;
+    }
+  | { type: "runner:error"; jobId: string; message: string }
+  | {
+      type: "runner:diff-result";
+      requestId: string;
+      ok: boolean;
+      unifiedDiff?: string;
+      changedFiles?: string[];
+      worktreePath?: string | null;
+      message?: string;
+    };
+
+export type RunnerServerMessage =
+  | { type: "runner:welcome"; runnerId: string }
+  | { type: "runner:ping" }
+  | {
+      type: "runner:execute";
+      jobId: string;
+      runId: string;
+      roomId: string;
+      cardId: string | null;
+      adapterId: string;
+      command: RunnerJobCommand;
+      prompt: string;
+      instructions?: string;
+      memories?: string[];
+      env?: Record<string, string>;
+      repoPath: string | null;
+      branchName: string | null;
+      worktreePath: string | null;
+    }
+  | {
+      type: "runner:diff";
+      requestId: string;
+      cardId: string;
+      repoPath: string;
+      branchName: string;
+      worktreePath: string;
+    };
+
+export function cliCommandForAdapter(adapterId: string): RunnerJobCommand | null {
+  if (adapterId === "cli-claude" || adapterId === "claude-code" || adapterId === "claude") return "claude";
+  if (adapterId === "cli-codex" || adapterId === "codex") return "codex";
+  if (adapterId === "cli-opencode" || adapterId === "opencode") return "opencode";
+  if (adapterId === "mock") return "mock";
+  return null;
+}
+
+export function isLocalCliAdapter(adapterId: string): boolean {
+  const command = cliCommandForAdapter(adapterId);
+  return command === "claude" || command === "codex" || command === "opencode";
+}

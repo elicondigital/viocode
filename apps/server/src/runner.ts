@@ -1,5 +1,7 @@
 import {
+  cliCommandForAdapter,
   evaluatePlan,
+  isLocalCliAdapter,
   summarizeEvaluation,
   type AgentProfile,
   type AgentRunStatus,
@@ -10,6 +12,7 @@ import type { AgentRegistry } from "./agents/registry.js";
 import { aliasAdapterId } from "./agents/registry.js";
 import type { RoomHub } from "./hub.js";
 import type { MemoryStore } from "./memory.js";
+import type { RunnerRegistry } from "./runner-registry.js";
 import type { Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 import { ensureApprovalRequest } from "./factory.js";
@@ -40,6 +43,7 @@ export async function startAgentRuns(options: {
   worktrees: WorktreeManager;
   materializeWorktrees: boolean;
   decryptEnv: (agentId: string) => Promise<Record<string, string>>;
+  runners?: RunnerRegistry;
 }): Promise<void> {
   const tasks = options.targets.map((target) => runAdapter(options, target));
   if (options.sync) await Promise.all(tasks);
@@ -63,6 +67,7 @@ async function runAdapter(
     worktrees: WorktreeManager;
     materializeWorktrees: boolean;
     decryptEnv: (agentId: string) => Promise<Record<string, string>>;
+    runners?: RunnerRegistry;
   },
   target: RunTarget,
 ): Promise<void> {
@@ -95,8 +100,12 @@ async function runAdapter(
 
   const project = await options.store.getProject(options.room.projectId);
   const card = options.room.cardId ? await options.store.getCard(options.room.cardId) : null;
+  const remoteRunner =
+    isLocalCliAdapter(adapterId) && options.runners
+      ? options.runners.findMatch(adapterId, project?.repoRoot)
+      : null;
   let cwd: string | undefined;
-  if (options.materializeWorktrees && project?.repoRoot && card) {
+  if (!remoteRunner && options.materializeWorktrees && project?.repoRoot && card) {
     try {
       if (await options.worktrees.isGitRepo(project.repoRoot)) {
         cwd = await options.worktrees.ensureWorktree(project.repoRoot, card);
@@ -121,37 +130,57 @@ async function runAdapter(
   const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
 
   try {
-    const result = await adapter.run(
-      {
-        prompt: options.prompt,
-        roomId: options.room.id,
-        cardId: options.room.cardId ?? undefined,
-        cwd,
-        streamDelayMs: options.streamDelayMs,
-        instructions: target.agent?.instructions,
-        memories: memories.map((item) => item.text),
-        env,
-        model: target.agent?.model ?? undefined,
-      },
-      {
-        emit: (event) => {
-          options.hub.publish(options.room.id, { type: "agent", runId: run.id, adapterId, event });
-        },
-      },
-    );
+    const dispatched = remoteRunner && options.runners
+      ? await dispatchToRunner({
+          runners: options.runners,
+          runnerId: remoteRunner.id,
+          adapterId,
+          runId: run.id,
+          room: options.room,
+          card,
+          projectRepo: project?.repoRoot ?? remoteRunner.repos[0] ?? null,
+          prompt: options.prompt,
+          instructions: target.agent?.instructions,
+          memories: memories.map((item) => item.text),
+          env,
+          hub: options.hub,
+        })
+      : null;
+    const local = dispatched
+      ? null
+      : await adapter.run(
+          {
+            prompt: options.prompt,
+            roomId: options.room.id,
+            cardId: options.room.cardId ?? undefined,
+            cwd,
+            streamDelayMs: options.streamDelayMs,
+            instructions: target.agent?.instructions,
+            memories: memories.map((item) => item.text),
+            env,
+            model: target.agent?.model ?? undefined,
+          },
+          {
+            emit: (event) => {
+              options.hub.publish(options.room.id, { type: "agent", runId: run.id, adapterId, event });
+            },
+          },
+        );
+    const result = dispatched ?? local;
+    if (!result) throw new Error("Agent run produced no result.");
 
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
-    const realFiles = cwd ? await options.worktrees.changedFiles(cwd) : [];
+    const realFiles = dispatched?.changedFiles ?? (cwd ? await options.worktrees.changedFiles(cwd) : []);
     const plan = realFiles.length > 0
       ? {
           paths: realFiles,
-          action: result.plan?.action ?? "commit",
-          steps: result.plan?.steps ?? realFiles.length,
-          elapsedMs: result.plan?.elapsedMs ?? 0,
-          tokens: result.plan?.tokens ?? 0,
+          action: local?.plan?.action ?? "commit",
+          steps: local?.plan?.steps ?? realFiles.length,
+          elapsedMs: local?.plan?.elapsedMs ?? 0,
+          tokens: local?.plan?.tokens ?? 0,
         }
-      : result.plan;
+      : local?.plan;
 
     if (plan) {
       const evaluation = evaluatePlan(options.policy, plan);
@@ -271,4 +300,48 @@ async function runAdapter(
       event: { type: "error", message: detail },
     });
   }
+}
+
+async function dispatchToRunner(options: {
+  runners: RunnerRegistry;
+  runnerId: string;
+  adapterId: string;
+  runId: string;
+  room: Room;
+  card: { id: string; branchName: string; worktreePath: string } | null;
+  projectRepo: string | null;
+  prompt: string;
+  instructions?: string;
+  memories: string[];
+  env: Record<string, string>;
+  hub: RoomHub;
+}): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[] }> {
+  const command = cliCommandForAdapter(options.adapterId);
+  if (!command || command === "mock") {
+    throw new Error(`Cannot dispatch ${options.adapterId} to a local runner.`);
+  }
+  const result = await options.runners.execute({
+    runnerId: options.runnerId,
+    runId: options.runId,
+    roomId: options.room.id,
+    cardId: options.card?.id ?? options.room.cardId,
+    adapterId: options.adapterId,
+    command,
+    prompt: options.prompt,
+    instructions: options.instructions,
+    memories: options.memories,
+    env: options.env,
+    repoPath: options.projectRepo,
+    branchName: options.card?.branchName ?? null,
+    worktreePath: options.card?.worktreePath ?? null,
+    onChunk: (text) => {
+      options.hub.publish(options.room.id, {
+        type: "agent",
+        runId: options.runId,
+        adapterId: options.adapterId,
+        event: { type: "token", text },
+      });
+    },
+  });
+  return { status: result.status, output: result.output, changedFiles: result.changedFiles };
 }

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AppSettings, type DetectedCli, type Project, type ProjectGitIntegration, type ProjectJiraConfig, type ProviderConfig } from "../api";
-import { desktop } from "../desktop";
+import { api, type AppSettings, type ConnectedRunnerInfo, type DetectedCli, type Project, type ProjectGitIntegration, type ProjectJiraConfig, type ProviderConfig } from "../api";
 
 const PROVIDERS: Array<{ kind: ProviderConfig["kind"]; label: string; secret: boolean }> = [
   { kind: "cli-claude", label: "Claude Code CLI", secret: false },
@@ -15,6 +14,9 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [detected, setDetected] = useState<DetectedCli[]>([]);
+  const [runners, setRunners] = useState<ConnectedRunnerInfo[]>([]);
+  const [runnerToken, setRunnerToken] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [controlPlaneUrl, setControlPlaneUrl] = useState(localStorage.getItem("viocode.controlPlaneUrl") ?? "http://127.0.0.1:8787");
   const [repoPath, setRepoPath] = useState(project.repoRoot ?? "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -48,16 +50,24 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
   const [jiraPreview, setJiraPreview] = useState<string | null>(null);
 
   async function load() {
-    const [nextSettings, nextProviders, nextDetected, nextGit, nextJira] = await Promise.all([
+    const storedToken = sessionStorage.getItem("viocode.runnerToken");
+    const [nextSettings, nextProviders, nextDetected, nextGit, nextJira, nextRunners, tokenResponse] = await Promise.all([
       api<AppSettings>("/api/settings"),
       api<ProviderConfig[]>("/api/providers"),
       api<DetectedCli[]>("/api/providers/detect"),
       api<ProjectGitIntegration | null>(`/api/projects/${project.id}/git`),
       api<ProjectJiraConfig | null>(`/api/projects/${project.id}/jira`),
+      api<ConnectedRunnerInfo[]>("/api/runners"),
+      storedToken
+        ? Promise.resolve({ token: storedToken })
+        : api<{ token: string }>("/api/auth/tokens", { method: "POST", body: JSON.stringify({}) }),
     ]);
     setSettings(nextSettings);
     setProviders(nextProviders);
     setDetected(nextDetected);
+    setRunners(nextRunners);
+    sessionStorage.setItem("viocode.runnerToken", tokenResponse.token);
+    setRunnerToken(tokenResponse.token);
     if (nextSettings.controlPlaneUrl) setControlPlaneUrl(nextSettings.controlPlaneUrl);
     if (nextGit) {
       setGit({
@@ -97,13 +107,37 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
 
   async function saveControlPlane() {
     localStorage.setItem("viocode.controlPlaneUrl", controlPlaneUrl);
-    await desktop()?.setControlPlaneUrl(controlPlaneUrl);
     const saved = await api<AppSettings>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify({ controlPlaneUrl }),
     });
     setSettings(saved);
     setNotice("Control plane URL saved.");
+  }
+
+  const runnerServer = controlPlaneUrl.replace(/\/$/, "") || "http://127.0.0.1:8787";
+  const runnerCommand = [
+    "npm run runner -- connect",
+    `--server ${runnerServer}`,
+    runnerToken ? `--token ${runnerToken}` : null,
+    repoPath ? `--repo ${repoPath}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  async function copyRunnerCommand() {
+    await navigator.clipboard.writeText(runnerCommand);
+    setCopied(true);
+    setNotice("Runner connect command copied.");
+  }
+
+  async function refreshRunners() {
+    const [nextRunners, nextDetected] = await Promise.all([
+      api<ConnectedRunnerInfo[]>("/api/runners"),
+      api<DetectedCli[]>("/api/providers/detect"),
+    ]);
+    setRunners(nextRunners);
+    setDetected(nextDetected);
   }
 
   async function saveProvider(kind: ProviderConfig["kind"]) {
@@ -124,9 +158,8 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
   }
 
   async function attachRepo() {
-    const picked = (await desktop()?.pickDirectory()) ?? repoPath;
+    const picked = repoPath.trim();
     if (!picked) return;
-    setRepoPath(picked);
     const updated = await api<Project>(`/api/projects/${project.id}/attach-repo`, {
       method: "POST",
       body: JSON.stringify({ repoPath: picked }),
@@ -146,7 +179,7 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
       <div className="mt-6 max-w-2xl space-y-6">
         <section className="rounded border border-line bg-panel p-4">
           <h2 className="text-sm font-medium">Control plane URL</h2>
-          <p className="mt-1 text-xs text-muted">Point the desktop or web client at localhost or a self-hosted Viocode server.</p>
+          <p className="mt-1 text-xs text-muted">Point this browser at localhost or a self-hosted Viocode server. The UI is a web app, including on mobile.</p>
           <div className="mt-3 flex gap-2">
             <input
               value={controlPlaneUrl}
@@ -162,7 +195,7 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
 
         <section className="rounded border border-line bg-panel p-4">
           <h2 className="text-sm font-medium">Local git repository</h2>
-          <p className="mt-1 text-xs text-muted">Each card gets an isolated worktree under this checkout.</p>
+          <p className="mt-1 text-xs text-muted">Type a local git checkout path. Each card gets an isolated worktree under this repository, either on the control plane host or on a connected runner.</p>
           <div className="mt-3 flex gap-2">
             <input
               value={repoPath}
@@ -172,6 +205,48 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
             />
             <button type="button" onClick={() => void attachRepo().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not attach repo"))} className="rounded border border-signal px-3 py-2 text-sm text-signal">
               Attach repo
+            </button>
+          </div>
+        </section>
+
+        <section className="rounded border border-line bg-panel p-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-medium">Local Runners</h2>
+            <button type="button" onClick={() => void refreshRunners().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not refresh runners"))} className="text-xs text-signal">
+              Refresh
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Start `viocode-runner` on the machine that has your Claude Code, Codex, or OpenCode subscription. The runner opens an outbound WebSocket, so you do not need port forwarding. Subscription tokens stay on that machine.
+          </p>
+          {runners.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">No runner is connected. Local `npm run dev` still executes CLIs in process when they are on PATH.</p>
+          ) : (
+            <ul className="mt-3 space-y-2">
+              {runners.map((runner) => (
+                <li key={runner.id} className="rounded border border-line px-3 py-2 text-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      {runner.name} <span className="font-mono text-xs text-muted">{runner.hostname}</span>
+                    </span>
+                    <span className="text-ok">{runner.status}</span>
+                  </div>
+                  <div className="mt-1 font-mono text-xs text-muted">
+                    CLIs: {(["claude", "codex", "opencode", "git"] as const).filter((name) => runner.clis[name]).join(", ") || "none"}
+                  </div>
+                  <div className="mt-1 font-mono text-xs text-muted">
+                    Repos: {runner.repos.length > 0 ? runner.repos.join(", ") : "none attached"}
+                  </div>
+                  <div className="mt-1 font-mono text-xs text-muted">Last seen {new Date(runner.lastSeen).toLocaleString()}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 rounded border border-line bg-ink p-3">
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Connect command</div>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{runnerCommand}</pre>
+            <button type="button" onClick={() => void copyRunnerCommand().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not copy command"))} className="mt-2 rounded border border-signal px-3 py-2 text-sm text-signal">
+              {copied ? "Copied" : "Copy command"}
             </button>
           </div>
         </section>

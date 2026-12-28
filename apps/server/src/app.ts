@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Server } from "node:http";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import { Hono } from "hono";
 import { openConfiguredDatabase, openSqliteHandle, type DatabaseHandle } from "@viocode/db";
 import {
@@ -62,6 +62,7 @@ import { mentionRecords, resolveRunTargets } from "./mentions-resolve.js";
 import { QdrantClient } from "./qdrant.js";
 import { buildReview } from "./review.js";
 import { startAgentRuns } from "./runner.js";
+import { RunnerRegistry } from "./runner-registry.js";
 import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
 import { readWebFile, resolveWebFile } from "./static.js";
@@ -81,6 +82,7 @@ export interface AppOptions {
   secretBox?: SecretBox;
   authMode?: AuthMode;
   fetchImpl?: typeof fetch;
+  runners?: RunnerRegistry;
 }
 
 export interface ViocodeApp {
@@ -90,6 +92,7 @@ export interface ViocodeApp {
   policy: GuardrailPolicy;
   memory: MemoryStore;
   worktrees: WorktreeManager;
+  runners: RunnerRegistry;
   seed: () => Promise<void>;
   attachWebSocket: (server: Server) => WebSocketServer;
   startBackgroundSync: () => () => void;
@@ -104,6 +107,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   const policy = loadPolicy(repoRoot);
   const secretBox = options.secretBox ?? loadSecretBox();
   const worktrees = new WorktreeManager();
+  const runners = options.runners ?? new RunnerRegistry();
   const embeddings = createEmbeddingProvider();
   const qdrant = options.qdrantUrl ? new QdrantClient(options.qdrantUrl) : null;
   const memory = new MemoryStore(store, embeddings, qdrant);
@@ -257,6 +261,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
 
   app.get("/api/agents", async (c) => c.json(await describeRegistry(registry)));
 
+  app.get("/api/runners", (c) => c.json(runners.list()));
+
   app.get("/api/settings", async (c) => {
     const settings = await store.getSettings();
     return c.json({ ...settings, secretWarning: secretBox.warning });
@@ -305,13 +311,16 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/providers/detect", async (c) => {
+    const remote = runners.detectedClis();
     const detected = [];
     for (const spec of CLI_AGENT_SPECS) {
+      const remoteAvailable =
+        spec.command === "claude" ? remote.claude : spec.command === "codex" ? remote.codex : remote.opencode;
       detected.push({
         id: spec.id,
         label: spec.label,
         command: spec.command,
-        available: await commandOnPath(spec.command),
+        available: (await commandOnPath(spec.command)) || remoteAvailable,
       });
     }
     return c.json(detected);
@@ -592,7 +601,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!card) return missing(c, "Card not found.");
     const project = await store.getProject(card.projectId);
     if (!project) return missing(c, "Project not found.");
-    return c.json(await buildReview({ store, project, cardId: card.id, policy, worktrees, secretBox, fetchImpl }));
+    return c.json(await buildReview({ store, project, cardId: card.id, policy, worktrees, secretBox, fetchImpl, runners }));
   });
 
   app.get("/api/cards/:cardId/comments", async (c) => {
@@ -697,6 +706,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         worktrees,
         materializeWorktrees,
         decryptEnv: async (agentId) => decryptAgentEnv(store, secretBox, agentId),
+        runners,
       });
     }
     return c.json(message, 201);
@@ -719,10 +729,12 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     policy,
     memory,
     worktrees,
+    runners,
     seed: () => seedIfEmpty(store, repoRoot),
-    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode),
+    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode, runners),
     startBackgroundSync: () => startBackgroundSync(store, secretBox, fetchImpl),
     close: () => {
+      runners.close();
       void handle.close();
     },
   };
@@ -785,21 +797,24 @@ function createEmbeddingProvider(): EmbeddingProvider {
   return new HashEmbeddingProvider();
 }
 
-function attachWebSocket(server: Server, hub: RoomHub, store: Store, authMode: AuthMode): WebSocketServer {
-  const wss = new WebSocketServer({ server, path: "/ws" });
-  wss.on("connection", (socket, request) => {
+function attachWebSocket(
+  server: Server,
+  hub: RoomHub,
+  store: Store,
+  authMode: AuthMode,
+  runners: RunnerRegistry,
+): WebSocketServer {
+  const rooms = new WebSocketServer({ noServer: true });
+  const runnerWss = new WebSocketServer({ noServer: true });
+
+  rooms.on("connection", (socket, request) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     const roomId = url.searchParams.get("roomId");
     if (!roomId) {
       socket.close(1008, "roomId is required");
       return;
     }
-    void resolveRequestUser({
-      store,
-      authMode,
-      cookieHeader: request.headers.cookie,
-      authorization: request.headers.authorization ?? (url.searchParams.get("token") ? `Bearer ${url.searchParams.get("token")}` : undefined),
-    }).then((user) => {
+    void resolveSocketUser(store, authMode, request).then((user) => {
       if (!user) {
         socket.close(1008, "Sign in required");
         return;
@@ -811,7 +826,57 @@ function attachWebSocket(server: Server, hub: RoomHub, store: Store, authMode: A
       socket.on("close", unsubscribe);
     });
   });
-  return wss;
+
+  runnerWss.on("connection", (socket, request) => {
+    const pending: string[] = [];
+    const buffer = (data: WebSocket.RawData) => {
+      pending.push(String(data));
+    };
+    socket.on("message", buffer);
+    void resolveSocketUser(store, authMode, request).then((user) => {
+      socket.off("message", buffer);
+      if (!user) {
+        socket.close(1008, "Sign in required");
+        return;
+      }
+      runners.attach(socket, user.id);
+      for (const raw of pending) socket.emit("message", raw);
+    });
+  });
+
+  server.on("upgrade", (request, socket, head) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (url.pathname === "/ws") {
+      rooms.handleUpgrade(request, socket, head, (ws) => {
+        rooms.emit("connection", ws, request);
+      });
+      return;
+    }
+    if (url.pathname === "/ws/runner") {
+      runnerWss.handleUpgrade(request, socket, head, (ws) => {
+        runnerWss.emit("connection", ws, request);
+      });
+      return;
+    }
+    socket.destroy();
+  });
+
+  return rooms;
+}
+
+function resolveSocketUser(
+  store: Store,
+  authMode: AuthMode,
+  request: { url?: string; headers: { cookie?: string; authorization?: string } },
+) {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  return resolveRequestUser({
+    store,
+    authMode,
+    cookieHeader: request.headers.cookie,
+    authorization:
+      request.headers.authorization ?? (url.searchParams.get("token") ? `Bearer ${url.searchParams.get("token")}` : undefined),
+  });
 }
 
 function loadPolicy(repoRoot: string): GuardrailPolicy {

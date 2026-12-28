@@ -1,0 +1,125 @@
+import { hostname } from "node:os";
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import { WebSocket } from "ws";
+import type { RunnerClientMessage, RunnerServerMessage } from "@viocode/core";
+import { detectClis } from "./detect.js";
+import { executeDiff, executeJob } from "./execute.js";
+import { runnerSocketUrl } from "./url.js";
+
+export interface ConnectOptions {
+  server: string;
+  token?: string;
+  repos?: string[];
+  name?: string;
+  runnerId?: string;
+  heartbeatMs?: number;
+  reconnect?: boolean;
+  log?: (line: string) => void;
+}
+
+export interface RunnerConnection {
+  runnerId: string;
+  close: () => void;
+}
+
+export function startRunnerConnection(options: ConnectOptions): RunnerConnection {
+  const runnerId = options.runnerId ?? `rnr_${randomBytes(8).toString("hex")}`;
+  const repos = (options.repos ?? []).map((item) => path.resolve(item));
+  const name = options.name?.trim() || hostname();
+  const heartbeatMs = options.heartbeatMs ?? 15_000;
+  const reconnect = options.reconnect ?? true;
+  const log = options.log ?? ((line: string) => console.log(line));
+  let closed = false;
+  let socket: WebSocket | null = null;
+  let heartbeat: NodeJS.Timeout | null = null;
+  let attempt = 0;
+  let reconnectTimer: NodeJS.Timeout | null = null;
+
+  const send = (message: RunnerClientMessage) => {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  };
+
+  const connect = () => {
+    if (closed) return;
+    const url = runnerSocketUrl(options.server);
+    const headers: Record<string, string> = {};
+    if (options.token) headers.authorization = `Bearer ${options.token}`;
+    socket = new WebSocket(url, { headers });
+    socket.on("open", () => {
+      attempt = 0;
+      log(`Connected to ${url} as ${name} (${runnerId}).`);
+      void detectClis().then((clis) => {
+        send({
+          type: "runner:hello",
+          runnerId,
+          name,
+          hostname: hostname(),
+          clis,
+          repos,
+        });
+      });
+      heartbeat = setInterval(() => {
+        send({ type: "runner:heartbeat", runnerId });
+      }, heartbeatMs);
+      heartbeat.unref?.();
+    });
+    socket.on("message", (data) => {
+      void handleMessage(String(data), repos, send, runnerId);
+    });
+    socket.on("close", (code, reason) => {
+      if (heartbeat) clearInterval(heartbeat);
+      heartbeat = null;
+      socket = null;
+      if (closed) return;
+      const detail = reason.toString() || `code ${code}`;
+      log(`Disconnected from control plane (${detail}).`);
+      if (!reconnect) return;
+      const delay = Math.min(30_000, 1000 * 2 ** attempt);
+      attempt += 1;
+      log(`Reconnecting in ${delay}ms.`);
+      reconnectTimer = setTimeout(connect, delay);
+    });
+    socket.on("error", (error) => {
+      log(`Runner socket error: ${error.message}`);
+    });
+  };
+
+  connect();
+
+  return {
+    runnerId,
+    close: () => {
+      closed = true;
+      if (heartbeat) clearInterval(heartbeat);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      socket?.close();
+    },
+  };
+}
+
+async function handleMessage(
+  raw: string,
+  repos: string[],
+  send: (message: RunnerClientMessage) => void,
+  runnerId: string,
+): Promise<void> {
+  let parsed: RunnerServerMessage;
+  try {
+    parsed = JSON.parse(raw) as RunnerServerMessage;
+  } catch {
+    return;
+  }
+  if (parsed.type === "runner:welcome") return;
+  if (parsed.type === "runner:ping") {
+    send({ type: "runner:heartbeat", runnerId });
+    return;
+  }
+  if (parsed.type === "runner:execute") {
+    await executeJob(parsed, repos, send);
+    return;
+  }
+  if (parsed.type === "runner:diff") {
+    await executeDiff(parsed, repos, send);
+  }
+}

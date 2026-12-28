@@ -10,6 +10,7 @@ import {
 import type { SecretBox } from "./crypto.js";
 import { resolveGitProvider } from "./git-resolve.js";
 import type { Store } from "./store.js";
+import type { RunnerRegistry } from "./runner-registry.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 
 export async function buildReview(options: {
@@ -20,6 +21,7 @@ export async function buildReview(options: {
   worktrees?: WorktreeManager;
   secretBox?: SecretBox;
   fetchImpl?: typeof fetch;
+  runners?: RunnerRegistry;
 }): Promise<ReviewPayload> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new Error("Card not found");
@@ -58,8 +60,37 @@ export async function buildReview(options: {
           };
         }
       } catch {
-        /* fall through to provider or preview */
+        /* fall through to runner, provider, or preview */
       }
+    }
+  }
+
+  if (options.runners && options.project.repoRoot) {
+    try {
+      const remote = await options.runners.requestDiff({
+        cardId: card.id,
+        repoPath: options.project.repoRoot,
+        branchName: card.branchName,
+        worktreePath: card.worktreePath,
+      });
+      if (remote && remote.files.length > 0) {
+        return {
+          source: "worktree",
+          note: `Diff loaded from a connected local runner for ${card.worktreePath}.`,
+          pullRequest: card.pullRequestNumber
+            ? {
+                number: card.pullRequestNumber,
+                title: card.title,
+                url: card.pullRequestUrl ?? "",
+                state: (card.pullRequestStatus as "open" | "closed" | "merged") || "open",
+              }
+            : null,
+          files: remote.files,
+          ...extras,
+        };
+      }
+    } catch {
+      /* fall through to provider or preview */
     }
   }
 

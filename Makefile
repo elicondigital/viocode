@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate dev desktop test typecheck build
+.PHONY: up down logs migrate dev runner test typecheck build
 
 up:
 	docker compose up --build -d
@@ -17,8 +17,8 @@ migrate:
 dev:
 	npm run dev
 
-desktop:
-	npm run desktop
+runner:
+	npm run runner -- $(ARGS)
 
 test:
 	npm test

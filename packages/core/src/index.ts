@@ -8,6 +8,7 @@ export * from "./issue-tracker.js";
 export * from "./mentions.js";
 export * from "./models.js";
 export * from "./review-model.js";
+export * from "./runner-protocol.js";
 export * from "./schemas.js";
 export * from "./workspace.js";
 export * from "./worktree.js";
