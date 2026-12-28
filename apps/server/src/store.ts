@@ -4,8 +4,7 @@ import {
   type DatabaseHandle,
 } from "@viocode/db";
 import {
-  CARD_STATUSES,
-  CARD_STATUS_LABELS,
+  DEFAULT_BOARD_COLUMNS,
   createId,
   planWorktree,
   slugify,
@@ -34,6 +33,10 @@ import {
   type MemoryScope,
   type MentionRef,
   type Message,
+  type Organization,
+  type OrganizationKind,
+  type OrganizationMember,
+  type OrganizationRole,
   type Project,
   type ProjectGitIntegration,
   type ProjectJiraConfig,
@@ -46,14 +49,17 @@ import {
   type UpdateAgentInput,
   type UpdateCardInput,
   type UpdateProjectInput,
+  type UpdateRoomInput,
   type UpdateSettingsInput,
+  type UpdateWorkflowInput,
   type UpsertGitIntegrationInput,
   type UpsertJiraConfigInput,
   type UpsertProviderInput,
   type UserAccount,
   type UserRole,
+  type WorkflowColumn,
 } from "@viocode/core";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
 
 export class StoreError extends Error {
@@ -79,7 +85,42 @@ function isoOrNull(value: Date | string | number | null): string | null {
 }
 
 function asStatus(value: string): CardStatus {
-  return (CARD_STATUSES as readonly string[]).includes(value) ? (value as CardStatus) : "backlog";
+  return value.trim() || "backlog";
+}
+
+function asOrgKind(value: string): OrganizationKind {
+  return value === "organization" ? "organization" : "personal";
+}
+
+function asOrgRole(value: string): OrganizationRole {
+  if (value === "owner" || value === "admin") return value;
+  return "member";
+}
+
+const INVITE_WORDS = [
+  "amber",
+  "cedar",
+  "coral",
+  "delta",
+  "ember",
+  "falcon",
+  "harbor",
+  "ivory",
+  "jade",
+  "maple",
+  "nova",
+  "olive",
+  "pine",
+  "quartz",
+  "river",
+  "summit",
+];
+
+export function createInviteCode(): string {
+  const left = INVITE_WORDS[Math.floor(Math.random() * INVITE_WORDS.length)] ?? "amber";
+  const right = INVITE_WORDS[Math.floor(Math.random() * INVITE_WORDS.length)] ?? "cedar";
+  const suffix = Math.floor(Math.random() * 90 + 10).toString();
+  return `${left}-${right}-${suffix}`;
 }
 
 function asKind(value: string): RoomKind {
@@ -149,9 +190,12 @@ export class Store {
     return (this.handle.dialect === "sqlite" ? sqliteSchema : postgresSchema) as Tables;
   }
 
-  async listProjects(): Promise<Project[]> {
+  async listProjects(organizationId?: string): Promise<Project[]> {
     const { projects } = this.t();
-    const rows = await many<typeof projects.$inferSelect>(this.dialect, this.db.select().from(projects).orderBy(asc(projects.createdAt)));
+    const query = organizationId
+      ? this.db.select().from(projects).where(eq(projects.organizationId, organizationId)).orderBy(asc(projects.createdAt))
+      : this.db.select().from(projects).orderBy(asc(projects.createdAt));
+    const rows = await many<typeof projects.$inferSelect>(this.dialect, query);
     return rows.map((row) => this.toProject(row));
   }
 
@@ -161,7 +205,7 @@ export class Store {
     return row ? this.toProject(row) : null;
   }
 
-  async createProject(input: CreateProjectInput): Promise<Project> {
+  async createProject(input: CreateProjectInput, organizationId?: string | null): Promise<Project> {
     const { projects } = this.t();
     const now = new Date();
     const id = createId("prj");
@@ -170,7 +214,7 @@ export class Store {
         this.dialect,
         this.db.insert(projects).values({
           id,
-          organizationId: null,
+          organizationId: organizationId ?? null,
           name: input.name,
           slug: input.slug ?? slugify(input.name),
           description: input.description ?? "",
@@ -186,6 +230,7 @@ export class Store {
       if (isUniqueViolation(error)) throw new StoreError(409, "conflict", "A project with that slug already exists.");
       throw error;
     }
+    await this.ensureDefaultWorkflow(id);
     const project = await this.getProject(id);
     if (!project) throw new Error("Project insert failed");
     return project;
@@ -232,6 +277,7 @@ export class Store {
 
   async createCard(input: CreateCardInput): Promise<Card> {
     if (!(await this.getProject(input.projectId))) throw new StoreError(404, "not_found", "Project not found.");
+    const status = await this.requireColumnKey(input.projectId, input.status ?? "backlog");
     const now = new Date();
     const cardId = createId("crd");
     const roomId = createId("rom");
@@ -246,7 +292,7 @@ export class Store {
           roomId,
           title: input.title,
           body: input.body ?? "",
-          status: input.status ?? "backlog",
+          status,
           externalKey: null,
           branchName: plan.branchName,
           worktreePath: plan.worktreePath,
@@ -268,6 +314,7 @@ export class Store {
           title: input.title,
           cardId,
           participantIds: this.jsonValue([LOCAL_PARTICIPANT]),
+          workingDir: null,
           createdAt: now,
           updatedAt: now,
         }),
@@ -281,6 +328,7 @@ export class Store {
   async updateCard(id: string, patch: UpdateCardInput): Promise<Card> {
     const existing = await this.getCard(id);
     if (!existing) throw new StoreError(404, "not_found", "Card not found.");
+    const status = patch.status ? await this.requireColumnKey(existing.projectId, patch.status) : existing.status;
     const { cards, rooms } = this.t();
     await run(
       this.dialect,
@@ -289,7 +337,7 @@ export class Store {
         .set({
           title: patch.title ?? existing.title,
           body: patch.body ?? existing.body,
-          status: patch.status ?? existing.status,
+          status,
           externalKey: patch.externalKey === undefined ? existing.externalKey : patch.externalKey,
           pullRequestUrl: patch.pullRequestUrl === undefined ? existing.pullRequestUrl : patch.pullRequestUrl,
           pullRequestNumber: patch.pullRequestNumber === undefined ? existing.pullRequestNumber : patch.pullRequestNumber,
@@ -312,12 +360,14 @@ export class Store {
     const project = await this.getProject(projectId);
     if (!project) throw new StoreError(404, "not_found", "Project not found.");
     const items = await this.listCards(projectId);
+    const workflow = await this.listWorkflow(projectId);
     return {
       project,
-      columns: CARD_STATUSES.map((status) => ({
-        id: status,
-        title: CARD_STATUS_LABELS[status],
-        cards: items.filter((card) => card.status === status),
+      columns: workflow.map((column) => ({
+        id: column.key,
+        title: column.label,
+        color: column.color,
+        cards: items.filter((card) => card.status === column.key),
       })),
     };
   }
@@ -360,6 +410,7 @@ export class Store {
         title: input.title,
         cardId: null,
         participantIds: this.jsonValue([LOCAL_PARTICIPANT]),
+        workingDir: input.workingDir?.trim() ? input.workingDir.trim() : null,
         createdAt: now,
         updatedAt: now,
       }),
@@ -367,6 +418,50 @@ export class Store {
     const room = await this.getRoom(id);
     if (!room) throw new Error("Room insert failed");
     return room;
+  }
+
+  async updateRoom(id: string, patch: UpdateRoomInput): Promise<Room> {
+    const existing = await this.getRoom(id);
+    if (!existing) throw new StoreError(404, "not_found", "Room not found.");
+    const { rooms } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .update(rooms)
+        .set({
+          title: patch.title ?? existing.title,
+          workingDir: patch.workingDir === undefined ? existing.workingDir : patch.workingDir?.trim() ? patch.workingDir.trim() : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, id)),
+    );
+    const room = await this.getRoom(id);
+    if (!room) throw new Error("Room update failed");
+    return room;
+  }
+
+  async deleteRoom(id: string): Promise<void> {
+    const existing = await this.getRoom(id);
+    if (!existing) throw new StoreError(404, "not_found", "Room not found.");
+    const { rooms, messages, agentRuns, guardrailEvents, reviewComments, approvalRequests, cards } = this.t();
+    const runs = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db.select().from(agentRuns).where(eq(agentRuns.roomId, id)),
+    );
+    for (const runRow of runs) {
+      await run(this.dialect, this.db.delete(guardrailEvents).where(eq(guardrailEvents.agentRunId, runRow.id)));
+    }
+    await run(this.dialect, this.db.delete(reviewComments).where(eq(reviewComments.roomId, id)));
+    await run(this.dialect, this.db.delete(approvalRequests).where(eq(approvalRequests.roomId, id)));
+    await run(this.dialect, this.db.delete(messages).where(eq(messages.roomId, id)));
+    await run(this.dialect, this.db.delete(agentRuns).where(eq(agentRuns.roomId, id)));
+    if (existing.cardId) {
+      await run(this.dialect, this.db.delete(reviewComments).where(eq(reviewComments.cardId, existing.cardId)));
+      await run(this.dialect, this.db.delete(approvalRequests).where(eq(approvalRequests.cardId, existing.cardId)));
+      await run(this.dialect, this.db.update(rooms).set({ cardId: null }).where(eq(rooms.id, id)));
+      await run(this.dialect, this.db.delete(cards).where(eq(cards.id, existing.cardId)));
+    }
+    await run(this.dialect, this.db.delete(rooms).where(eq(rooms.id, id)));
   }
 
   async promoteRoom(roomId: string, input: PromoteRoomInput): Promise<{ card: Card; room: Room }> {
@@ -377,6 +472,7 @@ export class Store {
     const cardId = createId("crd");
     const title = input.title ?? existing.title;
     const plan = planWorktree(cardId, title);
+    const status = await this.requireColumnKey(existing.projectId, input.status ?? "backlog");
     const { cards, rooms } = this.t();
     await this.transaction(async (tx) => {
       await run(
@@ -387,7 +483,7 @@ export class Store {
           roomId: existing.id,
           title,
           body: "",
-          status: input.status ?? "backlog",
+          status,
           externalKey: null,
           branchName: plan.branchName,
           worktreePath: plan.worktreePath,
@@ -560,27 +656,38 @@ export class Store {
     return rows.map((row) => this.toEvent(row));
   }
 
-  async listProviders(): Promise<Array<ProviderConfig & { encryptedSecret: string | null }>> {
+  async listProviders(organizationId?: string): Promise<Array<ProviderConfig & { encryptedSecret: string | null }>> {
     const { providerConfigs } = this.t();
-    const rows = await many<typeof providerConfigs.$inferSelect>(
-      this.dialect,
-      this.db.select().from(providerConfigs).orderBy(asc(providerConfigs.kind)),
-    );
+    const query = organizationId
+      ? this.db.select().from(providerConfigs).where(eq(providerConfigs.organizationId, organizationId)).orderBy(asc(providerConfigs.kind))
+      : this.db.select().from(providerConfigs).orderBy(asc(providerConfigs.kind));
+    const rows = await many<typeof providerConfigs.$inferSelect>(this.dialect, query);
     return rows.map((row) => ({ ...this.toProvider(row, null), encryptedSecret: row.encryptedSecret }));
   }
 
-  async getProviderByKind(kind: string): Promise<(ProviderConfig & { encryptedSecret: string | null }) | null> {
+  async getProviderByKind(kind: string, organizationId?: string): Promise<(ProviderConfig & { encryptedSecret: string | null }) | null> {
     const { providerConfigs } = this.t();
-    const row = await one<typeof providerConfigs.$inferSelect>(
-      this.dialect,
-      this.db.select().from(providerConfigs).where(eq(providerConfigs.kind, kind)),
-    );
+    const row = organizationId
+      ? await one<typeof providerConfigs.$inferSelect>(
+          this.dialect,
+          this.db
+            .select()
+            .from(providerConfigs)
+            .where(and(eq(providerConfigs.kind, kind), eq(providerConfigs.organizationId, organizationId))),
+        )
+      : await one<typeof providerConfigs.$inferSelect>(
+          this.dialect,
+          this.db.select().from(providerConfigs).where(eq(providerConfigs.kind, kind)),
+        );
     if (!row) return null;
     return { ...this.toProvider(row, null), encryptedSecret: row.encryptedSecret };
   }
 
-  async upsertProvider(input: UpsertProviderInput & { encryptedSecret?: string | null; secretPreview?: string | null }): Promise<ProviderConfig> {
-    const existing = await this.getProviderByKind(input.kind);
+  async upsertProvider(
+    input: UpsertProviderInput & { encryptedSecret?: string | null; secretPreview?: string | null },
+    organizationId?: string | null,
+  ): Promise<ProviderConfig> {
+    const existing = await this.getProviderByKind(input.kind, organizationId ?? undefined);
     const now = new Date();
     const { providerConfigs } = this.t();
     if (!existing) {
@@ -589,6 +696,7 @@ export class Store {
         this.dialect,
         this.db.insert(providerConfigs).values({
           id,
+          organizationId: organizationId ?? null,
           kind: input.kind,
           label: input.label ?? defaultProviderLabel(input.kind),
           enabled: input.enabled ?? true,
@@ -612,10 +720,10 @@ export class Store {
             model: input.model === undefined ? existing.model : input.model,
             updatedAt: now,
           })
-          .where(eq(providerConfigs.kind, input.kind)),
+          .where(eq(providerConfigs.id, existing.id)),
       );
     }
-    const saved = await this.getProviderByKind(input.kind);
+    const saved = await this.getProviderByKind(input.kind, organizationId ?? undefined);
     if (!saved) throw new Error("Provider upsert failed");
     return this.toProvider(
       {
@@ -633,9 +741,12 @@ export class Store {
     );
   }
 
-  async listAgents(): Promise<AgentProfile[]> {
+  async listAgents(organizationId?: string): Promise<AgentProfile[]> {
     const { agents } = this.t();
-    const rows = await many<typeof agents.$inferSelect>(this.dialect, this.db.select().from(agents).orderBy(asc(agents.createdAt)));
+    const query = organizationId
+      ? this.db.select().from(agents).where(eq(agents.organizationId, organizationId)).orderBy(asc(agents.createdAt))
+      : this.db.select().from(agents).orderBy(asc(agents.createdAt));
+    const rows = await many<typeof agents.$inferSelect>(this.dialect, query);
     const profiles: AgentProfile[] = [];
     for (const row of rows) profiles.push(await this.toAgent(row));
     return profiles;
@@ -647,16 +758,24 @@ export class Store {
     return row ? this.toAgent(row) : null;
   }
 
-  async getAgentByHandle(handle: string): Promise<AgentProfile | null> {
+  async getAgentByHandle(handle: string, organizationId?: string): Promise<AgentProfile | null> {
     const { agents } = this.t();
-    const row = await one<typeof agents.$inferSelect>(
-      this.dialect,
-      this.db.select().from(agents).where(eq(agents.handle, normalizeHandle(handle))),
-    );
+    const row = organizationId
+      ? await one<typeof agents.$inferSelect>(
+          this.dialect,
+          this.db
+            .select()
+            .from(agents)
+            .where(and(eq(agents.handle, normalizeHandle(handle)), eq(agents.organizationId, organizationId))),
+        )
+      : await one<typeof agents.$inferSelect>(
+          this.dialect,
+          this.db.select().from(agents).where(eq(agents.handle, normalizeHandle(handle))),
+        );
     return row ? this.toAgent(row) : null;
   }
 
-  async createAgent(input: CreateAgentInput): Promise<AgentProfile> {
+  async createAgent(input: CreateAgentInput, organizationId?: string | null): Promise<AgentProfile> {
     const { agents } = this.t();
     const now = new Date();
     const id = createId("agt");
@@ -665,6 +784,7 @@ export class Store {
         this.dialect,
         this.db.insert(agents).values({
           id,
+          organizationId: organizationId ?? null,
           name: input.name,
           handle: normalizeHandle(input.handle),
           provider: input.provider,
@@ -779,7 +899,9 @@ export class Store {
     await run(this.dialect, this.db.delete(agentEnvVars).where(and(eq(agentEnvVars.agentId, agentId), eq(agentEnvVars.key, key))));
   }
 
-  async insertMemory(input: CreateMemoryInput & { agentId: string | null; embedding: number[] }): Promise<AgentMemory> {
+  async insertMemory(
+    input: CreateMemoryInput & { agentId: string | null; embedding: number[]; organizationId?: string | null },
+  ): Promise<AgentMemory> {
     const { agentMemories } = this.t();
     const now = new Date();
     const id = createId("mem");
@@ -787,6 +909,7 @@ export class Store {
       this.dialect,
       this.db.insert(agentMemories).values({
         id,
+        organizationId: input.organizationId ?? null,
         agentId: input.agentId,
         projectId: input.projectId ?? null,
         scope: input.scope ?? (input.agentId ? "agent" : "project"),
@@ -837,9 +960,12 @@ export class Store {
       .map((row) => this.toMemory(row));
   }
 
-  async listMemoryRows(): Promise<Array<AgentMemory & { embedding: number[] }>> {
+  async listMemoryRows(organizationId?: string): Promise<Array<AgentMemory & { embedding: number[] }>> {
     const { agentMemories } = this.t();
-    const rows = await many<typeof agentMemories.$inferSelect>(this.dialect, this.db.select().from(agentMemories));
+    const query = organizationId
+      ? this.db.select().from(agentMemories).where(eq(agentMemories.organizationId, organizationId))
+      : this.db.select().from(agentMemories);
+    const rows = await many<typeof agentMemories.$inferSelect>(this.dialect, query);
     return rows.map((row) => ({ ...this.toMemory(row), embedding: asJson<number[]>(row.embedding, []) }));
   }
 
@@ -923,9 +1049,12 @@ export class Store {
     return row ? this.toCard(row) : null;
   }
 
-  async getSettings(): Promise<AppSettings> {
+  async getSettings(organizationId = ""): Promise<AppSettings> {
     const { appSettings } = this.t();
-    const rows = await many<typeof appSettings.$inferSelect>(this.dialect, this.db.select().from(appSettings));
+    const rows = await many<typeof appSettings.$inferSelect>(
+      this.dialect,
+      this.db.select().from(appSettings).where(eq(appSettings.organizationId, organizationId)),
+    );
     const map = new Map(rows.map((row) => [row.key, row.value]));
     return {
       controlPlaneUrl: map.get("controlPlaneUrl") ?? "http://127.0.0.1:8787",
@@ -936,25 +1065,34 @@ export class Store {
     };
   }
 
-  async updateSettings(patch: UpdateSettingsInput): Promise<AppSettings> {
-    const current = await this.getSettings();
+  async updateSettings(patch: UpdateSettingsInput, organizationId = ""): Promise<AppSettings> {
+    const current = await this.getSettings(organizationId);
     const next = { ...current, ...patch };
-    await this.setSetting("controlPlaneUrl", next.controlPlaneUrl);
-    await this.setSetting("embeddingProvider", next.embeddingProvider);
-    if (next.embeddingModel) await this.setSetting("embeddingModel", next.embeddingModel);
-    if (next.ollamaBaseUrl) await this.setSetting("ollamaBaseUrl", next.ollamaBaseUrl);
-    return this.getSettings();
+    await this.setSetting("controlPlaneUrl", next.controlPlaneUrl, organizationId);
+    await this.setSetting("embeddingProvider", next.embeddingProvider, organizationId);
+    if (next.embeddingModel) await this.setSetting("embeddingModel", next.embeddingModel, organizationId);
+    if (next.ollamaBaseUrl) await this.setSetting("ollamaBaseUrl", next.ollamaBaseUrl, organizationId);
+    return this.getSettings(organizationId);
   }
 
-  private async setSetting(key: string, value: string): Promise<void> {
+  private async setSetting(key: string, value: string, organizationId = ""): Promise<void> {
     const { appSettings } = this.t();
-    const existing = await one<typeof appSettings.$inferSelect>(this.dialect, this.db.select().from(appSettings).where(eq(appSettings.key, key)));
+    const existing = await one<typeof appSettings.$inferSelect>(
+      this.dialect,
+      this.db.select().from(appSettings).where(and(eq(appSettings.organizationId, organizationId), eq(appSettings.key, key))),
+    );
     const now = new Date();
     if (existing) {
-      await run(this.dialect, this.db.update(appSettings).set({ value, updatedAt: now }).where(eq(appSettings.key, key)));
+      await run(
+        this.dialect,
+        this.db
+          .update(appSettings)
+          .set({ value, updatedAt: now })
+          .where(and(eq(appSettings.organizationId, organizationId), eq(appSettings.key, key))),
+      );
       return;
     }
-    await run(this.dialect, this.db.insert(appSettings).values({ key, value, updatedAt: now }));
+    await run(this.dialect, this.db.insert(appSettings).values({ organizationId, key, value, updatedAt: now }));
   }
 
   async listUsers(): Promise<UserAccount[]> {
@@ -1345,6 +1483,304 @@ export class Store {
     return updated;
   }
 
+  async ensureDefaultWorkflow(projectId: string): Promise<void> {
+    const { boardColumns } = this.t();
+    const existing = await many<typeof boardColumns.$inferSelect>(
+      this.dialect,
+      this.db.select().from(boardColumns).where(eq(boardColumns.projectId, projectId)),
+    );
+    if (existing.length > 0) return;
+    const now = new Date();
+    for (const [index, column] of DEFAULT_BOARD_COLUMNS.entries()) {
+      await run(
+        this.dialect,
+        this.db.insert(boardColumns).values({
+          id: createId("bcl"),
+          projectId,
+          key: column.key,
+          label: column.label,
+          position: index,
+          color: column.color,
+          createdAt: now,
+        }),
+      );
+    }
+  }
+
+  async listWorkflow(projectId: string): Promise<WorkflowColumn[]> {
+    if (await this.getProject(projectId)) await this.ensureDefaultWorkflow(projectId);
+    const { boardColumns } = this.t();
+    const rows = await many<typeof boardColumns.$inferSelect>(
+      this.dialect,
+      this.db.select().from(boardColumns).where(eq(boardColumns.projectId, projectId)).orderBy(asc(boardColumns.position)),
+    );
+    return rows.map((row) => this.toWorkflow(row));
+  }
+
+  async requireColumnKey(projectId: string, key: string): Promise<string> {
+    const columns = await this.listWorkflow(projectId);
+    if (columns.some((column) => column.key === key)) return key;
+    throw new StoreError(400, "invalid", "Unknown board status.");
+  }
+
+  async saveWorkflow(projectId: string, input: UpdateWorkflowInput): Promise<WorkflowColumn[]> {
+    if (!(await this.getProject(projectId))) throw new StoreError(404, "not_found", "Project not found.");
+    const keys = input.columns.map((column) => column.key);
+    if (new Set(keys).size !== keys.length) throw new StoreError(400, "invalid", "Column keys must be unique.");
+    const existing = await this.listWorkflow(projectId);
+    const remaining = new Set(keys);
+    const fallback = keys[0];
+    if (!fallback) throw new StoreError(400, "invalid", "A board needs at least one column.");
+    const { boardColumns, cards } = this.t();
+    const now = new Date();
+    for (const column of existing) {
+      if (!remaining.has(column.key)) {
+        await run(
+          this.dialect,
+          this.db.update(cards).set({ status: fallback, updatedAt: now }).where(and(eq(cards.projectId, projectId), eq(cards.status, column.key))),
+        );
+        await run(this.dialect, this.db.delete(boardColumns).where(eq(boardColumns.id, column.id)));
+      }
+    }
+    for (const [index, column] of input.columns.entries()) {
+      const current = existing.find((item) => item.key === column.key || (column.id && item.id === column.id));
+      if (current) {
+        await run(
+          this.dialect,
+          this.db
+            .update(boardColumns)
+            .set({
+              key: column.key,
+              label: column.label,
+              position: index,
+              color: column.color === undefined ? current.color : column.color,
+            })
+            .where(eq(boardColumns.id, current.id)),
+        );
+        if (current.key !== column.key) {
+          await run(
+            this.dialect,
+            this.db.update(cards).set({ status: column.key, updatedAt: now }).where(and(eq(cards.projectId, projectId), eq(cards.status, current.key))),
+          );
+        }
+      } else {
+        await run(
+          this.dialect,
+          this.db.insert(boardColumns).values({
+            id: column.id ?? createId("bcl"),
+            projectId,
+            key: column.key,
+            label: column.label,
+            position: index,
+            color: column.color ?? null,
+            createdAt: now,
+          }),
+        );
+      }
+    }
+    return this.listWorkflow(projectId);
+  }
+
+  async listOrganizationsForUser(userId: string): Promise<Organization[]> {
+    const { organizationMembers, organizations } = this.t();
+    const memberships = await many<typeof organizationMembers.$inferSelect>(
+      this.dialect,
+      this.db.select().from(organizationMembers).where(eq(organizationMembers.userId, userId)),
+    );
+    const result: Organization[] = [];
+    for (const membership of memberships) {
+      const org = await this.getOrganization(membership.organizationId);
+      if (!org) continue;
+      const members = await this.listOrganizationMemberRows(org.id);
+      const role = asOrgRole(membership.role);
+      result.push({
+        ...org,
+        memberCount: members.length,
+        role,
+        inviteCode: role === "owner" || role === "admin" ? org.inviteCode : null,
+      });
+    }
+    return result.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+
+  async getOrganization(id: string): Promise<Omit<Organization, "memberCount" | "role"> | null> {
+    const { organizations } = this.t();
+    const row = await one<typeof organizations.$inferSelect>(
+      this.dialect,
+      this.db.select().from(organizations).where(eq(organizations.id, id)),
+    );
+    return row ? this.toOrganization(row) : null;
+  }
+
+  async getOrganizationByName(name: string): Promise<Omit<Organization, "memberCount" | "role"> | null> {
+    const { organizations } = this.t();
+    const rows = await many<typeof organizations.$inferSelect>(this.dialect, this.db.select().from(organizations));
+    const wanted = name.trim().toLowerCase();
+    const row = rows.find((item) => item.name.trim().toLowerCase() === wanted && item.kind === "organization");
+    return row ? this.toOrganization(row) : null;
+  }
+
+  async getOrganizationMember(organizationId: string, userId: string): Promise<{ id: string; role: OrganizationRole } | null> {
+    const { organizationMembers } = this.t();
+    const row = await one<typeof organizationMembers.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(organizationMembers)
+        .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.userId, userId))),
+    );
+    if (!row) return null;
+    return { id: row.id, role: asOrgRole(row.role) };
+  }
+
+  async listOrganizationMemberRows(
+    organizationId: string,
+  ): Promise<Array<{ id: string; organizationId: string; userId: string; role: string; createdAt: Date }>> {
+    const { organizationMembers } = this.t();
+    return many(this.dialect, this.db.select().from(organizationMembers).where(eq(organizationMembers.organizationId, organizationId)));
+  }
+
+  async listOrganizationMembers(organizationId: string): Promise<OrganizationMember[]> {
+    const rows = await this.listOrganizationMemberRows(organizationId);
+    const members: OrganizationMember[] = [];
+    for (const row of rows) {
+      const user = await this.getUser(row.userId);
+      members.push({
+        id: row.id,
+        organizationId: row.organizationId,
+        userId: row.userId,
+        role: asOrgRole(row.role),
+        displayName: user?.displayName ?? "Unknown",
+        handle: user?.handle ?? "unknown",
+        email: user?.email ?? "",
+        createdAt: iso(row.createdAt),
+      });
+    }
+    return members;
+  }
+
+  async createOrganization(input: {
+    name: string;
+    kind: OrganizationKind;
+    createdByUserId: string;
+    slug?: string;
+  }): Promise<Omit<Organization, "memberCount" | "role">> {
+    const { organizations, organizationMembers } = this.t();
+    const now = new Date();
+    const id = createId("org");
+    let slug = input.slug ?? slugify(input.name);
+    const existing = await many<typeof organizations.$inferSelect>(this.dialect, this.db.select().from(organizations));
+    if (existing.some((row) => row.slug === slug)) slug = `${slug}-${id.slice(-6)}`;
+    try {
+      await run(
+        this.dialect,
+        this.db.insert(organizations).values({
+          id,
+          name: input.name,
+          slug,
+          kind: input.kind,
+          inviteCode: createInviteCode(),
+          createdByUserId: input.createdByUserId,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new StoreError(409, "conflict", "An organization with that slug already exists.");
+      throw error;
+    }
+    await run(
+      this.dialect,
+      this.db.insert(organizationMembers).values({
+        id: createId("omb"),
+        organizationId: id,
+        userId: input.createdByUserId,
+        role: "owner",
+        createdAt: now,
+      }),
+    );
+    const created = await this.getOrganization(id);
+    if (!created) throw new Error("Organization insert failed");
+    return created;
+  }
+
+  async addOrganizationMember(organizationId: string, userId: string, role: OrganizationRole = "member"): Promise<void> {
+    const existing = await this.getOrganizationMember(organizationId, userId);
+    if (existing) return;
+    const { organizationMembers } = this.t();
+    await run(
+      this.dialect,
+      this.db.insert(organizationMembers).values({
+        id: createId("omb"),
+        organizationId,
+        userId,
+        role,
+        createdAt: new Date(),
+      }),
+    );
+  }
+
+  async regenerateInviteCode(organizationId: string): Promise<string> {
+    const existing = await this.getOrganization(organizationId);
+    if (!existing) throw new StoreError(404, "not_found", "Organization not found.");
+    const inviteCode = createInviteCode();
+    const { organizations } = this.t();
+    await run(
+      this.dialect,
+      this.db.update(organizations).set({ inviteCode, updatedAt: new Date() }).where(eq(organizations.id, organizationId)),
+    );
+    return inviteCode;
+  }
+
+  async setActiveOrganization(userId: string, organizationId: string): Promise<void> {
+    const { users } = this.t();
+    await run(
+      this.dialect,
+      this.db.update(users).set({ activeOrganizationId: organizationId, updatedAt: new Date() }).where(eq(users.id, userId)),
+    );
+  }
+
+  async ensurePersonalOrganization(user: UserAccount): Promise<Omit<Organization, "memberCount" | "role">> {
+    const memberships = await this.listOrganizationsForUser(user.id);
+    const personal = memberships.find((org) => org.kind === "personal" && org.createdByUserId === user.id);
+    if (personal) {
+      if (!user.activeOrganizationId) await this.setActiveOrganization(user.id, personal.id);
+      return personal;
+    }
+    const created = await this.createOrganization({
+      name: user.id === "local" ? "Personal" : `${user.displayName}'s workspace`,
+      kind: "personal",
+      createdByUserId: user.id,
+      slug: user.id === "local" ? "personal-local" : `personal-${user.handle}`,
+    });
+    if (!user.activeOrganizationId) await this.setActiveOrganization(user.id, created.id);
+    return created;
+  }
+
+  async backfillOrganization(organizationId: string): Promise<void> {
+    const { projects, agents, providerConfigs, agentMemories, appSettings } = this.t();
+    await run(this.dialect, this.db.update(projects).set({ organizationId }).where(isNull(projects.organizationId)));
+    await run(this.dialect, this.db.update(agents).set({ organizationId }).where(isNull(agents.organizationId)));
+    await run(this.dialect, this.db.update(providerConfigs).set({ organizationId }).where(isNull(providerConfigs.organizationId)));
+    await run(this.dialect, this.db.update(agentMemories).set({ organizationId }).where(isNull(agentMemories.organizationId)));
+    const settings = await many<typeof appSettings.$inferSelect>(
+      this.dialect,
+      this.db.select().from(appSettings).where(eq(appSettings.organizationId, "")),
+    );
+    for (const row of settings) {
+      await run(
+        this.dialect,
+        this.db
+          .update(appSettings)
+          .set({ organizationId })
+          .where(and(eq(appSettings.organizationId, ""), eq(appSettings.key, row.key))),
+      );
+    }
+    for (const project of await this.listProjects(organizationId)) {
+      await this.ensureDefaultWorkflow(project.id);
+    }
+  }
+
   private jsonValue(value: unknown): never {
     if (this.dialect === "sqlite") return JSON.stringify(value) as never;
     return value as never;
@@ -1406,6 +1842,7 @@ export class Store {
       title: row.title,
       cardId: row.cardId,
       participantIds: asJson<string[]>(row.participantIds, []),
+      workingDir: row.workingDir ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };
@@ -1490,6 +1927,7 @@ export class Store {
     const envVars = await this.listEnvVars(row.id);
     return {
       id: row.id,
+      organizationId: row.organizationId ?? null,
       name: row.name,
       handle: row.handle,
       provider: row.provider,
@@ -1504,6 +1942,7 @@ export class Store {
   private toMemory(row: Tables["agentMemories"]["$inferSelect"]): AgentMemory {
     return {
       id: row.id,
+      organizationId: row.organizationId ?? null,
       agentId: row.agentId,
       projectId: row.projectId,
       scope: asScope(row.scope),
@@ -1541,8 +1980,34 @@ export class Store {
       handle: row.handle,
       displayName: row.displayName,
       role: row.role === "owner" ? "owner" : "member",
+      activeOrganizationId: row.activeOrganizationId ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private toOrganization(row: Tables["organizations"]["$inferSelect"]): Omit<Organization, "memberCount" | "role"> {
+    return {
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      kind: asOrgKind(row.kind),
+      inviteCode: row.inviteCode,
+      createdByUserId: row.createdByUserId,
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private toWorkflow(row: Tables["boardColumns"]["$inferSelect"]): WorkflowColumn {
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      key: row.key,
+      label: row.label,
+      position: row.position,
+      color: row.color ?? null,
+      createdAt: iso(row.createdAt),
     };
   }
 

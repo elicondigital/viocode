@@ -1,12 +1,20 @@
 export const CARD_STATUSES = ["backlog", "in_progress", "review", "done"] as const;
-export type CardStatus = (typeof CARD_STATUSES)[number];
+export type DefaultCardStatus = (typeof CARD_STATUSES)[number];
+export type CardStatus = string;
 
-export const CARD_STATUS_LABELS: Record<CardStatus, string> = {
+export const CARD_STATUS_LABELS: Record<DefaultCardStatus, string> = {
   backlog: "Backlog",
   in_progress: "In Progress",
   review: "Review",
   done: "Done",
 };
+
+export const DEFAULT_BOARD_COLUMNS: Array<{ key: DefaultCardStatus; label: string; color: string }> = [
+  { key: "backlog", label: "Backlog", color: "muted" },
+  { key: "in_progress", label: "In Progress", color: "info" },
+  { key: "review", label: "Review", color: "hold" },
+  { key: "done", label: "Done", color: "ok" },
+];
 
 export const ROOM_KINDS = ["card", "channel", "dm"] as const;
 export type RoomKind = (typeof ROOM_KINDS)[number];
@@ -70,6 +78,7 @@ export interface Room {
   title: string;
   cardId: string | null;
   participantIds: string[];
+  workingDir: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -118,9 +127,20 @@ export interface GuardrailEvent {
   createdAt: string;
 }
 
+export interface WorkflowColumn {
+  id: string;
+  projectId: string;
+  key: string;
+  label: string;
+  position: number;
+  color: string | null;
+  createdAt: string;
+}
+
 export interface BoardColumn {
-  id: CardStatus;
+  id: string;
   title: string;
+  color: string | null;
   cards: Card[];
 }
 
@@ -163,6 +183,7 @@ export interface AgentEnvVar {
 
 export interface AgentProfile {
   id: string;
+  organizationId: string | null;
   name: string;
   handle: string;
   provider: string;
@@ -178,6 +199,7 @@ export type MemoryScope = (typeof MEMORY_SCOPES)[number];
 
 export interface AgentMemory {
   id: string;
+  organizationId: string | null;
   agentId: string | null;
   projectId: string | null;
   scope: MemoryScope;
@@ -233,8 +255,39 @@ export interface UserAccount {
   handle: string;
   displayName: string;
   role: UserRole;
+  activeOrganizationId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export const ORGANIZATION_KINDS = ["personal", "organization"] as const;
+export type OrganizationKind = (typeof ORGANIZATION_KINDS)[number];
+
+export const ORGANIZATION_ROLES = ["owner", "admin", "member"] as const;
+export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
+
+export interface Organization {
+  id: string;
+  name: string;
+  slug: string;
+  kind: OrganizationKind;
+  inviteCode: string | null;
+  createdByUserId: string;
+  memberCount: number;
+  role: OrganizationRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationMember {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: OrganizationRole;
+  displayName: string;
+  handle: string;
+  email: string;
+  createdAt: string;
 }
 
 export interface AuthSessionInfo {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AGENT_PROVIDERS } from "./agent.js";
-import { CARD_STATUSES, GIT_PROVIDERS, ISSUE_TRACKERS, MEMORY_SCOPES, PROVIDER_KINDS, ROOM_KINDS } from "./models.js";
+import { GIT_PROVIDERS, ISSUE_TRACKERS, MEMORY_SCOPES, PROVIDER_KINDS, ROOM_KINDS } from "./models.js";
 
 export const createProjectSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -37,14 +37,14 @@ export const createCardSchema = z.object({
   projectId: z.string().trim().min(1),
   title: z.string().trim().min(1).max(200),
   body: z.string().max(20_000).optional(),
-  status: z.enum(CARD_STATUSES).optional(),
+  status: z.string().trim().min(1).max(64).optional(),
 });
 
 export const updateCardSchema = z
   .object({
     title: z.string().trim().min(1).max(200).optional(),
     body: z.string().max(20_000).optional(),
-    status: z.enum(CARD_STATUSES).optional(),
+    status: z.string().trim().min(1).max(64).optional(),
     externalKey: z.string().trim().min(1).max(64).nullable().optional(),
     pullRequestUrl: z.string().trim().url().nullable().optional(),
     pullRequestNumber: z.number().int().positive().nullable().optional(),
@@ -58,11 +58,19 @@ export const createRoomSchema = z.object({
   projectId: z.string().trim().min(1),
   kind: z.enum(["channel", "dm"] as const),
   title: z.string().trim().min(1).max(200),
+  workingDir: z.string().trim().max(1000).nullable().optional(),
 });
+
+export const updateRoomSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200).optional(),
+    workingDir: z.string().trim().max(1000).nullable().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
 
 export const promoteRoomSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
-  status: z.enum(CARD_STATUSES).optional(),
+  status: z.string().trim().min(1).max(64).optional(),
 });
 
 export const createMessageSchema = z.object({
@@ -200,12 +208,42 @@ export const jiraPushCommentSchema = z.object({
   body: z.string().trim().min(1).max(4000),
 });
 
+export const createOrganizationSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+});
+
+export const joinOrganizationSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  code: z.string().trim().min(1).max(80),
+});
+
+export const activateOrganizationSchema = z.object({
+  organizationId: z.string().trim().min(1),
+});
+
+export const workflowColumnSchema = z.object({
+  id: z.string().trim().min(1).optional(),
+  key: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z][a-z0-9_]*$/, "Column keys must be lowercase identifiers."),
+  label: z.string().trim().min(1).max(80),
+  color: z.string().trim().max(40).nullable().optional(),
+});
+
+export const updateWorkflowSchema = z.object({
+  columns: z.array(workflowColumnSchema).min(1).max(20),
+});
+
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 export type UpdateProjectInput = z.infer<typeof updateProjectSchema>;
 export type AttachRepoInput = z.infer<typeof attachRepoSchema>;
 export type CreateCardInput = z.infer<typeof createCardSchema>;
 export type UpdateCardInput = z.infer<typeof updateCardSchema>;
 export type CreateRoomInput = z.infer<typeof createRoomSchema>;
+export type UpdateRoomInput = z.infer<typeof updateRoomSchema>;
 export type PromoteRoomInput = z.infer<typeof promoteRoomSchema>;
 export type CreateMessageInput = z.infer<typeof createMessageSchema>;
 export type CreateAgentInput = z.infer<typeof createAgentSchema>;
@@ -223,3 +261,8 @@ export type UpsertGitIntegrationInput = z.infer<typeof upsertGitIntegrationSchem
 export type UpsertJiraConfigInput = z.infer<typeof upsertJiraConfigSchema>;
 export type ApprovalDecisionInput = z.infer<typeof approvalDecisionSchema>;
 export type JiraPushCommentInput = z.infer<typeof jiraPushCommentSchema>;
+export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;
+export type JoinOrganizationInput = z.infer<typeof joinOrganizationSchema>;
+export type ActivateOrganizationInput = z.infer<typeof activateOrganizationSchema>;
+export type WorkflowColumnInput = z.infer<typeof workflowColumnSchema>;
+export type UpdateWorkflowInput = z.infer<typeof updateWorkflowSchema>;

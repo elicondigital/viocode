@@ -4,7 +4,10 @@ export { POSTGRES_MIGRATE_SQL } from "./migrate.postgres.js";
 export { postgresSchema } from "./schema.postgres.js";
 export {
   sqliteSchema,
+  organizations,
+  organizationMembers,
   projects,
+  boardColumns,
   cards,
   rooms,
   messages,

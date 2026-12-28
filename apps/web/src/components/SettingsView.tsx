@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AppSettings, type ConnectedRunnerInfo, type DetectedCli, type Project, type ProjectGitIntegration, type ProjectJiraConfig, type ProviderConfig } from "../api";
+import { api, type AppSettings, type ConnectedRunnerInfo, type DetectedCli, type Organization, type OrganizationMember, type Project, type ProjectGitIntegration, type ProjectJiraConfig, type ProviderConfig } from "../api";
 
 const PROVIDERS: Array<{ kind: ProviderConfig["kind"]; label: string; secret: boolean }> = [
   { kind: "cli-claude", label: "Claude Code CLI", secret: false },
@@ -10,7 +10,15 @@ const PROVIDERS: Array<{ kind: ProviderConfig["kind"]; label: string; secret: bo
   { kind: "api-openrouter", label: "OpenRouter / OpenAI compatible", secret: true },
 ];
 
-export function SettingsView({ project, onProject }: { project: Project; onProject: (project: Project) => void }) {
+export function SettingsView({
+  project,
+  onProject,
+  onOrganizationsChanged,
+}: {
+  project: Project | null;
+  onProject: (project: Project) => void;
+  onOrganizationsChanged: () => void;
+}) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [detected, setDetected] = useState<DetectedCli[]>([]);
@@ -18,7 +26,7 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
   const [runnerToken, setRunnerToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [controlPlaneUrl, setControlPlaneUrl] = useState(localStorage.getItem("viocode.controlPlaneUrl") ?? "http://127.0.0.1:8787");
-  const [repoPath, setRepoPath] = useState(project.repoRoot ?? "");
+  const [repoPath, setRepoPath] = useState(project?.repoRoot ?? "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -55,8 +63,8 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
       api<AppSettings>("/api/settings"),
       api<ProviderConfig[]>("/api/providers"),
       api<DetectedCli[]>("/api/providers/detect"),
-      api<ProjectGitIntegration | null>(`/api/projects/${project.id}/git`),
-      api<ProjectJiraConfig | null>(`/api/projects/${project.id}/jira`),
+      project ? api<ProjectGitIntegration | null>(`/api/projects/${project.id}/git`) : Promise.resolve(null),
+      project ? api<ProjectJiraConfig | null>(`/api/projects/${project.id}/jira`) : Promise.resolve(null),
       api<ConnectedRunnerInfo[]>("/api/runners"),
       storedToken
         ? Promise.resolve({ token: storedToken })
@@ -103,7 +111,7 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
 
   useEffect(() => {
     void load().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load settings"));
-  }, [project.id]);
+  }, [project?.id]);
 
   async function saveControlPlane() {
     localStorage.setItem("viocode.controlPlaneUrl", controlPlaneUrl);
@@ -158,6 +166,7 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
   }
 
   async function attachRepo() {
+    if (!project) return;
     const picked = repoPath.trim();
     if (!picked) return;
     const updated = await api<Project>(`/api/projects/${project.id}/attach-repo`, {
@@ -177,6 +186,7 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
       {notice ? <p className="mt-2 text-sm text-ok">{notice}</p> : null}
 
       <div className="mt-6 max-w-2xl space-y-6">
+        <OrganizationsPanel onChanged={onOrganizationsChanged} onError={setError} onNotice={setNotice} />
         <section className="rounded border border-line bg-panel p-4">
           <h2 className="text-sm font-medium">Control plane URL</h2>
           <p className="mt-1 text-xs text-muted">Point this browser at localhost or a self-hosted Viocode server. The UI is a web app, including on mobile.</p>
@@ -323,7 +333,8 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
             </label>
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                if (!project) return;
                 void api<ProjectGitIntegration>(`/api/projects/${project.id}/git`, {
                   method: "PUT",
                   body: JSON.stringify({
@@ -343,8 +354,8 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
                     setNotice("Git integration saved.");
                     onProject({ ...project, gitProvider: saved.provider });
                   })
-                  .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save Git settings"))
-              }
+                  .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save Git settings"));
+              }}
               className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink"
             >
               Save Git integration
@@ -424,7 +435,8 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  if (!project) return;
                   void api<ProjectJiraConfig>(`/api/projects/${project.id}/jira`, {
                     method: "PUT",
                     body: JSON.stringify({
@@ -452,19 +464,20 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
                       setNotice("Jira settings saved.");
                       onProject({ ...project, issueTracker: saved.enabled ? "jira" : project.issueTracker });
                     })
-                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save Jira settings"))
-                }
+                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save Jira settings"));
+                }}
                 className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink"
               >
                 Save Jira
               </button>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  if (!project) return;
                   void api(`/api/projects/${project.id}/sync`, { method: "POST" })
                     .then(() => setNotice("Jira sync finished."))
-                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
-                }
+                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"));
+                }}
                 className="rounded border border-signal px-3 py-2 text-sm text-signal"
               >
                 Sync Now
@@ -503,6 +516,148 @@ export function SettingsView({ project, onProject }: { project: Project; onProje
           </div>
         </section>
       </div>
+    </section>
+  );
+}
+
+function OrganizationsPanel({
+  onChanged,
+  onError,
+  onNotice,
+}: {
+  onChanged: () => void;
+  onError: (message: string | null) => void;
+  onNotice: (message: string | null) => void;
+}) {
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [members, setMembers] = useState<OrganizationMember[]>([]);
+  const [name, setName] = useState("");
+  const [joinName, setJoinName] = useState("");
+  const [joinCode, setJoinCode] = useState("");
+  const selected = organizations.find((org) => org.id === selectedId) ?? organizations.find((org) => org.kind === "organization") ?? organizations[0] ?? null;
+
+  async function load(preferredId?: string) {
+    const rows = await api<Organization[]>("/api/organizations");
+    setOrganizations(rows);
+    const wanted = preferredId ?? selectedId;
+    const next = rows.find((org) => org.id === wanted) ?? rows.find((org) => org.kind !== "personal") ?? rows[0];
+    if (next) {
+      setSelectedId(next.id);
+      setMembers(await api<OrganizationMember[]>(`/api/organizations/${next.id}/members`));
+    }
+  }
+
+  useEffect(() => {
+    void load().catch((reason: unknown) => onError(reason instanceof Error ? reason.message : "Could not load organizations"));
+  }, []);
+
+  return (
+    <section className="rounded border border-line bg-panel p-4">
+      <h2 className="text-sm font-medium">Organizations</h2>
+      <p className="mt-1 text-xs text-muted">Create a shared workspace, invite members with a code, or join an organization by name and invite code.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {organizations.map((org) => (
+          <button
+            key={org.id}
+            type="button"
+            onClick={() => {
+              setSelectedId(org.id);
+              void api<OrganizationMember[]>(`/api/organizations/${org.id}/members`).then(setMembers);
+            }}
+            className={`rounded border px-2 py-1 text-xs ${selected?.id === org.id ? "border-signal text-signal" : "border-line text-muted"}`}
+          >
+            {org.kind === "personal" ? "Personal" : org.name}
+          </button>
+        ))}
+      </div>
+      {selected ? (
+        <div className="mt-3 space-y-2 text-sm">
+          <div>
+            {selected.name} · {selected.memberCount} member{selected.memberCount === 1 ? "" : "s"}
+          </div>
+          {selected.kind !== "personal" && selected.inviteCode ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-xs">{selected.inviteCode}</span>
+              <button
+                type="button"
+                className="text-xs text-signal"
+                onClick={() => {
+                  void navigator.clipboard.writeText(selected.inviteCode ?? "");
+                  onNotice("Invite code copied.");
+                }}
+              >
+                Copy invite code
+              </button>
+              {selected.role === "owner" || selected.role === "admin" ? (
+                <button
+                  type="button"
+                  className="text-xs text-signal"
+                  onClick={() =>
+                    void api<{ inviteCode: string }>(`/api/organizations/${selected.id}/invite-code`, { method: "POST" })
+                      .then(async () => {
+                        await load();
+                        onChanged();
+                        onNotice("Invite code regenerated.");
+                      })
+                      .catch((reason: unknown) => onError(reason instanceof Error ? reason.message : "Could not regenerate the invite code"))
+                  }
+                >
+                  Regenerate
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <ul className="space-y-1">
+            {members.map((member) => (
+              <li key={member.id} className="font-mono text-xs text-muted">
+                {member.displayName} @{member.handle} · {member.role}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <form
+        className="mt-4 flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void api<Organization>("/api/organizations", { method: "POST", body: JSON.stringify({ name }) })
+            .then(async (created) => {
+              setName("");
+              setSelectedId(created.id);
+              await load(created.id);
+              onChanged();
+              onNotice("Organization created.");
+            })
+            .catch((reason: unknown) => onError(reason instanceof Error ? reason.message : "Could not create the organization"));
+        }}
+      >
+        <input value={name} onChange={(event) => setName(event.target.value)} placeholder="New organization name" className="min-w-0 flex-1 rounded border border-line bg-ink px-3 py-2 text-sm" />
+        <button type="submit" className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink">
+          Create
+        </button>
+      </form>
+      <form
+        className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void api("/api/organizations/join", { method: "POST", body: JSON.stringify({ name: joinName, code: joinCode }) })
+            .then(async () => {
+              setJoinName("");
+              setJoinCode("");
+              await load();
+              onChanged();
+              onNotice("Joined organization.");
+            })
+            .catch((reason: unknown) => onError(reason instanceof Error ? reason.message : "Could not join the organization"));
+        }}
+      >
+        <input value={joinName} onChange={(event) => setJoinName(event.target.value)} placeholder="Organization name" aria-label="Organization name" className="rounded border border-line bg-ink px-3 py-2 text-sm" />
+        <input value={joinCode} onChange={(event) => setJoinCode(event.target.value)} placeholder="Invite code" aria-label="Invite code" className="rounded border border-line bg-ink px-3 py-2 text-sm" />
+        <button type="submit" className="rounded border border-signal px-3 py-2 text-sm text-signal">
+          Join organization
+        </button>
+      </form>
     </section>
   );
 }

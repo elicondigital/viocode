@@ -3,45 +3,62 @@ import type { Store } from "./store.js";
 
 export async function seedIfEmpty(store: Store, repoRoot: string | null): Promise<void> {
   const local = await ensureLocalUser(store);
-  if ((await store.listProjects()).length > 0) {
-    for (const project of await store.listProjects()) {
+  const personal = await store.ensurePersonalOrganization(local);
+  await store.backfillOrganization(personal.id);
+  if ((await store.listProjects(personal.id)).length > 0) {
+    for (const project of await store.listProjects(personal.id)) {
       await store.addProjectMember(project.id, local.id, "owner");
     }
     return;
   }
-  const project = await store.createProject({
-    name: "Viocode",
-    slug: "viocode",
-    description: "Local workspace for the Viocode factory.",
-    repoRoot,
-    issueTracker: "native",
-  });
+  const project = await store.createProject(
+    {
+      name: "Viocode",
+      slug: "viocode",
+      description: "Local workspace for the Viocode factory.",
+      repoRoot,
+      issueTracker: "native",
+    },
+    personal.id,
+  );
   await store.addProjectMember(project.id, local.id, "owner");
 
-  await store.createAgent({
-    name: "Mock",
-    handle: "mock",
-    provider: "mock",
-    instructions: "You are the built-in Viocode mock agent. Keep replies short and never touch secrets.",
-  });
-  await store.createAgent({
-    name: "Claude",
-    handle: "claude",
-    provider: "cli-claude",
-    instructions: "You are a careful coding agent. Follow guardrails.yaml and keep diffs small.",
-  });
-  await store.createAgent({
-    name: "Codex",
-    handle: "codex",
-    provider: "cli-codex",
-    instructions: "You are a coding agent running through the Codex CLI.",
-  });
-  await store.createAgent({
-    name: "OpenCode",
-    handle: "opencode",
-    provider: "cli-opencode",
-    instructions: "You are a coding agent running through the OpenCode CLI.",
-  });
+  await store.createAgent(
+    {
+      name: "Mock",
+      handle: "mock",
+      provider: "mock",
+      instructions: "You are the built-in Viocode mock agent. Keep replies short and never touch secrets.",
+    },
+    personal.id,
+  );
+  await store.createAgent(
+    {
+      name: "Claude",
+      handle: "claude",
+      provider: "cli-claude",
+      instructions: "You are a careful coding agent. Follow guardrails.yaml and keep diffs small.",
+    },
+    personal.id,
+  );
+  await store.createAgent(
+    {
+      name: "Codex",
+      handle: "codex",
+      provider: "cli-codex",
+      instructions: "You are a coding agent running through the Codex CLI.",
+    },
+    personal.id,
+  );
+  await store.createAgent(
+    {
+      name: "OpenCode",
+      handle: "opencode",
+      provider: "cli-opencode",
+      instructions: "You are a coding agent running through the OpenCode CLI.",
+    },
+    personal.id,
+  );
 
   const factory = await store.createCard({
     projectId: project.id,

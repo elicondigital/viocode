@@ -1,18 +1,70 @@
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
-export const projects = sqliteTable("projects", {
+export const organizations = sqliteTable("organizations", {
   id: text("id").primaryKey(),
-  organizationId: text("organization_id"),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
-  description: text("description").notNull().default(""),
-  repoRoot: text("repo_root"),
-  gitProvider: text("git_provider"),
-  gitRemote: text("git_remote"),
-  issueTracker: text("issue_tracker").notNull().default("native"),
+  kind: text("kind").notNull(),
+  inviteCode: text("invite_code").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
+
+export const organizationMembers = sqliteTable(
+  "organization_members",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    userId: text("user_id").notNull(),
+    role: text("role").notNull().default("member"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("organization_members_org").on(table.organizationId),
+    index("organization_members_user").on(table.userId),
+    uniqueIndex("organization_members_org_user").on(table.organizationId, table.userId),
+  ],
+);
+
+export const projects = sqliteTable(
+  "projects",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
+    name: text("name").notNull(),
+    slug: text("slug").notNull(),
+    description: text("description").notNull().default(""),
+    repoRoot: text("repo_root"),
+    gitProvider: text("git_provider"),
+    gitRemote: text("git_remote"),
+    issueTracker: text("issue_tracker").notNull().default("native"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [uniqueIndex("projects_org_slug").on(table.organizationId, table.slug)],
+);
+
+export const boardColumns = sqliteTable(
+  "board_columns",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    position: integer("position").notNull(),
+    color: text("color"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("board_columns_project").on(table.projectId),
+    uniqueIndex("board_columns_project_key").on(table.projectId, table.key),
+  ],
+);
 
 export const cards = sqliteTable(
   "cards",
@@ -53,6 +105,7 @@ export const rooms = sqliteTable(
     title: text("title").notNull(),
     cardId: text("card_id").references(() => cards.id),
     participantIds: text("participant_ids").notNull().default("[]"),
+    workingDir: text("working_dir"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
@@ -115,28 +168,38 @@ export const guardrailEvents = sqliteTable(
   (table) => [index("guardrail_events_run").on(table.agentRunId)],
 );
 
-export const providerConfigs = sqliteTable("provider_configs", {
-  id: text("id").primaryKey(),
-  kind: text("kind").notNull().unique(),
-  label: text("label").notNull(),
-  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
-  encryptedSecret: text("encrypted_secret"),
-  baseUrl: text("base_url"),
-  model: text("model"),
-  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
-});
+export const providerConfigs = sqliteTable(
+  "provider_configs",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
+    kind: text("kind").notNull(),
+    label: text("label").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    encryptedSecret: text("encrypted_secret"),
+    baseUrl: text("base_url"),
+    model: text("model"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [uniqueIndex("provider_configs_org_kind").on(table.organizationId, table.kind)],
+);
 
-export const agents = sqliteTable("agents", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  handle: text("handle").notNull().unique(),
-  provider: text("provider").notNull(),
-  model: text("model"),
-  instructions: text("instructions").notNull().default(""),
-  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
-});
+export const agents = sqliteTable(
+  "agents",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
+    name: text("name").notNull(),
+    handle: text("handle").notNull(),
+    provider: text("provider").notNull(),
+    model: text("model"),
+    instructions: text("instructions").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [uniqueIndex("agents_org_handle").on(table.organizationId, table.handle)],
+);
 
 export const agentEnvVars = sqliteTable(
   "agent_env_vars",
@@ -157,6 +220,7 @@ export const agentMemories = sqliteTable(
   "agent_memories",
   {
     id: text("id").primaryKey(),
+    organizationId: text("organization_id"),
     agentId: text("agent_id").references(() => agents.id),
     projectId: text("project_id").references(() => projects.id),
     scope: text("scope").notNull().default("agent"),
@@ -169,7 +233,11 @@ export const agentMemories = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (table) => [index("agent_memories_agent").on(table.agentId), index("agent_memories_project").on(table.projectId)],
+  (table) => [
+    index("agent_memories_agent").on(table.agentId),
+    index("agent_memories_project").on(table.projectId),
+    index("agent_memories_org").on(table.organizationId),
+  ],
 );
 
 export const reviewComments = sqliteTable(
@@ -195,11 +263,16 @@ export const reviewComments = sqliteTable(
   (table) => [index("review_comments_card").on(table.cardId)],
 );
 
-export const appSettings = sqliteTable("app_settings", {
-  key: text("key").primaryKey(),
-  value: text("value").notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
-});
+export const appSettings = sqliteTable(
+  "app_settings",
+  {
+    organizationId: text("organization_id").notNull().default(""),
+    key: text("key").notNull(),
+    value: text("value").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.organizationId, table.key] })],
+);
 
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
@@ -209,6 +282,7 @@ export const users = sqliteTable("users", {
   passwordHash: text("password_hash").notNull(),
   passwordSalt: text("password_salt").notNull(),
   role: text("role").notNull().default("member"),
+  activeOrganizationId: text("active_organization_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -305,7 +379,10 @@ export const approvalRequests = sqliteTable(
 );
 
 export const sqliteSchema = {
+  organizations,
+  organizationMembers,
   projects,
+  boardColumns,
   cards,
   rooms,
   messages,

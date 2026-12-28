@@ -10,7 +10,7 @@ export class MemoryStore {
     private readonly qdrant: QdrantClient | null,
   ) {}
 
-  async add(input: CreateMemoryInput & { agentId: string | null }): Promise<AgentMemory> {
+  async add(input: CreateMemoryInput & { agentId: string | null; organizationId?: string | null }): Promise<AgentMemory> {
     const embedding = await this.embeddings.embed(input.text);
     const memory = await this.store.insertMemory({ ...input, embedding });
     if (this.qdrant) {
@@ -33,14 +33,18 @@ export class MemoryStore {
     return memory;
   }
 
-  async list(filter: { agentId?: string | null; projectId?: string | null }): Promise<AgentMemory[]> {
-    const rows = await this.store.listMemoryRows();
+  async list(filter: { agentId?: string | null; projectId?: string | null; organizationId?: string | null }): Promise<AgentMemory[]> {
+    const rows = await this.store.listMemoryRows(filter.organizationId ?? undefined);
     return rows
       .filter((row) => matchesFilter(row, filter))
       .map(({ embedding: _embedding, ...memory }) => memory);
   }
 
-  async search(query: string, filter: { agentId?: string | null; projectId?: string | null }, limit = 8): Promise<AgentMemory[]> {
+  async search(
+    query: string,
+    filter: { agentId?: string | null; projectId?: string | null; organizationId?: string | null },
+    limit = 8,
+  ): Promise<AgentMemory[]> {
     const vector = await this.embeddings.embed(query);
     if (this.qdrant) {
       try {
@@ -57,7 +61,7 @@ export class MemoryStore {
         console.warn("Qdrant search failed, falling back to in-database cosine search.", error);
       }
     }
-    const rows = await this.store.listMemoryRows();
+    const rows = await this.store.listMemoryRows(filter.organizationId ?? undefined);
     return rows
       .filter((row) => matchesFilter(row, filter))
       .map((row) => ({ ...row, score: cosineSimilarity(vector, row.embedding) }))
@@ -79,9 +83,10 @@ export class MemoryStore {
 }
 
 function matchesFilter(
-  memory: { agentId: string | null; projectId: string | null; scope: string },
-  filter: { agentId?: string | null; projectId?: string | null },
+  memory: { agentId: string | null; projectId: string | null; scope: string; organizationId?: string | null },
+  filter: { agentId?: string | null; projectId?: string | null; organizationId?: string | null },
 ): boolean {
+  if (filter.organizationId && memory.organizationId && memory.organizationId !== filter.organizationId) return false;
   if (filter.agentId) {
     const own = memory.agentId === filter.agentId;
     const shared = memory.scope === "project" && (!filter.projectId || memory.projectId === filter.projectId);

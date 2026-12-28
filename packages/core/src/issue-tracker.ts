@@ -61,7 +61,7 @@ const jiraTransitionSchema = z.object({
   ),
 });
 
-export const DEFAULT_JIRA_STATUS_MAPPING: Record<CardStatus, string> = {
+export const DEFAULT_JIRA_STATUS_MAPPING: Record<string, string> = {
   backlog: "To Do",
   in_progress: "In Progress",
   review: "In Review",
@@ -72,11 +72,7 @@ export function mapJiraStatus(name: string, mapping?: Record<string, string>): C
   if (mapping) {
     const wanted = name.trim().toLowerCase();
     for (const [cardStatus, jiraName] of Object.entries(mapping)) {
-      if (jiraName.trim().toLowerCase() === wanted) {
-        if (cardStatus === "backlog" || cardStatus === "in_progress" || cardStatus === "review" || cardStatus === "done") {
-          return cardStatus;
-        }
-      }
+      if (jiraName.trim().toLowerCase() === wanted) return cardStatus;
     }
   }
   const key = name.trim().toLowerCase();
@@ -90,7 +86,7 @@ export function mapJiraStatus(name: string, mapping?: Record<string, string>): C
 export function mapCardStatusToJira(status: CardStatus, mapping?: Record<string, string>): string {
   const mapped = mapping?.[status]?.trim();
   if (mapped) return mapped;
-  return DEFAULT_JIRA_STATUS_MAPPING[status];
+  return DEFAULT_JIRA_STATUS_MAPPING[status] ?? status;
 }
 
 function jiraDescriptionText(value: unknown): string {

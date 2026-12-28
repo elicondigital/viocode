@@ -14,8 +14,10 @@ import {
   createMessageSchema,
   createProjectSchema,
   createReviewCommentSchema,
+  createOrganizationSchema,
   createRoomSchema,
   createTokenSchema,
+  joinOrganizationSchema,
   jiraPushCommentSchema,
   loadGuardrailFile,
   loginSchema,
@@ -25,7 +27,10 @@ import {
   updateAgentSchema,
   updateCardSchema,
   updateProjectSchema,
+  updateRoomSchema,
   updateSettingsSchema,
+  updateWorkflowSchema,
+  activateOrganizationSchema,
   upsertEnvVarSchema,
   upsertGitIntegrationSchema,
   upsertJiraConfigSchema,
@@ -66,6 +71,7 @@ import { RunnerRegistry } from "./runner-registry.js";
 import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
 import { readWebFile, resolveWebFile } from "./static.js";
+import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
 import { attachLocalRepo, WorktreeManager } from "./worktree-manager.js";
 
 export interface AppOptions {
@@ -86,7 +92,7 @@ export interface AppOptions {
 }
 
 export interface ViocodeApp {
-  app: Hono<{ Variables: { user: AuthUser } }>;
+  app: Hono<{ Variables: { user: AuthUser; tenant: TenantContext } }>;
   store: Store;
   hub: RoomHub;
   policy: GuardrailPolicy;
@@ -114,13 +120,13 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   const registry =
     options.registry ??
     createRegistry({
-      anthropic: () => providerSecret(store, secretBox, "api-anthropic"),
+      anthropic: () => providerSecret(store, secretBox, "api-anthropic", currentOrganizationId()),
       openai: async () => {
-        const openai = await providerSecret(store, secretBox, "api-openai");
+        const openai = await providerSecret(store, secretBox, "api-openai", currentOrganizationId());
         if (openai.apiKey) return openai;
-        return providerSecret(store, secretBox, "api-openrouter");
+        return providerSecret(store, secretBox, "api-openrouter", currentOrganizationId());
       },
-      openrouter: () => providerSecret(store, secretBox, "api-openrouter"),
+      openrouter: () => providerSecret(store, secretBox, "api-openrouter", currentOrganizationId()),
     });
   const syncAgents = options.syncAgents ?? false;
   const streamDelayMs = options.streamDelayMs ?? (syncAgents ? 0 : 36);
@@ -130,7 +136,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   const fetchImpl = options.fetchImpl ?? fetch;
   void ensureLocalUser(store);
 
-  const app = new Hono<{ Variables: { user: AuthUser } }>();
+  const app = new Hono<{ Variables: { user: AuthUser; tenant: TenantContext } }>();
 
   app.onError((error, c) => {
     if (error instanceof StoreError) {
@@ -148,7 +154,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (origin) {
       c.header("Access-Control-Allow-Origin", origin);
       c.header("Access-Control-Allow-Credentials", "true");
-      c.header("Access-Control-Allow-Headers", "content-type, authorization");
+      c.header("Access-Control-Allow-Headers", "content-type, authorization, x-viocode-org");
       c.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     }
     if (c.req.method === "OPTIONS") return c.body(null, 204);
@@ -168,7 +174,24 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     });
     if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
     c.set("user", user);
-    await next();
+    if (!orgScopedPath(c.req.path) && !c.req.path.startsWith("/api/organizations")) {
+      await next();
+      return;
+    }
+    try {
+      const tenant = await resolveTenant({
+        store,
+        user,
+        headerOrgId: c.req.header("x-viocode-org"),
+      });
+      c.set("tenant", tenant);
+      await tenantStorage.run(tenant, () => next());
+    } catch (error) {
+      if (error instanceof StoreError) {
+        return c.json({ error: { code: error.code, message: error.message } }, error.status === 401 ? 401 : 403);
+      }
+      throw error;
+    }
   });
 
   app.get("/api/health", (c) =>
@@ -197,9 +220,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       passwordSalt: password.salt,
       role,
     });
-    for (const project of await store.listProjects()) {
-      await store.addProjectMember(project.id, user.id, role);
-    }
+    await store.ensurePersonalOrganization(user);
     const token = newSessionToken();
     await store.createSession({ userId: user.id, tokenHash: hashToken(token), kind: "cookie", expiresAt: sessionExpiry() });
     c.header("Set-Cookie", sessionCookie(token));
@@ -241,7 +262,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       authorization: c.req.header("authorization"),
     });
     if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
-    return c.json({ user, authMode });
+    const account = await store.getUser(user.id);
+    return c.json({ user: account ?? user, authMode });
   });
 
   app.post("/api/auth/tokens", async (c) => {
@@ -263,20 +285,78 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
 
   app.get("/api/runners", (c) => c.json(runners.list()));
 
+  app.get("/api/organizations", async (c) => {
+    return c.json(await store.listOrganizationsForUser(c.get("user").id));
+  });
+
+  app.post("/api/organizations", async (c) => {
+    const parsed = createOrganizationSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const created = await store.createOrganization({
+      name: parsed.data.name,
+      kind: "organization",
+      createdByUserId: c.get("user").id,
+    });
+    await store.setActiveOrganization(c.get("user").id, created.id);
+    const listed = (await store.listOrganizationsForUser(c.get("user").id)).find((org) => org.id === created.id);
+    return c.json(listed ?? { ...created, memberCount: 1, role: "owner" }, 201);
+  });
+
+  app.post("/api/organizations/join", async (c) => {
+    const parsed = joinOrganizationSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const org = await store.getOrganizationByName(parsed.data.name);
+    if (!org || org.inviteCode !== parsed.data.code) {
+      return c.json({ error: { code: "not_found", message: "No organization matches that name and invite code." } }, 404);
+    }
+    await store.addOrganizationMember(org.id, c.get("user").id, "member");
+    await store.setActiveOrganization(c.get("user").id, org.id);
+    const listed = (await store.listOrganizationsForUser(c.get("user").id)).find((item) => item.id === org.id);
+    return c.json(listed ?? org);
+  });
+
+  app.post("/api/organizations/active", async (c) => {
+    const parsed = activateOrganizationSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const member = await store.getOrganizationMember(parsed.data.organizationId, c.get("user").id);
+    if (!member) return c.json({ error: { code: "forbidden", message: "You do not belong to that workspace." } }, 403);
+    await store.setActiveOrganization(c.get("user").id, parsed.data.organizationId);
+    const listed = (await store.listOrganizationsForUser(c.get("user").id)).find((org) => org.id === parsed.data.organizationId);
+    return c.json(listed);
+  });
+
+  app.post("/api/organizations/:orgId/invite-code", async (c) => {
+    const orgId = c.req.param("orgId");
+    const member = await store.getOrganizationMember(orgId, c.get("user").id);
+    if (!member) return missing(c, "Organization not found.");
+    if (member.role !== "owner" && member.role !== "admin") {
+      return c.json({ error: { code: "forbidden", message: "Only owners and admins can regenerate the invite code." } }, 403);
+    }
+    const inviteCode = await store.regenerateInviteCode(orgId);
+    return c.json({ inviteCode });
+  });
+
+  app.get("/api/organizations/:orgId/members", async (c) => {
+    const orgId = c.req.param("orgId");
+    const member = await store.getOrganizationMember(orgId, c.get("user").id);
+    if (!member) return missing(c, "Organization not found.");
+    return c.json(await store.listOrganizationMembers(orgId));
+  });
+
   app.get("/api/settings", async (c) => {
-    const settings = await store.getSettings();
+    const settings = await store.getSettings(c.get("tenant").organization.id);
     return c.json({ ...settings, secretWarning: secretBox.warning });
   });
 
   app.patch("/api/settings", async (c) => {
     const parsed = updateSettingsSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const settings = await store.updateSettings(parsed.data);
+    const settings = await store.updateSettings(parsed.data, c.get("tenant").organization.id);
     return c.json({ ...settings, secretWarning: secretBox.warning });
   });
 
   app.get("/api/providers", async (c) => {
-    const rows = await store.listProviders();
+    const rows = await store.listProviders(c.get("tenant").organization.id);
     return c.json(
       rows.map((row) => ({
         id: row.id,
@@ -302,11 +382,14 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         : parsed.data.secret
           ? encryptSecret(parsed.data.secret, secretBox.key)
           : null;
-    const saved = await store.upsertProvider({
-      ...parsed.data,
-      encryptedSecret,
-      secretPreview: parsed.data.secret ? maskSecret(parsed.data.secret) : parsed.data.secret === null ? null : undefined,
-    });
+    const saved = await store.upsertProvider(
+      {
+        ...parsed.data,
+        encryptedSecret,
+        secretPreview: parsed.data.secret ? maskSecret(parsed.data.secret) : parsed.data.secret === null ? null : undefined,
+      },
+      c.get("tenant").organization.id,
+    );
     return c.json(saved);
   });
 
@@ -326,16 +409,18 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json(detected);
   });
 
-  app.get("/api/agent-profiles", async (c) => c.json(await Promise.all((await store.listAgents()).map((agent) => publicAgent(store, secretBox, agent)))));
+  app.get("/api/agent-profiles", async (c) =>
+    c.json(await Promise.all((await store.listAgents(c.get("tenant").organization.id)).map((agent) => publicAgent(store, secretBox, agent)))),
+  );
 
   app.post("/api/agent-profiles", async (c) => {
     const parsed = createAgentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await publicAgent(store, secretBox, await store.createAgent(parsed.data)), 201);
+    return c.json(await publicAgent(store, secretBox, await store.createAgent(parsed.data, c.get("tenant").organization.id)), 201);
   });
 
   app.get("/api/agent-profiles/:agentId", async (c) => {
-    const agent = await store.getAgent(c.req.param("agentId"));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     return c.json(await publicAgent(store, secretBox, agent));
   });
@@ -343,19 +428,25 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.patch("/api/agent-profiles/:agentId", async (c) => {
     const parsed = updateAgentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await publicAgent(store, secretBox, await store.updateAgent(c.req.param("agentId"), parsed.data)));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    return c.json(await publicAgent(store, secretBox, await store.updateAgent(agent.id, parsed.data)));
   });
 
   app.delete("/api/agent-profiles/:agentId", async (c) => {
-    await store.deleteAgent(c.req.param("agentId"));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    await store.deleteAgent(agent.id);
     return c.json({ ok: true });
   });
 
   app.put("/api/agent-profiles/:agentId/env", async (c) => {
     const parsed = upsertEnvVarSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
     const saved = await store.upsertEnvVar(
-      c.req.param("agentId"),
+      agent.id,
       parsed.data.key,
       encryptSecret(parsed.data.value, secretBox.key),
       maskSecret(parsed.data.value),
@@ -364,49 +455,59 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.delete("/api/agent-profiles/:agentId/env/:key", async (c) => {
-    await store.deleteEnvVar(c.req.param("agentId"), c.req.param("key"));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
+    if (!agent) return missing(c, "Agent not found.");
+    await store.deleteEnvVar(agent.id, c.req.param("key"));
     return c.json({ ok: true });
   });
 
   app.get("/api/agent-profiles/:agentId/memories", async (c) => {
-    const agent = await store.getAgent(c.req.param("agentId"));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
-    return c.json(await memory.list({ agentId: agent.id }));
+    return c.json(await memory.list({ agentId: agent.id, organizationId: c.get("tenant").organization.id }));
   });
 
   app.post("/api/agent-profiles/:agentId/memories", async (c) => {
-    const agent = await store.getAgent(c.req.param("agentId"));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     const parsed = createMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await memory.add({ ...parsed.data, agentId: agent.id }), 201);
+    return c.json(await memory.add({ ...parsed.data, agentId: agent.id, organizationId: c.get("tenant").organization.id }), 201);
   });
 
   app.post("/api/agent-profiles/:agentId/memories/search", async (c) => {
-    const agent = await store.getAgent(c.req.param("agentId"));
+    const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     const parsed = searchMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await memory.search(parsed.data.query, { agentId: agent.id, projectId: parsed.data.projectId }, parsed.data.limit ?? 8));
+    return c.json(
+      await memory.search(
+        parsed.data.query,
+        { agentId: agent.id, projectId: parsed.data.projectId, organizationId: c.get("tenant").organization.id },
+        parsed.data.limit ?? 8,
+      ),
+    );
   });
 
   app.delete("/api/memories/:memoryId", async (c) => {
+    const existing = await store.getMemory(c.req.param("memoryId"));
+    if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
     await memory.remove(c.req.param("memoryId"));
     return c.json({ ok: true });
   });
 
-  app.get("/api/projects", async (c) => c.json(await store.listProjects()));
+  app.get("/api/projects", async (c) => c.json(await store.listProjects(c.get("tenant").organization.id)));
 
   app.post("/api/projects", async (c) => {
     const parsed = createProjectSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const project = await store.createProject(parsed.data);
+    const project = await store.createProject(parsed.data, c.get("tenant").organization.id);
     await store.addProjectMember(project.id, c.get("user").id, "owner");
     return c.json(project, 201);
   });
 
   app.get("/api/projects/:projectId", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     return c.json(project);
   });
@@ -414,11 +515,13 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.patch("/api/projects/:projectId", async (c) => {
     const parsed = updateProjectSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await store.updateProject(c.req.param("projectId"), parsed.data));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    return c.json(await store.updateProject(project.id, parsed.data));
   });
 
   app.post("/api/projects/:projectId/attach-repo", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const parsed = attachRepoSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -436,17 +539,35 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     }
   });
 
-  app.get("/api/projects/:projectId/board", async (c) => c.json(await store.board(c.req.param("projectId"))));
+  app.get("/api/projects/:projectId/board", async (c) => {
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    return c.json(await store.board(project.id));
+  });
+
+  app.get("/api/projects/:projectId/workflow", async (c) => {
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    return c.json(await store.listWorkflow(project.id));
+  });
+
+  app.put("/api/projects/:projectId/workflow", async (c) => {
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    const parsed = updateWorkflowSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    return c.json(await store.saveWorkflow(project.id, parsed.data));
+  });
 
   app.get("/api/projects/:projectId/issues", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const tracker = new NativeIssueTracker(store, project.id);
     return c.json(await tracker.list());
   });
 
   app.post("/api/projects/:projectId/sync", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     try {
       return c.json(await syncProjectTracker({ store, secretBox, projectId: project.id, fetchImpl }));
@@ -462,7 +583,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/projects/:projectId/git", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const integration = await store.getGitIntegration(project.id);
     if (!integration) return c.json(null);
@@ -474,7 +595,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.put("/api/projects/:projectId/git", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const parsed = upsertGitIntegrationSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -490,7 +611,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/projects/:projectId/jira", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const config = await store.getJiraConfig(project.id);
     if (!config) return c.json(null);
@@ -500,7 +621,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.put("/api/projects/:projectId/jira", async (c) => {
-    const project = await store.getProject(c.req.param("projectId"));
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const parsed = upsertJiraConfigSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -518,12 +639,14 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/cards", async (c) => {
     const parsed = createCardSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    const project = await requireProject(store, c.get("tenant").organization.id, parsed.data.projectId);
+    if (!project) return missing(c, "Project not found.");
     const card = await store.createCard(parsed.data);
     return c.json(card, 201);
   });
 
   app.get("/api/cards/:cardId", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
     return c.json(card);
   });
@@ -531,7 +654,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.patch("/api/cards/:cardId", async (c) => {
     const parsed = updateCardSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const card = await store.updateCard(c.req.param("cardId"), parsed.data);
+    const existing = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
+    if (!existing) return missing(c, "Card not found.");
+    const card = await store.updateCard(existing.id, parsed.data);
     if (parsed.data.status) {
       await pushCardToJira({ store, secretBox, cardId: card.id, fetchImpl }).catch(() => undefined);
     }
@@ -539,7 +664,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.post("/api/cards/:cardId/jira-comment", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
     const parsed = jiraPushCommentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -548,15 +673,15 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/cards/:cardId/approval", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
     return c.json((await store.getPendingApproval(card.id)) ?? (await store.getLatestApproval(card.id)));
   });
 
   app.post("/api/cards/:cardId/approval/approve", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
-    const project = await store.getProject(card.projectId);
+    const project = await requireProject(store, c.get("tenant").organization.id, card.projectId);
     if (!project) return missing(c, "Project not found.");
     const parsed = approvalDecisionSchema.safeParse((await readJson(c)) ?? {});
     if (!parsed.success) return invalid(c, parsed.error);
@@ -583,14 +708,16 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/cards/:cardId/approval/reject", async (c) => {
     const parsed = approvalDecisionSchema.safeParse((await readJson(c)) ?? {});
     if (!parsed.success) return invalid(c, parsed.error);
-    await rejectPush({ store, hub, cardId: c.req.param("cardId"), user: c.get("user"), detail: parsed.data.detail });
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
+    if (!card) return missing(c, "Card not found.");
+    await rejectPush({ store, hub, cardId: card.id, user: c.get("user"), detail: parsed.data.detail });
     return c.json({ ok: true });
   });
 
   app.post("/api/cards/:cardId/sync-pr", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
-    const project = await store.getProject(card.projectId);
+    const project = await requireProject(store, c.get("tenant").organization.id, card.projectId);
     if (!project) return missing(c, "Project not found.");
     try {
       return c.json(await syncPullRequest({ store, hub, secretBox, project, cardId: card.id, fetchImpl }));
@@ -602,21 +729,21 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/cards/:cardId/review", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
-    const project = await store.getProject(card.projectId);
+    const project = await requireProject(store, c.get("tenant").organization.id, card.projectId);
     if (!project) return missing(c, "Project not found.");
     return c.json(await buildReview({ store, project, cardId: card.id, policy, worktrees, secretBox, fetchImpl, runners }));
   });
 
   app.get("/api/cards/:cardId/comments", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
     return c.json(await store.listReviewComments(card.id));
   });
 
   app.post("/api/cards/:cardId/comments", async (c) => {
-    const card = await store.getCard(c.req.param("cardId"));
+    const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
     const parsed = createReviewCommentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -644,7 +771,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/rooms", async (c) => {
     const projectId = c.req.query("projectId");
     if (!projectId) return c.json({ error: { code: "invalid", message: "projectId is required." } }, 400);
-    if (!(await store.getProject(projectId))) return missing(c, "Project not found.");
+    if (!(await requireProject(store, c.get("tenant").organization.id, projectId))) return missing(c, "Project not found.");
     const kind = c.req.query("kind");
     if (kind && kind !== "card" && kind !== "channel" && kind !== "dm") {
       return c.json({ error: { code: "invalid", message: "Unknown room kind." } }, 400);
@@ -655,35 +782,55 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/rooms", async (c) => {
     const parsed = createRoomSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    const project = await requireProject(store, c.get("tenant").organization.id, parsed.data.projectId);
+    if (!project) return missing(c, "Project not found.");
     const room = await store.createRoom(parsed.data);
     return c.json(room, 201);
   });
 
   app.get("/api/rooms/:roomId", async (c) => {
-    const room = await store.getRoom(c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
     if (!room) return missing(c, "Room not found.");
     return c.json(room);
+  });
+
+  app.patch("/api/rooms/:roomId", async (c) => {
+    const parsed = updateRoomSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    if (!room) return missing(c, "Room not found.");
+    return c.json(await store.updateRoom(room.id, parsed.data));
+  });
+
+  app.delete("/api/rooms/:roomId", async (c) => {
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    if (!room) return missing(c, "Room not found.");
+    await store.deleteRoom(room.id);
+    return c.json({ ok: true });
   });
 
   app.post("/api/rooms/:roomId/promote", async (c) => {
     const parsed = promoteRoomSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const result = await store.promoteRoom(c.req.param("roomId"), parsed.data);
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    if (!room) return missing(c, "Room not found.");
+    const result = await store.promoteRoom(room.id, parsed.data);
     return c.json(result, 201);
   });
 
   app.get("/api/rooms/:roomId/messages", async (c) => {
-    const room = await store.getRoom(c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
     if (!room) return missing(c, "Room not found.");
     return c.json(await store.listMessages(room.id));
   });
 
   app.post("/api/rooms/:roomId/messages", async (c) => {
-    const room = await store.getRoom(c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
     if (!room) return missing(c, "Room not found.");
     const parsed = createMessageSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const agents = await store.listAgents();
+    const organizationId = c.get("tenant").organization.id;
+    const agents = await store.listAgents(organizationId);
     const mentions = mentionRecords(parsed.data.body, agents);
     const user = c.get("user");
     const message = await store.addMessage({
@@ -695,7 +842,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       mentions,
     });
     hub.publish(room.id, { type: "message", message });
-    const targets = await resolveRunTargets(store, parsed.data.body);
+    const targets = await resolveRunTargets(store, parsed.data.body, organizationId);
     if (targets.length > 0) {
       await startAgentRuns({
         store,
@@ -712,6 +859,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         materializeWorktrees,
         decryptEnv: async (agentId) => decryptAgentEnv(store, secretBox, agentId),
         runners,
+        organizationId,
       });
     }
     return c.json(message, 201);
@@ -755,12 +903,39 @@ export async function createConfiguredApp(options: AppOptions = {}): Promise<Vio
   return createApp({ ...options, handle });
 }
 
+async function requireProject(store: Store, organizationId: string, projectId: string) {
+  const project = await store.getProject(projectId);
+  if (!project || project.organizationId !== organizationId) return null;
+  return project;
+}
+
+async function requireCard(store: Store, organizationId: string, cardId: string) {
+  const card = await store.getCard(cardId);
+  if (!card) return null;
+  const project = await requireProject(store, organizationId, card.projectId);
+  return project ? card : null;
+}
+
+async function requireRoom(store: Store, organizationId: string, roomId: string) {
+  const room = await store.getRoom(roomId);
+  if (!room) return null;
+  const project = await requireProject(store, organizationId, room.projectId);
+  return project ? room : null;
+}
+
+async function requireAgent(store: Store, organizationId: string, agentId: string) {
+  const agent = await store.getAgent(agentId);
+  if (!agent || agent.organizationId !== organizationId) return null;
+  return agent;
+}
+
 async function providerSecret(
   store: Store,
   secretBox: SecretBox,
   kind: string,
+  organizationId?: string,
 ): Promise<{ apiKey: string | null; baseUrl: string | null; model: string | null }> {
-  const provider = await store.getProviderByKind(kind);
+  const provider = await store.getProviderByKind(kind, organizationId);
   if (!provider?.encryptedSecret) return { apiKey: null, baseUrl: provider?.baseUrl ?? null, model: provider?.model ?? null };
   return {
     apiKey: decryptSecret(provider.encryptedSecret, secretBox.key),
