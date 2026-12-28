@@ -159,6 +159,24 @@ describe("runner websocket", () => {
     }
   });
 
+  it("rejects an invalid runner token with a clear close reason", async () => {
+    const created = app({ authMode: "required" });
+    const server = await listen(created);
+    try {
+      const socket = new WebSocket(`ws://127.0.0.1:${server.port}/ws/runner`, {
+        headers: { authorization: "Bearer not-a-real-token" },
+      });
+      const closed = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+        socket.on("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+        socket.on("error", reject);
+      });
+      expect(closed.code).toBe(1008);
+      expect(closed.reason).toBe("Runner token rejected");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("accepts a runner websocket with a bearer token in required mode", async () => {
     const created = app({ authMode: "required" });
     const registered = await created.app.request("/api/auth/register", {
@@ -191,6 +209,116 @@ describe("runner websocket", () => {
         return rows[0] ?? null;
       });
       expect(runners.name).toBe("authed-runner");
+    } finally {
+      connectionCloseAll();
+      await server.close();
+    }
+  });
+
+  it("scopes a connected runner to the token organization", async () => {
+    const created = app({ authMode: "required" });
+    const register = async (email: string, displayName: string) => {
+      const response = await created.app.request("/api/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password: "password1", displayName }),
+      });
+      expect(response.status).toBe(201);
+      return response.headers.get("set-cookie") ?? "";
+    };
+    const cookieA = await register("ada@acme.dev", "Ada");
+    const cookieB = await register("bob@acme.dev", "Bob");
+    const tokenA = await json<{ token: string; organizationId: string }>(
+      await created.app.request("/api/auth/tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: cookieA },
+        body: JSON.stringify({}),
+      }),
+    );
+    const server = await listen(created);
+    try {
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        token: tokenA.token,
+        name: "ada-runner",
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      const visibleToAda = await waitFor(async () => {
+        const rows = await json<Array<{ name: string }>>(
+          await created.app.request("/api/runners", { headers: { cookie: cookieA } }),
+        );
+        return rows[0] ?? null;
+      });
+      expect(visibleToAda.name).toBe("ada-runner");
+      const visibleToBob = await json<Array<{ name: string }>>(
+        await created.app.request("/api/runners", { headers: { cookie: cookieB } }),
+      );
+      expect(visibleToBob).toEqual([]);
+    } finally {
+      connectionCloseAll();
+      await server.close();
+    }
+  });
+
+  it("keeps runner tokens valid after the store is reopened", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "viocode-runner-token-"));
+    tempDirs.push(dir);
+    const filename = path.join(dir, "viocode.sqlite");
+    const first = createApp({
+      repoRoot,
+      databaseFile: filename,
+      dataDir: dir,
+      syncAgents: false,
+      streamDelayMs: 0,
+      webRoot: null,
+      authMode: "required",
+    });
+    apps.push(first);
+    const registered = await first.app.request("/api/auth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "ada@acme.dev", password: "password1", displayName: "Ada" }),
+    });
+    const cookie = registered.headers.get("set-cookie") ?? "";
+    const token = await json<{ token: string }>(
+      await first.app.request("/api/auth/tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({}),
+      }),
+    );
+    first.close();
+    apps.pop();
+
+    const second = createApp({
+      repoRoot,
+      databaseFile: filename,
+      dataDir: dir,
+      syncAgents: false,
+      streamDelayMs: 0,
+      webRoot: null,
+      authMode: "required",
+    });
+    apps.push(second);
+    const server = await listen(second);
+    try {
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        token: token.token,
+        name: "restart-runner",
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      const runners = await waitFor(async () => {
+        const rows = await json<Array<{ name: string }>>(
+          await second.app.request("/api/runners", { headers: { authorization: `Bearer ${token.token}` } }),
+        );
+        return rows[0] ?? null;
+      });
+      expect(runners.name).toBe("restart-runner");
     } finally {
       connectionCloseAll();
       await server.close();

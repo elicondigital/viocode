@@ -1,6 +1,7 @@
 export { openDatabase, openConfiguredDatabase, openPostgresHandle, openSqliteHandle, type ViocodeDatabase, type DatabaseHandle } from "./client.js";
 export { migrate } from "./migrate.js";
-export { POSTGRES_MIGRATE_SQL } from "./migrate.postgres.js";
+export { migratePostgres, POSTGRES_MIGRATE_SQL } from "./migrate.postgres.js";
+export { SCHEMA_MIGRATION_IDS } from "./schema-migrations.js";
 export { postgresSchema } from "./schema.postgres.js";
 export {
   sqliteSchema,

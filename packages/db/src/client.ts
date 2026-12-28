@@ -3,7 +3,7 @@ import { drizzle as drizzleSqlite, type BetterSQLite3Database } from "drizzle-or
 import { drizzle as drizzlePostgres, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres, { type Sql } from "postgres";
 import { migrate } from "./migrate.js";
-import { POSTGRES_MIGRATE_SQL } from "./migrate.postgres.js";
+import { migratePostgres } from "./migrate.postgres.js";
 import { postgresSchema } from "./schema.postgres.js";
 import { sqliteSchema } from "./schema.js";
 
@@ -49,8 +49,8 @@ export function openSqliteHandle(filename: string): SqliteHandle {
 }
 
 export async function openPostgresHandle(databaseUrl: string): Promise<PostgresHandle> {
-  const sql = postgres(databaseUrl, { max: 8 });
-  await sql.unsafe(POSTGRES_MIGRATE_SQL);
+  const sql = postgres(databaseUrl, { max: 8, onnotice: () => undefined });
+  await migratePostgres(sql);
   const db = drizzlePostgres(sql, { schema: postgresSchema });
   return {
     dialect: "postgres",

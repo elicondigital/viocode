@@ -22,6 +22,7 @@ export async function buildReview(options: {
   secretBox?: SecretBox;
   fetchImpl?: typeof fetch;
   runners?: RunnerRegistry;
+  organizationId?: string;
 }): Promise<ReviewPayload> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new Error("Card not found");
@@ -72,6 +73,7 @@ export async function buildReview(options: {
         repoPath: options.project.repoRoot,
         branchName: card.branchName,
         worktreePath: card.worktreePath,
+        organizationId: options.organizationId ?? options.project.organizationId ?? undefined,
       });
       if (remote && remote.files.length > 0) {
         return {

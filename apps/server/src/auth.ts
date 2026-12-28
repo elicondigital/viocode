@@ -114,6 +114,47 @@ export async function resolveRequestUser(options: {
   return null;
 }
 
+export const RUNNER_TOKEN_REJECTED = "Runner token rejected";
+
+export async function resolveRunnerAuth(options: {
+  store: Store;
+  authMode: AuthMode;
+  authorization?: string;
+  queryToken?: string | null;
+}): Promise<{ user: AuthUser; organizationId: string } | null> {
+  const token = readBearer(options.authorization) ?? options.queryToken?.trim() ?? null;
+  if (token) {
+    const session = await options.store.getSessionByTokenHash(hashToken(token));
+    if (!session || session.expiresAt.getTime() <= Date.now()) return null;
+    const account = await options.store.getUser(session.userId);
+    if (!account) return null;
+    const organizationId = await resolveRunnerOrganization(options.store, account, session.organizationId);
+    if (!organizationId) return null;
+    return { user: toAuthUser(account), organizationId };
+  }
+  if (options.authMode === "local") {
+    const local = await ensureLocalUser(options.store);
+    const organizationId = await resolveRunnerOrganization(options.store, local, local.activeOrganizationId);
+    if (!organizationId) return null;
+    return { user: toAuthUser(local), organizationId };
+  }
+  return null;
+}
+
+async function resolveRunnerOrganization(
+  store: Store,
+  account: UserAccount,
+  preferredOrganizationId?: string | null,
+): Promise<string | null> {
+  const requested = preferredOrganizationId?.trim() || account.activeOrganizationId;
+  if (requested) {
+    const membership = await store.getOrganizationMember(requested, account.id);
+    if (membership) return requested;
+  }
+  const personal = await store.ensurePersonalOrganization(account);
+  return personal.id;
+}
+
 export function toAuthUser(user: UserAccount): AuthUser {
   return {
     id: user.id,

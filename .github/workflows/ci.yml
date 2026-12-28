@@ -7,6 +7,22 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: viocode
+          POSTGRES_PASSWORD: viocode
+          POSTGRES_DB: viocode
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U viocode -d viocode"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      VIOCODE_TEST_POSTGRES_URL: postgres://viocode:viocode@127.0.0.1:5432/viocode
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

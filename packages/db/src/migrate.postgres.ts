@@ -1,4 +1,13 @@
-export const POSTGRES_MIGRATE_SQL = `
+import type { Sql } from "postgres";
+import { SCHEMA_MIGRATION_IDS } from "./schema-migrations.js";
+
+/**
+ * Fresh installs create the current table shapes. Existing databases keep their
+ * older tables because CREATE TABLE IF NOT EXISTS is a no-op, so later steps
+ * add columns, backfill tenants, and only then create indexes that need those
+ * columns.
+ */
+const CREATE_TABLES_SQL = `
 CREATE TABLE IF NOT EXISTS organizations (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -17,10 +26,6 @@ CREATE TABLE IF NOT EXISTS organization_members (
   role TEXT NOT NULL DEFAULT 'member',
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS organization_members_org ON organization_members(organization_id);
-CREATE INDEX IF NOT EXISTS organization_members_user ON organization_members(user_id);
-CREATE UNIQUE INDEX IF NOT EXISTS organization_members_org_user ON organization_members(organization_id, user_id);
 
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
@@ -46,9 +51,6 @@ CREATE TABLE IF NOT EXISTS board_columns (
   created_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS board_columns_project ON board_columns(project_id);
-CREATE UNIQUE INDEX IF NOT EXISTS board_columns_project_key ON board_columns(project_id, key);
-
 CREATE TABLE IF NOT EXISTS cards (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),
@@ -70,9 +72,6 @@ CREATE TABLE IF NOT EXISTS cards (
   updated_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS cards_project_status ON cards(project_id, status);
-CREATE INDEX IF NOT EXISTS cards_project_external ON cards(project_id, external_key);
-
 CREATE TABLE IF NOT EXISTS rooms (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id),
@@ -85,8 +84,6 @@ CREATE TABLE IF NOT EXISTS rooms (
   updated_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS rooms_project_kind ON rooms(project_id, kind);
-
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   room_id TEXT NOT NULL REFERENCES rooms(id),
@@ -96,10 +93,9 @@ CREATE TABLE IF NOT EXISTS messages (
   body TEXT NOT NULL,
   mentions JSONB NOT NULL DEFAULT '[]'::jsonb,
   agent_run_id TEXT,
+  parent_message_id TEXT,
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS messages_room_created ON messages(room_id, created_at);
 
 CREATE TABLE IF NOT EXISTS agent_runs (
   id TEXT PRIMARY KEY,
@@ -116,8 +112,6 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   created_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS agent_runs_room ON agent_runs(room_id);
-
 CREATE TABLE IF NOT EXISTS guardrail_events (
   id TEXT PRIMARY KEY,
   agent_run_id TEXT NOT NULL REFERENCES agent_runs(id),
@@ -128,8 +122,6 @@ CREATE TABLE IF NOT EXISTS guardrail_events (
   detail TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id);
 
 CREATE TABLE IF NOT EXISTS provider_configs (
   id TEXT PRIMARY KEY,
@@ -166,8 +158,6 @@ CREATE TABLE IF NOT EXISTS agent_env_vars (
   updated_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
-
 CREATE TABLE IF NOT EXISTS agent_memories (
   id TEXT PRIMARY KEY,
   organization_id TEXT,
@@ -188,11 +178,6 @@ CREATE TABLE IF NOT EXISTS agent_memories (
   updated_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
-CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
-CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
-CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
-
 CREATE TABLE IF NOT EXISTS project_agent_roles (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL,
@@ -203,10 +188,6 @@ CREATE TABLE IF NOT EXISTS project_agent_roles (
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id);
-CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id);
-CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id);
 
 CREATE TABLE IF NOT EXISTS review_comments (
   id TEXT PRIMARY KEY,
@@ -222,8 +203,6 @@ CREATE TABLE IF NOT EXISTS review_comments (
   external_id TEXT,
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
 
 CREATE TABLE IF NOT EXISTS app_settings (
   organization_id TEXT NOT NULL DEFAULT '',
@@ -251,11 +230,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id TEXT NOT NULL REFERENCES users(id),
   token_hash TEXT NOT NULL UNIQUE,
   kind TEXT NOT NULL DEFAULT 'cookie',
+  organization_id TEXT,
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS project_members (
   id TEXT PRIMARY KEY,
@@ -264,9 +242,6 @@ CREATE TABLE IF NOT EXISTS project_members (
   role TEXT NOT NULL DEFAULT 'member',
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS project_members_project ON project_members(project_id);
-CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
 
 CREATE TABLE IF NOT EXISTS project_git_integrations (
   project_id TEXT PRIMARY KEY REFERENCES projects(id),
@@ -314,9 +289,6 @@ CREATE TABLE IF NOT EXISTS approval_requests (
   updated_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
-CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
-
 CREATE TABLE IF NOT EXISTS message_reactions (
   id TEXT PRIMARY KEY,
   message_id TEXT NOT NULL REFERENCES messages(id),
@@ -324,9 +296,6 @@ CREATE TABLE IF NOT EXISTS message_reactions (
   emoji TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(message_id);
-CREATE UNIQUE INDEX IF NOT EXISTS message_reactions_unique ON message_reactions(message_id, user_id, emoji);
 
 CREATE TABLE IF NOT EXISTS saved_messages (
   id TEXT PRIMARY KEY,
@@ -336,9 +305,6 @@ CREATE TABLE IF NOT EXISTS saved_messages (
   room_id TEXT NOT NULL REFERENCES rooms(id),
   created_at TIMESTAMPTZ NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, organization_id);
-CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
 
 CREATE TABLE IF NOT EXISTS message_attachments (
   id TEXT PRIMARY KEY,
@@ -351,36 +317,161 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   storage_path TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL
 );
+`;
 
-CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
-CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
-
+const ADD_COLUMNS_SQL = `
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS pull_request_status TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_tracker TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS external_url TEXT;
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS spec TEXT NOT NULL DEFAULT '';
 ALTER TABLE cards ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT '';
-UPDATE cards SET spec = '' WHERE spec IS NULL;
-UPDATE cards SET plan = '' WHERE plan IS NULL;
 ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS author_id TEXT;
 ALTER TABLE review_comments ADD COLUMN IF NOT EXISTS external_id TEXT;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS working_dir TEXT;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS organization_id TEXT;
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS organization_id TEXT;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 ALTER TABLE provider_configs ADD COLUMN IF NOT EXISTS organization_id TEXT;
 ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS organization_id TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS active_organization_id TEXT;
-ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
-CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id);
-ALTER TABLE agents ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT 'memory';
 ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS contributor_type TEXT;
 ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS contributor_id TEXT;
 ALTER TABLE agent_memories ADD COLUMN IF NOT EXISTS contributor_name TEXT;
-UPDATE agent_memories SET tier = 'memory' WHERE tier IS NULL OR tier = '';
-CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS active_organization_id TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
 ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS organization_id TEXT NOT NULL DEFAULT '';
+`;
 
+const BACKFILL_SQL = `
+UPDATE cards SET spec = '' WHERE spec IS NULL;
+UPDATE cards SET plan = '' WHERE plan IS NULL;
+UPDATE agent_memories SET tier = 'memory' WHERE tier IS NULL OR tier = '';
+UPDATE app_settings SET organization_id = '' WHERE organization_id IS NULL;
+
+DO $$
+DECLARE
+  target_user_id TEXT;
+  target_handle TEXT;
+  target_name TEXT;
+  target_org_id TEXT;
+  target_slug TEXT;
+  now_ts TIMESTAMPTZ := NOW();
+BEGIN
+  SELECT id, handle, display_name
+    INTO target_user_id, target_handle, target_name
+  FROM users
+  WHERE id <> 'local'
+  ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC
+  LIMIT 1;
+
+  IF target_user_id IS NULL THEN
+    SELECT id, handle, display_name
+      INTO target_user_id, target_handle, target_name
+    FROM users
+    ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC
+    LIMIT 1;
+  END IF;
+
+  IF target_user_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  SELECT o.id
+    INTO target_org_id
+  FROM organizations o
+  JOIN organization_members m ON m.organization_id = o.id
+  WHERE m.user_id = target_user_id
+    AND o.kind = 'personal'
+    AND o.created_by_user_id = target_user_id
+  ORDER BY o.created_at ASC
+  LIMIT 1;
+
+  IF target_org_id IS NULL THEN
+    target_org_id := 'org_migrated_' || substr(md5(target_user_id), 1, 16);
+    target_slug := CASE
+      WHEN target_user_id = 'local' THEN 'personal-local'
+      ELSE 'personal-' || COALESCE(NULLIF(target_handle, ''), 'owner')
+    END;
+    IF EXISTS (SELECT 1 FROM organizations WHERE slug = target_slug) THEN
+      target_slug := target_slug || '-' || substr(md5(target_org_id), 1, 6);
+    END IF;
+
+    INSERT INTO organizations (id, name, slug, kind, invite_code, created_by_user_id, created_at, updated_at)
+    VALUES (
+      target_org_id,
+      CASE WHEN target_user_id = 'local' THEN 'Personal' ELSE COALESCE(target_name, 'Owner') || '''s workspace' END,
+      target_slug,
+      'personal',
+      'migrated-' || substr(md5(target_org_id), 1, 10),
+      target_user_id,
+      now_ts,
+      now_ts
+    )
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO organization_members (id, organization_id, user_id, role, created_at)
+    SELECT
+      'omb_migrated_' || substr(md5(target_org_id || target_user_id), 1, 12),
+      target_org_id,
+      target_user_id,
+      'owner',
+      now_ts
+    WHERE NOT EXISTS (
+      SELECT 1 FROM organization_members
+      WHERE organization_id = target_org_id AND user_id = target_user_id
+    );
+  END IF;
+
+  UPDATE projects SET organization_id = target_org_id WHERE organization_id IS NULL;
+  UPDATE agents SET organization_id = target_org_id WHERE organization_id IS NULL;
+  UPDATE provider_configs SET organization_id = target_org_id WHERE organization_id IS NULL;
+  UPDATE agent_memories SET organization_id = target_org_id WHERE organization_id IS NULL;
+  UPDATE app_settings SET organization_id = target_org_id WHERE organization_id IS NULL OR organization_id = '';
+  UPDATE users
+    SET active_organization_id = target_org_id
+    WHERE id = target_user_id
+      AND (active_organization_id IS NULL OR active_organization_id = '');
+
+  INSERT INTO project_members (id, project_id, user_id, role, created_at)
+  SELECT
+    'pmb_migrated_' || substr(md5(projects.id || target_user_id), 1, 12),
+    projects.id,
+    target_user_id,
+    'owner',
+    now_ts
+  FROM projects
+  WHERE NOT EXISTS (
+    SELECT 1 FROM project_members
+    WHERE project_members.project_id = projects.id
+      AND project_members.user_id = target_user_id
+  );
+END $$;
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_backlog', projects.id, 'backlog', 'Backlog', 0, 'muted', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id);
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_in_progress', projects.id, 'in_progress', 'In Progress', 1, 'info', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'in_progress')
+  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_review', projects.id, 'review', 'Review', 2, 'hold', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'review')
+  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
+
+INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
+SELECT 'bcl_' || projects.id || '_done', projects.id, 'done', 'Done', 3, 'ok', NOW()
+FROM projects
+WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'done')
+  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
+`;
+
+const INDEXES_AND_CONSTRAINTS_SQL = `
 ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_slug_key;
 ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_handle_key;
 ALTER TABLE provider_configs DROP CONSTRAINT IF EXISTS provider_configs_kind_key;
@@ -406,31 +497,80 @@ BEGIN
   END IF;
 END $$;
 
+CREATE INDEX IF NOT EXISTS organization_members_org ON organization_members(organization_id);
+CREATE INDEX IF NOT EXISTS organization_members_user ON organization_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_members_org_user ON organization_members(organization_id, user_id);
+CREATE INDEX IF NOT EXISTS board_columns_project ON board_columns(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS board_columns_project_key ON board_columns(project_id, key);
+CREATE INDEX IF NOT EXISTS cards_project_status ON cards(project_id, status);
+CREATE INDEX IF NOT EXISTS cards_project_external ON cards(project_id, external_key);
+CREATE INDEX IF NOT EXISTS rooms_project_kind ON rooms(project_id, kind);
+CREATE INDEX IF NOT EXISTS messages_room_created ON messages(room_id, created_at);
+CREATE INDEX IF NOT EXISTS messages_parent ON messages(parent_message_id);
+CREATE INDEX IF NOT EXISTS agent_runs_room ON agent_runs(room_id);
+CREATE INDEX IF NOT EXISTS guardrail_events_run ON guardrail_events(agent_run_id);
+CREATE INDEX IF NOT EXISTS agent_env_vars_agent ON agent_env_vars(agent_id);
+CREATE INDEX IF NOT EXISTS agent_memories_agent ON agent_memories(agent_id);
+CREATE INDEX IF NOT EXISTS agent_memories_project ON agent_memories(project_id);
+CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
+CREATE INDEX IF NOT EXISTS agent_memories_tier ON agent_memories(tier);
+CREATE INDEX IF NOT EXISTS project_agent_roles_project ON project_agent_roles(project_id);
+CREATE INDEX IF NOT EXISTS project_agent_roles_agent ON project_agent_roles(agent_id);
+CREATE UNIQUE INDEX IF NOT EXISTS project_agent_roles_project_agent ON project_agent_roles(project_id, agent_id);
+CREATE INDEX IF NOT EXISTS review_comments_card ON review_comments(card_id);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS project_members_project ON project_members(project_id);
+CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
+CREATE INDEX IF NOT EXISTS approval_requests_card ON approval_requests(card_id);
+CREATE INDEX IF NOT EXISTS approval_requests_status ON approval_requests(status);
+CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(message_id);
+CREATE UNIQUE INDEX IF NOT EXISTS message_reactions_unique ON message_reactions(message_id, user_id, emoji);
+CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, organization_id);
+CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
+CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
+CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
 CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug);
 CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle);
 CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind);
-CREATE INDEX IF NOT EXISTS agent_memories_org ON agent_memories(organization_id);
-
-INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
-SELECT 'bcl_' || projects.id || '_backlog', projects.id, 'backlog', 'Backlog', 0, 'muted', NOW()
-FROM projects
-WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id);
-
-INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
-SELECT 'bcl_' || projects.id || '_in_progress', projects.id, 'in_progress', 'In Progress', 1, 'info', NOW()
-FROM projects
-WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'in_progress')
-  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
-
-INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
-SELECT 'bcl_' || projects.id || '_review', projects.id, 'review', 'Review', 2, 'hold', NOW()
-FROM projects
-WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'review')
-  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
-
-INSERT INTO board_columns (id, project_id, key, label, position, color, created_at)
-SELECT 'bcl_' || projects.id || '_done', projects.id, 'done', 'Done', 3, 'ok', NOW()
-FROM projects
-WHERE NOT EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'done')
-  AND EXISTS (SELECT 1 FROM board_columns WHERE board_columns.project_id = projects.id AND board_columns.key = 'backlog');
 `;
+
+const SESSION_ORGANIZATION_SQL = `
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS organization_id TEXT;
+UPDATE sessions
+SET organization_id = users.active_organization_id
+FROM users
+WHERE sessions.user_id = users.id
+  AND sessions.organization_id IS NULL
+  AND users.active_organization_id IS NOT NULL;
+`;
+
+const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
+  "001_create_tables": CREATE_TABLES_SQL,
+  "002_add_columns": ADD_COLUMNS_SQL,
+  "003_backfill": BACKFILL_SQL,
+  "004_indexes_and_constraints": INDEXES_AND_CONSTRAINTS_SQL,
+  "005_session_organization": SESSION_ORGANIZATION_SQL,
+};
+
+/** Concatenated SQL kept for callers that still inspect the bootstrap script. */
+export const POSTGRES_MIGRATE_SQL = SCHEMA_MIGRATION_IDS.map((id) => POSTGRES_STEPS[id]).join("\n");
+
+export async function migratePostgres(sql: Sql): Promise<void> {
+  await sql.unsafe(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  const appliedRows = await sql<{ id: string }[]>`SELECT id FROM schema_migrations`;
+  const applied = new Set(appliedRows.map((row) => row.id));
+
+  for (const id of SCHEMA_MIGRATION_IDS) {
+    if (applied.has(id)) continue;
+    await sql.begin(async (tx) => {
+      await tx.unsafe(POSTGRES_STEPS[id]);
+      await tx`INSERT INTO schema_migrations (id, applied_at) VALUES (${id}, NOW())`;
+    });
+  }
+}

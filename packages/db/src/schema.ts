@@ -331,6 +331,7 @@ export const sessions = sqliteTable(
       .references(() => users.id),
     tokenHash: text("token_hash").notNull().unique(),
     kind: text("kind").notNull().default("cookie"),
+    organizationId: text("organization_id"),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
