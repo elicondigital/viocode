@@ -13,3 +13,6 @@ data
 coverage
 .vite
 .viocode
+test-results
+playwright-report
+blob-report

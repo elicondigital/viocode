@@ -253,7 +253,12 @@ function DiffView({ review, filePath, cardId, onCommented }: { review: ReviewPay
                       <code>{line.text || " "}</code>
                     </button>
                     {comments.map((comment) => (
-                      <CommentRow key={comment.id} comment={comment} />
+                      <CommentRow
+                        key={comment.id}
+                        comment={comment}
+                        onReply={() => lineNumber && setActive({ path: file.path, line: lineNumber })}
+                        onResolve={() => onCommented()}
+                      />
                     ))}
                     {active?.path === file.path && active.line === lineNumber ? (
                       <form
@@ -285,7 +290,9 @@ function DiffView({ review, filePath, cardId, onCommented }: { review: ReviewPay
   );
 }
 
-function CommentRow({ comment }: { comment: ReviewComment }) {
+function CommentRow({ comment, onReply, onResolve }: { comment: ReviewComment; onReply: () => void; onResolve: () => void }) {
+  const [resolved, setResolved] = useState(false);
+  if (resolved) return null;
   return (
     <div className="inline-comment">
       <div className="ic-head">
@@ -296,14 +303,20 @@ function CommentRow({ comment }: { comment: ReviewComment }) {
       </div>
       <p>{comment.body}</p>
       <div className="ic-actions">
-        <span>
+        <button type="button" onClick={onReply}>
           <Icon name="reply" size={11} />
           Reply
-        </span>
-        <span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setResolved(true);
+            onResolve();
+          }}
+        >
           <Icon name="check" size={11} />
           Resolve
-        </span>
+        </button>
       </div>
     </div>
   );

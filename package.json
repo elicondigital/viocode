@@ -17,13 +17,16 @@
     "build": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run build -w @viocode/server && npm run build -w @viocode/web && npm run build -w @viocode/runner",
     "typecheck": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run typecheck -w @viocode/server && npm run typecheck -w @viocode/web && npm run typecheck -w @viocode/runner",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "start": "node apps/server/dist/index.js",
     "runner": "node scripts/runner.mjs",
     "migrate": "npx tsx scripts/migrate.ts",
     "demo-seed": "node scripts/demo-seed.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^22.15.0",
+    "playwright": "^1.66.1",
     "tsx": "^4.20.0",
     "typescript": "^5.8.0",
     "vitest": "^3.2.0"
