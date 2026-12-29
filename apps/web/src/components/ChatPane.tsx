@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { api, roomSocket, type AgentProfile, type Card, type Message, type ProjectAgentRole, type Room, type SocketPayload } from "../api";
+import {
+  api,
+  mergeMessagesById,
+  roomSocket,
+  roomSocketLabel,
+  type ActiveAgentRun,
+  type AgentProfile,
+  type Card,
+  type Message,
+  type ProjectAgentRole,
+  type Room,
+  type RoomSocketState,
+  type SocketPayload,
+} from "../api";
 import { AgentActivity, type LiveAgent } from "./AgentActivity";
 import { Composer } from "./Composer";
 import { MessageItem } from "./MessageItem";
@@ -26,7 +39,7 @@ export function ChatPane({
   const [agents, setAgents] = useState<LiveAgent[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [threadTick, setThreadTick] = useState(0);
-  const [live, setLive] = useState(false);
+  const [live, setLive] = useState<RoomSocketState>("connecting");
   const [error, setError] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
@@ -50,6 +63,11 @@ export function ChatPane({
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load messages");
       });
+    api<ActiveAgentRun[]>(`/api/rooms/${roomId}/agent-runs`)
+      .then((rows) => {
+        if (!cancelled) setAgents(rows.map(liveAgentFromRun));
+      })
+      .catch(() => undefined);
     api<AgentProfile[]>("/api/agent-profiles")
       .then((rows) => {
         if (!cancelled) setProfiles(rows);
@@ -80,6 +98,20 @@ export function ChatPane({
         if (payload.type === "card") onCardEventRef.current?.(payload.card);
       },
       setLive,
+      ({ reconnected }) => {
+        if (!reconnected) return;
+        void Promise.all([
+          api<Message[]>(`/api/rooms/${roomId}/messages`),
+          api<ActiveAgentRun[]>(`/api/rooms/${roomId}/agent-runs`),
+        ])
+          .then(([rows, runs]) => {
+            setMessages((current) => mergeMessagesById(current, rows));
+            setAgents(runs.map(liveAgentFromRun));
+            setThreadTick((value) => value + 1);
+            onActivityRef.current?.();
+          })
+          .catch(() => undefined);
+      },
     );
     return close;
   }, [roomId]);
@@ -140,7 +172,7 @@ export function ChatPane({
             setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, message]));
           }}
         />
-        <p className="hidden px-4 pb-2 font-mono text-[11px] text-muted sm:block">{live ? "Live" : "Offline"}</p>
+        <p className="px-4 pb-2 font-mono text-[11px] text-muted">{roomSocketLabel(live)}</p>
       </div>
       {threadId ? (
         <div className="absolute inset-0 z-30 flex justify-end bg-ink/50">
@@ -196,12 +228,36 @@ function applyPayload(
   const handle = payload.handle ?? payload.adapterId;
   const name = payload.name ?? payload.adapterId;
   const parentMessageId = payload.parentMessageId ?? null;
-  if (payload.event.type === "status" && payload.event.status === "running") {
-    setAgents((current) =>
-      current.some((agent) => agent.runId === payload.runId)
-        ? current
-        : [...current, { runId: payload.runId, handle, name, phase: "thinking", text: "", parentMessageId }],
-    );
+  if (payload.event.type === "status" && (payload.event.status === "running" || payload.event.status === "queued")) {
+    const phase = payload.event.status === "queued" ? "queued" : "thinking";
+    setAgents((current) => {
+      const existing = current.find((agent) => agent.runId === payload.runId);
+      if (!existing) {
+        return [
+          ...current,
+          {
+            runId: payload.runId,
+            handle,
+            name,
+            phase,
+            text: "",
+            parentMessageId,
+            startedAt: payload.event.status === "running" ? new Date().toISOString() : null,
+            progress: payload.event.text ?? null,
+          },
+        ];
+      }
+      return current.map((agent) =>
+        agent.runId === payload.runId
+          ? {
+              ...agent,
+              phase: payload.event.status === "queued" ? "queued" : agent.phase === "writing" ? "writing" : "thinking",
+              startedAt: payload.event.status === "running" ? agent.startedAt ?? new Date().toISOString() : agent.startedAt,
+              progress: payload.event.text ?? agent.progress,
+            }
+          : agent,
+      );
+    });
   }
   if (payload.event.type === "token") {
     setAgents((current) => {
@@ -228,4 +284,17 @@ function decorateLiveAgent(agent: LiveAgent, profiles: AgentProfile[], roles: Pr
   const profile = profiles.find((item) => item.handle === agent.handle);
   const role = profile ? roles.find((item) => item.agentId === profile.id) : undefined;
   return { ...agent, avatarUrl: profile?.avatarUrl ?? null, role: role?.role ?? null };
+}
+
+function liveAgentFromRun(run: ActiveAgentRun): LiveAgent {
+  return {
+    runId: run.id,
+    handle: run.handle,
+    name: run.name,
+    phase: run.status === "queued" ? "queued" : "thinking",
+    text: "",
+    parentMessageId: run.parentMessageId,
+    startedAt: run.startedAt,
+    progress: run.progress,
+  };
 }

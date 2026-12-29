@@ -1,5 +1,6 @@
 export * from "./agent.js";
 export * from "./checks.js";
+export * from "./claude-stream.js";
 export * from "./cli-caps.js";
 export * from "./cli-job.js";
 export * from "./cli-tools.js";

@@ -403,6 +403,10 @@ export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): 
       }),
     );
   }
+  if (caps.streamJson) {
+    args.push("--output-format", "stream-json");
+    if (caps.verbose) args.push("--verbose");
+  }
   args.push("-p", prompt);
   return args;
 }

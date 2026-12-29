@@ -4,9 +4,11 @@ import {
   fingerprintDiff,
   isLocalCliAdapter,
   requiresApproval,
+  createClaudeStreamParser,
   redactSecretValues,
   secretValuesFromEnv,
   summarizeEvaluation,
+  type AgentAdapter,
   type AgentProfile,
   type AgentRunStatus,
   type GuardrailPolicy,
@@ -26,6 +28,7 @@ import { applyCardDirectives, parseCardDirectives, stripCardDirectives } from ".
 import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
 import { tenantStorage } from "./tenant.js";
 import { MISSING_CARD_FOLDER, OUTDATED_RUNNER, resolveUserWorkingDir } from "./local-paths.js";
+import { AgentRunQueue, LiveRunProgress, agentRunQueueKey } from "./agent-run-queue.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
 
@@ -60,7 +63,11 @@ export async function startAgentRuns(options: {
   parentMessageId?: string | null;
   triggerMessageId?: string | null;
   hopDepth?: number;
+  queue?: AgentRunQueue;
+  progress?: LiveRunProgress;
 }): Promise<void> {
+  options.queue ??= new AgentRunQueue();
+  options.progress ??= new LiveRunProgress();
   const runAll = () => Promise.all(options.targets.map((target) => runAdapter(options, target)));
   const tasks = options.organizationId
     ? [
@@ -113,6 +120,8 @@ async function runAdapter(
     triggerMessageId?: string | null;
     hopDepth?: number;
     sync: boolean;
+    queue?: AgentRunQueue;
+    progress?: LiveRunProgress;
   },
   target: RunTarget,
 ): Promise<void> {
@@ -131,22 +140,93 @@ async function runAdapter(
     return;
   }
 
-  const run = await options.store.createAgentRun({
-    roomId: options.room.id,
-    cardId: options.room.cardId,
-    adapterId,
-    prompt: options.prompt,
-  });
-  options.hub.publish(options.room.id, {
-    type: "agent",
-    runId: run.id,
-    adapterId,
-    handle: target.handle,
-    name: target.agent?.name ?? adapter.label,
-    parentMessageId: options.parentMessageId ?? null,
-    event: { type: "status", status: "running" },
-  });
+  const queue = options.queue ?? new AgentRunQueue();
+  const progress = options.progress ?? new LiveRunProgress();
+  options.queue = queue;
+  options.progress = progress;
+  const queueKey = agentRunQueueKey(options.room.id, { agentId: target.agent?.id, handle: target.handle });
+  const queued = queue.claim(queueKey);
+  const displayName = target.agent?.name ?? adapter.label;
+  let handedOff = false;
+  try {
+    const run = await options.store.createAgentRun({
+      roomId: options.room.id,
+      cardId: options.room.cardId,
+      adapterId,
+      prompt: options.prompt,
+      status: queued ? "queued" : "running",
+      handle: target.handle,
+      name: displayName,
+      parentMessageId: options.parentMessageId ?? null,
+    });
+    options.hub.publish(options.room.id, {
+      type: "agent",
+      runId: run.id,
+      adapterId,
+      handle: target.handle,
+      name: displayName,
+      parentMessageId: options.parentMessageId ?? null,
+      event: { type: "status", status: queued ? "queued" : "running" },
+    });
 
+    handedOff = true;
+    await queue.enqueue(queueKey, async () => {
+      if (!(await options.store.getRoom(options.room.id))) {
+        await options.store.updateAgentRun(run.id, { status: "cancelled", output: "The room was deleted." }).catch(() => undefined);
+        progress.clear(run.id);
+        return;
+      }
+      if (queued) {
+        await options.store.markAgentRunRunning(run.id);
+        options.hub.publish(options.room.id, {
+          type: "agent",
+          runId: run.id,
+          adapterId,
+          handle: target.handle,
+          name: displayName,
+          parentMessageId: options.parentMessageId ?? null,
+          event: { type: "status", status: "running" },
+        });
+      }
+      await executeAdapterRun(options, target, adapterId, adapter, run.id, displayName, progress);
+    });
+  } finally {
+    if (!handedOff) queue.release(queueKey);
+  }
+}
+
+async function executeAdapterRun(
+  options: {
+    store: Store;
+    hub: RoomHub;
+    registry: AgentRegistry;
+    policy: GuardrailPolicy;
+    room: Room;
+    prompt: string;
+    streamDelayMs: number;
+    memory: MemoryStore;
+    worktrees: WorktreeManager;
+    materializeWorktrees: boolean;
+    decryptEnv: (agentId: string) => Promise<Record<string, string>>;
+    runners?: RunnerRegistry;
+    organizationId?: string;
+    userId?: string;
+    hosted?: boolean;
+    parentMessageId?: string | null;
+    triggerMessageId?: string | null;
+    hopDepth?: number;
+    sync: boolean;
+    queue?: AgentRunQueue;
+    progress?: LiveRunProgress;
+  },
+  target: RunTarget,
+  adapterId: string,
+  adapter: AgentAdapter,
+  runId: string,
+  displayName: string,
+  progress: LiveRunProgress,
+): Promise<void> {
+  const run = { id: runId };
   const project = await options.store.getProject(options.room.projectId);
   const card = options.room.cardId ? await options.store.getCard(options.room.cardId) : null;
   const runnerUserId = options.hosted ? options.userId : undefined;
@@ -195,14 +275,17 @@ async function runAdapter(
       parentMessageId: options.parentMessageId ?? null,
       event: { type: "error", message: detail },
     });
+    progress.clear(run.id);
     return;
   }
   if (remoteRunner && card && !effectiveRepo) {
     await failRun(options, run.id, target, adapter, MISSING_CARD_FOLDER);
+    progress.clear(run.id);
     return;
   }
   if (remoteRunner && options.runners && !options.runners.legacyRunnerAllowsPath(remoteRunner, effectiveRepo)) {
     await failRun(options, run.id, target, adapter, OUTDATED_RUNNER);
+    progress.clear(run.id);
     return;
   }
   let cwd: string | undefined = !options.hosted && !remoteRunner && effectiveRepo ? effectiveRepo : undefined;
@@ -263,6 +346,7 @@ async function runAdapter(
           handle: target.handle,
           name: target.agent?.name ?? adapter.label,
           parentMessageId: options.parentMessageId ?? null,
+          progress,
         })
       : null;
     const local = dispatched
@@ -282,6 +366,7 @@ async function runAdapter(
           },
           {
             emit: (event) => {
+              if (event.type === "status" && event.text) progress.set(run.id, event.text);
               options.hub.publish(options.room.id, {
                 type: "agent",
                 runId: run.id,
@@ -297,7 +382,10 @@ async function runAdapter(
     const result = dispatched ?? local;
     if (!result) throw new Error("Agent run produced no result.");
     result.output = redactSecretValues(result.output, secretValuesFromEnv(env));
-    if (!(await options.store.getRoom(options.room.id))) return;
+    if (!(await options.store.getRoom(options.room.id))) {
+      progress.clear(run.id);
+      return;
+    }
 
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
@@ -462,7 +550,9 @@ async function runAdapter(
       parentMessageId: options.parentMessageId ?? null,
       event: { type: "done", status },
     });
+    progress.clear(run.id);
   } catch (error) {
+    progress.clear(run.id);
     if (!(await options.store.getRoom(options.room.id))) return;
     if (!(await options.store.getAgentRun(run.id))) return;
     const detail = error instanceof Error ? error.message : "Agent failed.";
@@ -586,11 +676,13 @@ async function dispatchToRunner(options: {
   handle: string;
   name: string;
   parentMessageId?: string | null;
+  progress?: LiveRunProgress;
 }): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[] }> {
   const command = cliCommandForAdapter(options.adapterId);
   if (!command || command === "mock") {
     throw new Error(`Cannot dispatch ${options.adapterId} to a local runner.`);
   }
+  const parser = command === "claude" ? createClaudeStreamParser() : null;
   const result = await options.runners.execute({
     runnerId: options.runnerId,
     runId: options.runId,
@@ -608,6 +700,36 @@ async function dispatchToRunner(options: {
     roomKind: options.room.kind,
     requestedPermission: options.room.kind === "card" || options.card ? "workspace" : "read",
     onChunk: (text) => {
+      if (parser) {
+        const progress = parser.push(text);
+        if (!parser.streamed()) {
+          if (!text.trimStart().startsWith("{")) {
+            options.hub.publish(options.room.id, {
+              type: "agent",
+              runId: options.runId,
+              adapterId: options.adapterId,
+              handle: options.handle,
+              name: options.name,
+              parentMessageId: options.parentMessageId ?? null,
+              event: { type: "token", text },
+            });
+          }
+          return;
+        }
+        for (const item of progress) {
+          options.progress?.set(options.runId, item.text);
+          options.hub.publish(options.room.id, {
+            type: "agent",
+            runId: options.runId,
+            adapterId: options.adapterId,
+            handle: options.handle,
+            name: options.name,
+            parentMessageId: options.parentMessageId ?? null,
+            event: { type: "status", status: "running", text: item.text },
+          });
+        }
+        return;
+      }
       options.hub.publish(options.room.id, {
         type: "agent",
         runId: options.runId,
@@ -619,5 +741,15 @@ async function dispatchToRunner(options: {
       });
     },
   });
+  if (parser) {
+    const parsed = parser.finish(result.output);
+    if (parsed.streamed && parsed.output.trim()) result.output = parsed.output;
+    else {
+      const fallback = createClaudeStreamParser();
+      fallback.push(result.output);
+      const recovered = fallback.finish(result.output);
+      if (recovered.streamed && recovered.output.trim()) result.output = recovered.output;
+    }
+  }
   return { status: result.status, output: result.output, changedFiles: result.changedFiles };
 }

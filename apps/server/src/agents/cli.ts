@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import { spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import {
+  createClaudeStreamParser,
   createSecretRedactor,
   parsePermissionLevel,
   prepareCliJob,
@@ -96,13 +97,28 @@ export function createCliAdapter(
         });
         const stdoutRedactor = createSecretRedactor(prepared.secrets);
         const stderrRedactor = createSecretRedactor(prepared.secrets);
+        const streamParser = spec.command === "claude" ? createClaudeStreamParser() : null;
         let stdout = "";
         let stderr = "";
+        const emitStdout = (text: string) => {
+          stdout += text;
+          if (!streamParser) {
+            sink.emit({ type: "token", text });
+            return;
+          }
+          const progress = streamParser.push(text);
+          if (!streamParser.streamed()) {
+            if (!text.trimStart().startsWith("{")) sink.emit({ type: "token", text });
+            return;
+          }
+          for (const item of progress) {
+            sink.emit({ type: "status", status: "running", text: item.text });
+          }
+        };
         child.stdout.on("data", (chunk: Buffer) => {
           const text = stdoutRedactor.push(chunk.toString());
           if (!text) return;
-          stdout += text;
-          sink.emit({ type: "token", text });
+          emitStdout(text);
         });
         child.stderr.on("data", (chunk: Buffer) => {
           const text = stderrRedactor.push(chunk.toString());
@@ -116,15 +132,14 @@ export function createCliAdapter(
         child.on("close", (code) => {
           const stdoutTail = stdoutRedactor.flush();
           const stderrTail = stderrRedactor.flush();
-          if (stdoutTail) {
-            stdout += stdoutTail;
-            sink.emit({ type: "token", text: stdoutTail });
-          }
+          if (stdoutTail) emitStdout(stdoutTail);
           if (stderrTail) stderr += stderrTail;
           stdout = redactSecretValues(stdout, prepared.secrets);
           stderr = redactSecretValues(stderr, prepared.secrets);
-          if (code === 0) finish({ status: "succeeded", output: stdout });
-          else finish({ status: "failed", output: (stderr || stdout || `${spec.command} exited ${code ?? "unknown"}`).trim() });
+          const parsed = streamParser?.finish(stdout);
+          const output = parsed?.streamed ? redactSecretValues(parsed.output, prepared.secrets) : stdout;
+          if (code === 0 && !parsed?.isError) finish({ status: "succeeded", output });
+          else finish({ status: "failed", output: (stderr || output || `${spec.command} exited ${code ?? "unknown"}`).trim() });
         });
       });
     },

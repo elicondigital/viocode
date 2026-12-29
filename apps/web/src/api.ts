@@ -30,6 +30,7 @@ import type {
   WorkflowColumn,
 } from "@viocode/core";
 import { resolveApiBase } from "./control-plane";
+import { connectRoomSocket, type RoomSocketState } from "./room-socket";
 
 export type {
   Board,
@@ -80,10 +81,14 @@ export interface AgentSocketEvent {
 
 export type SocketPayload =
   | { type: "ready"; roomId: string }
+  | { type: "ping" }
   | { type: "message"; message: Message }
   | { type: "agent"; runId: string; adapterId: string; handle?: string; name?: string; parentMessageId?: string | null; event: AgentSocketEvent }
   | { type: "reaction"; messageId: string; reactions: MessageReactionSummary[] }
   | { type: "card"; action: "created" | "updated"; card: Card };
+
+export type { RoomSocketState } from "./room-socket";
+export { mergeMessagesById, roomSocketLabel } from "./room-socket";
 
 export interface ThreadPayload {
   parent: Message;
@@ -158,35 +163,19 @@ export function mediaUrl(path: string): string {
 export function roomSocket(
   roomId: string,
   onPayload: (payload: SocketPayload) => void,
-  onState?: (live: boolean) => void,
+  onState?: (state: RoomSocketState) => void,
+  onReady?: (info: { reconnected: boolean }) => void,
 ): () => void {
-  let cancelled = false;
   const base = apiBase();
-  const proto = (base.startsWith("https") || location.protocol === "https:") ? "wss" : "ws";
+  const proto = base.startsWith("https") || location.protocol === "https:" ? "wss" : "ws";
   const host = base ? new URL(base).host : location.host;
   const token = localStorage.getItem("viocode.bearerToken");
   const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : "";
-  const socket = new WebSocket(`${proto}://${host}/ws?roomId=${encodeURIComponent(roomId)}${tokenQuery}`);
-  socket.onopen = () => {
-    if (cancelled) {
-      socket.close();
-      return;
-    }
-    onState?.(true);
-  };
-  socket.onclose = () => {
-    if (!cancelled) onState?.(false);
-  };
-  socket.onmessage = (event) => {
-    try {
-      onPayload(JSON.parse(String(event.data)) as SocketPayload);
-    } catch {
-      /* ignore malformed frames */
-    }
-  };
-  return () => {
-    cancelled = true;
-    onState?.(false);
-    if (socket.readyState === WebSocket.OPEN) socket.close();
-  };
+  return connectRoomSocket({
+    url: `${proto}://${host}/ws?roomId=${encodeURIComponent(roomId)}${tokenQuery}`,
+    onPayload: (payload) => onPayload(payload as SocketPayload),
+    onState,
+    onReady,
+  });
 }
+
