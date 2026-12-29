@@ -1,48 +1,75 @@
-import { useEffect, useState } from "react";
-import { api, type Board as BoardData, type Card, type Project, type WorkflowColumn } from "../api";
-import { AgentAvatar, RolePill } from "./AgentAvatar";
+import { useEffect, useMemo, useState } from "react";
+import {
+  api,
+  type ActiveAgentRun,
+  type AgentProfile,
+  type Board as BoardData,
+  type Card,
+  type Organization,
+  type Project,
+  type ProjectGitIntegration,
+  type UserAccount,
+  type WorkflowColumn,
+} from "../api";
+import { AgentAvatar } from "./AgentAvatar";
+import { Dots, Icon } from "./icons";
 
-const COLUMN_ACCENT: Record<string, string> = {
-  backlog: "bg-muted",
-  muted: "bg-muted",
-  in_progress: "bg-info",
-  info: "bg-info",
-  review: "bg-hold",
-  hold: "bg-hold",
-  done: "bg-ok",
-  ok: "bg-ok",
+const COLUMN_ICON: Record<string, { icon: string; color: string }> = {
+  backlog: { icon: "circle", color: "#91988f" },
+  muted: { icon: "circle", color: "#91988f" },
+  in_progress: { icon: "progress", color: "#8eb7ff" },
+  info: { icon: "progress", color: "#8eb7ff" },
+  review: { icon: "review", color: "#ffb020" },
+  hold: { icon: "review", color: "#ffb020" },
+  done: { icon: "done", color: "#9be37a" },
+  ok: { icon: "done", color: "#9be37a" },
 };
 
 export function Board({
   project,
   projects,
+  organization,
+  agents,
+  activeRuns,
   onOpenCard,
   onSelectProject,
   onCreateProject,
   onProject,
+  onOpenCollective,
   agentsRunning = 0,
+  user,
 }: {
   project: Project | null;
   projects: Project[];
+  organization: Organization | null;
+  agents: AgentProfile[];
+  activeRuns: ActiveAgentRun[];
   agentsRunning?: number;
+  user: UserAccount;
   onOpenCard: (card: Card) => void;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, repoRoot: string) => Promise<void>;
   onProject: (project: Project) => void;
+  onOpenCollective: () => void;
 }) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [title, setTitle] = useState("");
   const [spec, setSpec] = useState("");
   const [plan, setPlan] = useState("");
   const [cardFormOpen, setCardFormOpen] = useState(false);
+  const [cardStatus, setCardStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [repoRoot, setRepoRoot] = useState(project?.repoRoot ?? "");
+  const [editingRepo, setEditingRepo] = useState(false);
   const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filter, setFilter] = useState("");
   const [columns, setColumns] = useState<WorkflowColumn[]>([]);
+  const [baseBranch, setBaseBranch] = useState<string | null>(null);
 
   async function load() {
     if (!project) {
@@ -59,6 +86,13 @@ export function Board({
   useEffect(() => {
     setRepoRoot(project?.repoRoot ?? "");
     void load().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load the board"));
+    if (!project) {
+      setBaseBranch(null);
+      return;
+    }
+    void api<ProjectGitIntegration | null>(`/api/projects/${project.id}/git`)
+      .then((git) => setBaseBranch(git?.defaultBaseBranch ?? null))
+      .catch(() => setBaseBranch(null));
   }, [project?.id]);
 
   useEffect(() => {
@@ -75,82 +109,148 @@ export function Board({
     if (!next) return;
     await api("/api/cards", {
       method: "POST",
-      body: JSON.stringify({ projectId: project.id, title: next, spec: spec.trim(), plan: plan.trim() }),
+      body: JSON.stringify({ projectId: project.id, title: next, spec: spec.trim(), plan: plan.trim(), status: cardStatus ?? undefined }),
     });
     setTitle("");
     setSpec("");
     setPlan("");
     setCardFormOpen(false);
+    setCardStatus(null);
     await load();
   }
 
+  const cards = useMemo(() => board?.columns.flatMap((column) => column.cards) ?? [], [board]);
+  const featuredId = cards.find((card) => card.liveHandle)?.id ?? cards.find((card) => card.status === "in_progress")?.id ?? null;
+  const visibleColumns = (board?.columns ?? []).map((column) => ({
+    ...column,
+    cards: column.cards.filter((card) => {
+      const q = filter.trim().toLowerCase();
+      if (!q) return true;
+      return `${card.title} ${card.body} ${card.externalKey ?? ""} ${card.branchName}`.toLowerCase().includes(q);
+    }),
+  }));
+  const liveRuns = activeRuns.slice(0, 3);
+
   return (
-    <section className="flex h-full min-h-0 min-w-0 flex-col">
-      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-5 py-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Boards</div>
-            {agentsRunning > 0 ? (
-              <span className="rounded-full border border-signal/30 bg-signal/10 px-2 py-0.5 font-mono text-[10px] text-signal">
-                {agentsRunning} agents running
+    <section className="main" style={{ height: "100%" }}>
+      <header className="boardhead">
+        <div className="crumbs">
+          <span>{organization?.name ?? "Workspace"}</span>
+          <Icon name="chevron" />
+          <span>Projects</span>
+          <Icon name="chevron" />
+          <span style={{ color: "#d5d6cc" }}>{project?.name ?? "No project"}</span>
+        </div>
+        <div className="headrow">
+          <div className="projecttitle">
+            <h1>{project?.name ?? "No board selected"}</h1>
+            {project?.repoRoot ? (
+              <button type="button" className="pill repo" onClick={() => setEditingRepo((value) => !value)} title={project.repoRoot}>
+                <Icon name="folder" />
+                {shortPath(project.repoRoot)}
+              </button>
+            ) : project ? (
+              <button type="button" className="pill repo" onClick={() => setEditingRepo(true)}>
+                <Icon name="folder" />
+                Set working directory
+              </button>
+            ) : null}
+            {baseBranch ? (
+              <span className="pill" style={{ color: "#91988f" }}>
+                <Icon name="branch" />
+                {baseBranch}
               </span>
             ) : null}
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">{project?.name ?? "No board selected"}</h1>
-          {project?.description ? <p className="mt-1 max-w-xl text-sm text-muted">{project.description}</p> : null}
-        </div>
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <select
-            value={project?.id ?? ""}
-            onChange={(event) => onSelectProject(event.target.value)}
-            aria-label="Board"
-            className="rounded-md border border-line bg-panel px-3 py-2 text-sm"
-          >
-            {projects.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-          <button type="button" onClick={() => setCreating((value) => !value)} className="rounded-md border border-line px-3 py-2 text-sm hover:border-muted">
-            New board
-          </button>
-          {project ? (
-            <button type="button" onClick={() => setWorkflowOpen((value) => !value)} className="rounded-md border border-line px-3 py-2 text-sm hover:border-muted">
-              Workflow
+          <div className="actions">
+            <div className="stack" style={{ marginRight: 7 }}>
+              <AgentAvatar name={user.displayName} size={23} human />
+              {agents.slice(0, 4).map((agent) => (
+                <AgentAvatar key={agent.id} name={agent.name} avatarUrl={agent.avatarUrl} handle={agent.handle} size={23} />
+              ))}
+            </div>
+            <button type="button" className="btn" onClick={() => setFilterOpen((value) => !value)}>
+              <Icon name="filter" />
+              Filter
             </button>
-          ) : null}
-          {project?.issueTracker === "jira" ? (
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={() => {
-                if (!project) return;
-                setSyncing(true);
-                void api(`/api/projects/${project.id}/sync`, { method: "POST" })
-                  .then(() => load())
-                  .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
-                  .finally(() => setSyncing(false));
-              }}
-              className="rounded border border-signal px-3 py-2 text-sm text-signal disabled:opacity-50"
-            >
-              {syncing ? "Syncing" : "Sync Now"}
+            {project ? (
+              <button type="button" className="btn" onClick={() => setWorkflowOpen((value) => !value)}>
+                <Icon name="workflow" />
+                Workflow
+                <Icon name="down" size={11} style={{ color: "#91988f" }} />
+              </button>
+            ) : null}
+            {project?.issueTracker === "jira" ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={syncing}
+                onClick={() => {
+                  if (!project) return;
+                  setSyncing(true);
+                  void api(`/api/projects/${project.id}/sync`, { method: "POST" })
+                    .then(() => load())
+                    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
+                    .finally(() => setSyncing(false));
+                }}
+              >
+                {syncing ? "Syncing" : "Sync Now"}
+              </button>
+            ) : null}
+            <button type="button" className="btn" onClick={() => setCreating((value) => !value)}>
+              New board
             </button>
-          ) : null}
-          {project ? (
-            <button
-              type="button"
-              onClick={() => setCardFormOpen(true)}
-              className="rounded-md bg-signal px-3 py-2 text-sm font-medium text-ink"
-            >
-              Add card
-            </button>
-          ) : null}
+            {project ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  setCardStatus(null);
+                  setCardFormOpen(true);
+                }}
+              >
+                <Icon name="plus" />
+                New Card
+              </button>
+            ) : null}
+          </div>
         </div>
       </header>
+      {agentsRunning > 0 ? (
+        <div className="live">
+          <div className="livecount">
+            <i className="pulse" />
+            {agentsRunning} {agentsRunning === 1 ? "agent" : "agents"} running
+          </div>
+          <div className="vsep" />
+          {liveRuns.map((run) => (
+            <div key={run.id} className="liveitem">
+              <AgentAvatar name={run.name} handle={run.handle} size={19} />
+              <span>
+                <b>@{run.handle}</b> working
+              </span>
+            </div>
+          ))}
+          <div style={{ marginLeft: "auto" }} className="liveitem muted">
+            <Icon name="shield" size={14} style={{ color: "#9be37a" }} />
+            Guardrails active
+          </div>
+        </div>
+      ) : null}
+      {filterOpen ? (
+        <div style={{ padding: "8px 20px", borderBottom: "1px solid var(--line)" }}>
+          <input
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="Filter cards"
+            aria-label="Filter cards"
+            style={{ width: "100%", border: "1px solid var(--line)", background: "#11161a", borderRadius: 6, padding: "6px 8px" }}
+          />
+        </div>
+      ) : null}
       {creating ? (
         <form
-          className="flex flex-wrap gap-2 border-b border-line px-5 py-3"
+          style={{ display: "flex", gap: 8, padding: "10px 20px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}
           onSubmit={(event) => {
             event.preventDefault();
             void onCreateProject(newName, newRepo)
@@ -162,35 +262,31 @@ export function Board({
               .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the board"));
           }}
         >
-          <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Board name" aria-label="Board name" className="rounded border border-line bg-panel px-3 py-2 text-sm" />
-          <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Working directory" aria-label="Board working directory" className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-2 text-sm" />
-          <button type="submit" className="rounded bg-signal px-3 py-2 text-sm font-medium text-ink">
+          <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Board name" aria-label="Board name" style={fieldStyle} />
+          <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Working directory" aria-label="Board working directory" style={{ ...fieldStyle, flex: 1 }} />
+          <button type="submit" className="btn primary">
             Create board
           </button>
         </form>
       ) : null}
-      {project ? (
+      {editingRepo && project ? (
         <form
-          className="flex flex-wrap items-center gap-2 border-b border-line px-5 py-2"
+          style={{ display: "flex", gap: 8, padding: "10px 20px", borderBottom: "1px solid var(--line)" }}
           onSubmit={(event) => {
             event.preventDefault();
             void api<Project>(`/api/projects/${project.id}`, {
               method: "PATCH",
               body: JSON.stringify({ repoRoot: repoRoot.trim() || null }),
             })
-              .then(onProject)
+              .then((next) => {
+                onProject(next);
+                setEditingRepo(false);
+              })
               .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not update the working directory"));
           }}
         >
-          <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Working directory</span>
-          <input
-            value={repoRoot}
-            onChange={(event) => setRepoRoot(event.target.value)}
-            placeholder="Project repository path"
-            aria-label="Project working directory"
-            className="min-w-0 flex-1 rounded border border-line bg-panel px-3 py-1.5 text-sm"
-          />
-          <button type="submit" className="rounded border border-line px-3 py-1.5 text-sm">
+          <input value={repoRoot} onChange={(event) => setRepoRoot(event.target.value)} placeholder="Project repository path" aria-label="Project working directory" style={{ ...fieldStyle, flex: 1 }} />
+          <button type="submit" className="btn">
             Save
           </button>
         </form>
@@ -210,53 +306,35 @@ export function Board({
         />
       ) : null}
       {cardFormOpen && project ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink/70 p-4">
+        <div className="overlay">
           <form
-            className="w-full max-w-lg rounded-xl border border-line bg-panel p-4 shadow-2xl"
+            className="palette"
+            style={{ padding: 16 }}
             onSubmit={(event) => {
               event.preventDefault();
               void createCard().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the card"));
             }}
           >
-            <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">New card</div>
-            <h2 className="mt-1 text-lg font-semibold">Add a card</h2>
-            <label className="mt-3 block text-xs text-muted">
+            <div className="section" style={{ margin: 0 }}>
+              New card
+            </div>
+            <h2 style={{ margin: "6px 0 12px", fontSize: 18 }}>Add a card</h2>
+            <label className="muted" style={{ display: "block", fontSize: 12 }}>
               Title
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder="New card title"
-                aria-label="New card title"
-                autoFocus
-                className="mt-1 w-full rounded-md border border-line bg-ink px-3 py-2 text-sm text-paper"
-              />
+              <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="New card title" aria-label="New card title" autoFocus style={{ ...fieldStyle, width: "100%", marginTop: 4 }} />
             </label>
-            <label className="mt-3 block text-xs text-muted">
-              Spec <span className="text-muted">(optional)</span>
-              <textarea
-                value={spec}
-                onChange={(event) => setSpec(event.target.value)}
-                placeholder="What should this card accomplish?"
-                aria-label="New card spec"
-                rows={4}
-                className="mt-1 w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-xs text-paper"
-              />
+            <label className="muted" style={{ display: "block", fontSize: 12, marginTop: 10 }}>
+              Spec
+              <textarea value={spec} onChange={(event) => setSpec(event.target.value)} placeholder="What should this card accomplish?" aria-label="New card spec" rows={4} style={{ ...fieldStyle, width: "100%", marginTop: 4 }} />
             </label>
-            <label className="mt-3 block text-xs text-muted">
-              Plan <span className="text-muted">(optional)</span>
-              <textarea
-                value={plan}
-                onChange={(event) => setPlan(event.target.value)}
-                placeholder="How will the work be done?"
-                aria-label="New card plan"
-                rows={4}
-                className="mt-1 w-full rounded-md border border-line bg-ink px-3 py-2 font-mono text-xs text-paper"
-              />
+            <label className="muted" style={{ display: "block", fontSize: 12, marginTop: 10 }}>
+              Plan
+              <textarea value={plan} onChange={(event) => setPlan(event.target.value)} placeholder="How will the work be done?" aria-label="New card plan" rows={4} style={{ ...fieldStyle, width: "100%", marginTop: 4 }} />
             </label>
-            <div className="mt-4 flex justify-end gap-2">
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
               <button
                 type="button"
-                className="rounded-md border border-line px-3 py-2 text-sm"
+                className="btn"
                 onClick={() => {
                   setCardFormOpen(false);
                   setTitle("");
@@ -266,7 +344,7 @@ export function Board({
               >
                 Cancel
               </button>
-              <button type="submit" className="rounded-md bg-signal px-3 py-2 text-sm font-medium text-ink">
+              <button type="submit" className="btn primary">
                 Create card
               </button>
             </div>
@@ -275,52 +353,151 @@ export function Board({
       ) : null}
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
       {!project ? <p className="px-5 py-4 text-sm text-muted">No board in this workspace yet. Create one to get started.</p> : null}
-      <div className="flex min-h-0 flex-1 gap-3 overflow-auto p-4">
-        {(board?.columns ?? []).map((column) => (
-          <div key={column.id} className="flex w-72 shrink-0 flex-col rounded-xl border border-line bg-panel/70">
-            <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-              <span className={`h-2 w-2 rounded-full ${COLUMN_ACCENT[column.color ?? column.id] ?? "bg-muted"}`} />
-              <h2 className="text-sm font-medium">{column.title}</h2>
-              <span className="ml-auto font-mono text-[11px] text-muted">{column.cards.length}</span>
-            </div>
-            <div className="flex flex-col gap-2 p-2">
-              {column.cards.length === 0 ? <p className="px-2 py-3 text-xs text-muted">Empty</p> : null}
-              {column.cards.map((card) => (
+      {projects.length > 1 ? (
+        <div style={{ display: "none" }}>
+          <select value={project?.id ?? ""} onChange={(event) => onSelectProject(event.target.value)} aria-label="Board">
+            {projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      <div className="board" style={{ gridTemplateColumns: `repeat(${Math.max(visibleColumns.length, 1)}, minmax(0, 1fr))` }}>
+        {visibleColumns.map((column) => {
+          const accent = COLUMN_ICON[column.color ?? column.id] ?? { icon: "circle", color: "#91988f" };
+          return (
+            <div key={column.id} className="col">
+              <div className="colhead">
+                <Icon name={accent.icon} style={{ color: accent.color }} />
+                <h2>{column.title}</h2>
+                <span className="colcount">{column.cards.length}</span>
                 <button
-                  key={card.id}
                   type="button"
-                  onClick={() => onOpenCard(card)}
-                  className="rounded-lg border border-line bg-ink px-3 py-2.5 text-left transition-colors hover:border-muted hover:bg-panel"
+                  className="plus"
+                  aria-label={`Add card to ${column.title}`}
+                  onClick={() => {
+                    setCardStatus(column.id);
+                    setCardFormOpen(true);
+                  }}
                 >
-                  <div className="text-sm leading-snug">{card.title}</div>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    {card.spec?.trim() ? (
-                      <span className="rounded-full border border-signal/30 bg-signal/10 px-1.5 py-0.5 font-mono text-[10px] text-signal">Spec</span>
-                    ) : null}
-                    {card.plan?.trim() ? (
-                      <span className="rounded-full border border-info/30 bg-info/10 px-1.5 py-0.5 font-mono text-[10px] text-info">Plan</span>
-                    ) : null}
-                    {card.externalKey ? (
-                      <span className="rounded-full border border-line px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.externalKey}</span>
-                    ) : null}
-                    <span className="rounded-full border border-line bg-panel px-1.5 py-0.5 font-mono text-[10px] text-muted">{card.branchName}</span>
-                    {(card.agents ?? []).map((agent) => (
-                      <span key={agent.id} className="inline-flex items-center gap-1 rounded-full border border-line bg-panel px-1 py-0.5">
-                        <AgentAvatar name={agent.name} avatarUrl={agent.avatarUrl} size={16} />
-                        <span className="font-mono text-[10px] text-muted">@{agent.handle}</span>
-                        <RolePill role={agent.role} />
-                      </span>
-                    ))}
-                  </div>
+                  <Icon name="plus" />
                 </button>
-              ))}
+              </div>
+              <div className="cards">
+                {column.cards.length === 0 ? <p className="muted" style={{ padding: "8px 4px", fontSize: 12 }}>Empty</p> : null}
+                {column.cards.map((card) => (
+                  <BoardCard key={card.id} card={card} featured={card.id === featuredId} columnTitle={column.title} onOpen={() => onOpenCard(card)} />
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
+      <footer className="footer">
+        <span>
+          <i className="diamond" style={{ width: 6, height: 6 }} />
+          Viocode
+        </span>
+        <span>
+          {cards.length} {cards.length === 1 ? "card" : "cards"}
+        </span>
+        <span>
+          <i className="dot" style={{ width: 5, height: 5 }} />
+          All changes synced
+        </span>
+        <button type="button" style={{ marginLeft: "auto" }} onClick={onOpenCollective}>
+          <Icon name="layers" />
+          Collective Consciousness
+        </button>
+        <span>
+          {agents.length} {agents.length === 1 ? "agent" : "agents"} · 1 human
+        </span>
+      </footer>
     </section>
   );
 }
+
+function BoardCard({ card, featured, columnTitle, onOpen }: { card: Card; featured: boolean; columnTitle: string; onOpen: () => void }) {
+  const key = card.externalKey ?? shortCardKey(card.id);
+  const description = card.body.trim() || card.spec.trim();
+  const status = cardStatusChip(card, columnTitle);
+  return (
+    <button type="button" className={`card ${featured ? "featured" : ""}`} onClick={onOpen}>
+      <div>
+        <div className="cardtop">
+          <span className="cardid">{key}</span>
+          <div className="tags">
+            {card.spec.trim() ? <span className="tag feature">Spec</span> : null}
+            {card.plan.trim() ? <span className="tag infra">Plan</span> : null}
+          </div>
+        </div>
+        <h3>{card.title}</h3>
+        {description ? <div className="desc">{description}</div> : null}
+      </div>
+      <div>
+        <div className="cardmid">
+          <span className="branch">
+            <Icon name="branch" />
+            {shortBranch(card.branchName)}
+          </span>
+          <span className={`status ${status.cls}`}>
+            {status.dots ? <Dots /> : <Icon name={status.icon} />}
+            {status.label}
+          </span>
+        </div>
+        <div className="cardfoot">
+          <div className="assignee">
+            <span className="stack">
+              {(card.agents ?? []).slice(0, 3).map((agent) => (
+                <AgentAvatar key={agent.id} name={agent.name} avatarUrl={agent.avatarUrl} handle={agent.handle} role={agent.role} size={23} />
+              ))}
+            </span>
+            {card.agents?.[0] ? <span>@{card.agents[0].handle}</span> : null}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {card.additions != null || card.deletions != null ? (
+              <span className="diffstat">
+                <span className="add">+{card.additions ?? 0}</span>
+                <span className="del">-{card.deletions ?? 0}</span>
+              </span>
+            ) : null}
+            {card.messageCount ? (
+              <span className="comments">
+                <Icon name="rooms" />
+                {card.messageCount}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function cardStatusChip(card: Card, columnTitle: string): { label: string; cls: string; icon: string; dots?: boolean } {
+  if (card.liveHandle) return { label: "Streaming…", cls: "s-live", icon: "progress", dots: true };
+  if (card.pullRequestStatus === "merged") return { label: "Merged", cls: "s-ok", icon: "merge" };
+  if (card.status === "review") return { label: "Awaiting PR approval", cls: "s-hold", icon: "clock" };
+  if (card.status === "done") return { label: columnTitle, cls: "s-ok", icon: "check" };
+  if (card.spec.trim()) return { label: "Spec ready", cls: "s-info", icon: "check" };
+  return { label: columnTitle, cls: "s-muted", icon: "clock" };
+}
+
+function shortCardKey(id: string): string {
+  return id.replace(/^crd_/, "").slice(-6).toUpperCase();
+}
+
+function shortBranch(branch: string): string {
+  return branch.length > 28 ? `${branch.slice(0, 25)}…` : branch;
+}
+
+function shortPath(value: string): string {
+  return value.replace(/^\/home\/[^/]+/, "~").replace(/^\/Users\/[^/]+/, "~");
+}
+
+const fieldStyle = { border: "1px solid var(--line)", background: "#11161a", borderRadius: 6, padding: "6px 8px" } as const;
 
 function WorkflowEditor({
   columns,
@@ -348,37 +525,36 @@ function WorkflowEditor({
   }
 
   return (
-    <div className="border-b border-line px-5 py-3">
-      <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Workflow</div>
-      <ul className="mt-2 space-y-2">
+    <div style={{ borderBottom: "1px solid var(--line)", padding: "12px 20px" }}>
+      <div className="section" style={{ marginTop: 0 }}>
+        Workflow
+      </div>
+      <ul style={{ display: "grid", gap: 8 }}>
         {draft.map((column, index) => (
-          <li key={column.id} className="flex flex-wrap items-center gap-2">
+          <li key={column.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
             <input
               value={column.label}
               onChange={(event) => setDraft((rows) => rows.map((row) => (row.id === column.id ? { ...row, label: event.target.value } : row)))}
-              className="rounded border border-line bg-ink px-2 py-1 text-sm"
+              style={fieldStyle}
               aria-label={`${column.key} label`}
             />
-            <span className="font-mono text-[11px] text-muted">{column.key}</span>
-            <button type="button" onClick={() => move(index, -1)} className="text-xs text-muted">
+            <span className="mono muted" style={{ fontSize: 11 }}>
+              {column.key}
+            </span>
+            <button type="button" onClick={() => move(index, -1)} className="muted" style={{ background: "none", border: 0, cursor: "pointer" }}>
               Left
             </button>
-            <button type="button" onClick={() => move(index, 1)} className="text-xs text-muted">
+            <button type="button" onClick={() => move(index, 1)} className="muted" style={{ background: "none", border: 0, cursor: "pointer" }}>
               Right
             </button>
-            <button
-              type="button"
-              onClick={() => setDraft((rows) => rows.filter((row) => row.id !== column.id))}
-              className="text-xs text-deny"
-              disabled={draft.length <= 1}
-            >
+            <button type="button" onClick={() => setDraft((rows) => rows.filter((row) => row.id !== column.id))} className="text-deny" style={{ background: "none", border: 0, cursor: "pointer" }} disabled={draft.length <= 1}>
               Delete
             </button>
           </li>
         ))}
       </ul>
       <form
-        className="mt-2 flex gap-2"
+        style={{ display: "flex", gap: 8, marginTop: 8 }}
         onSubmit={(event) => {
           event.preventDefault();
           const nextLabel = label.trim();
@@ -388,21 +564,19 @@ function WorkflowEditor({
             .replace(/[^a-z0-9]+/g, "_")
             .replace(/^_+|_+$/g, "")
             .replace(/^[^a-z]+/, "col_");
-          setDraft((rows) => [
-            ...rows,
-            { id: `new_${key}`, projectId: rows[0]?.projectId ?? "", key: key || "column", label: nextLabel, position: rows.length, color: null, createdAt: "" },
-          ]);
+          setDraft((rows) => [...rows, { id: `new_${key}`, projectId: rows[0]?.projectId ?? "", key: key || "column", label: nextLabel, position: rows.length, color: null, createdAt: "" }]);
           setLabel("");
         }}
       >
-        <input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="New status" className="rounded border border-line bg-ink px-2 py-1 text-sm" />
-        <button type="submit" className="rounded border border-line px-2 py-1 text-sm">
+        <input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="New status" style={fieldStyle} />
+        <button type="submit" className="btn">
           Add status
         </button>
       </form>
       <button
         type="button"
-        className="mt-3 rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink"
+        className="btn primary"
+        style={{ marginTop: 12 }}
         onClick={() =>
           void onSave(draft.map((column) => ({ id: column.id.startsWith("new_") ? undefined : column.id, key: column.key, label: column.label, color: column.color }))).catch(
             (reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save workflow"),
@@ -411,7 +585,7 @@ function WorkflowEditor({
       >
         Save workflow
       </button>
-      {error ? <p className="mt-2 text-sm text-deny">{error}</p> : null}
+      {error ? <p className="text-deny">{error}</p> : null}
     </div>
   );
 }

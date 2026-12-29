@@ -178,9 +178,13 @@ export function SettingsView({
   }
 
   return (
-    <section className="h-full overflow-auto px-5 py-4">
-      <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Settings</div>
-      <h1 className="text-xl font-semibold tracking-tight">Providers and local runtime</h1>
+    <section className="h-full overflow-auto">
+      <header className="pagehead">
+        <div className="crumbs">Workspace</div>
+        <h1>Settings</h1>
+        <p className="mt-1 text-sm text-muted">Providers and local runtime</p>
+      </header>
+      <div className="px-5 py-4">
       {settings?.secretWarning ? <p className="mt-2 text-sm text-hold">{settings.secretWarning}</p> : null}
       {error ? <p className="mt-2 text-sm text-deny">{error}</p> : null}
       {notice ? <p className="mt-2 text-sm text-ok">{notice}</p> : null}
@@ -515,6 +519,7 @@ export function SettingsView({
             })}
           </div>
         </section>
+      </div>
       </div>
     </section>
   );

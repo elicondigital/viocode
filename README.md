@@ -85,6 +85,8 @@ This path is zero-config. SQLite is the database. `VIOCODE_AUTH_MODE` defaults t
 
 Open Settings to attach a local git repository, detect CLIs, connect a runner, and store API keys. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
 
+To populate a local development workspace for screenshots, start the app and run `VIOCODE_DEMO_SEED=1 npm run demo-seed`. That script is opt-in and does not run on server start.
+
 ### Local runner
 
 ```bash

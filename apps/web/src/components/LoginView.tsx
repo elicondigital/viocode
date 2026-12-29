@@ -32,9 +32,9 @@ export function LoginView({ onAuthed, onCancel }: { onAuthed: (session: AuthSess
   }
 
   return (
-    <div className="flex h-full items-center justify-center bg-ink px-4 text-paper">
+    <div className="login-stage stage">
       <form
-        className="w-full max-w-sm rounded border border-line bg-panel p-6"
+        className="w-full max-w-sm rounded-[13px] border border-line bg-panel p-6"
         onSubmit={(event) => {
           event.preventDefault();
           void submit();

@@ -89,17 +89,26 @@ export function ChatPane({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div ref={scroller} className="min-h-0 flex-1 space-y-2 overflow-auto px-4 py-4">
-          {messages.length === 0 && roomAgents.length === 0 ? <p className="text-sm text-muted">No messages yet.</p> : null}
+        <div ref={scroller} className="chat">
+          {messages.length === 0 && roomAgents.length === 0 ? <p className="muted">No messages yet.</p> : null}
+          {messages.length > 0 ? (
+            <div className="day">
+              <span />
+              Today
+              <span />
+            </div>
+          ) : null}
           {messages.map((message) => {
-            const profile = profiles.find((item) => item.id === message.authorId);
-            const role = roles.find((item) => item.agentId === message.authorId);
+            const profile = profiles.find((item) => item.id === message.authorId) ?? profiles.find((item) => item.handle === message.authorName.replace(/^@/, ""));
+            const role = roles.find((item) => item.agentId === (profile?.id ?? message.authorId));
             return (
               <MessageItem
                 key={message.id}
                 message={message}
                 avatarUrl={profile?.avatarUrl}
                 role={role?.role}
+                handle={profile?.handle}
+                provider={profile?.provider}
                 onReply={(item) => setThreadId(item.parentMessageId ?? item.id)}
                 onChanged={patchMessage}
                 onOpenCard={onOpenCard}
@@ -107,13 +116,13 @@ export function ChatPane({
             );
           })}
           {roomAgents.map((agent) => (
-            <AgentActivity key={agent.runId} agent={agent} />
+            <AgentActivity key={agent.runId} agent={{ ...agent, provider: profiles.find((item) => item.handle === agent.handle)?.provider }} />
           ))}
         </div>
         {error ? <p className="px-4 text-xs text-deny">{error}</p> : null}
         <Composer
           roomId={roomId}
-          placeholder="Message the room. Mention @mock to stream a local agent."
+          placeholder="Message the room, or @mention an agent..."
           onSend={async (body, attachmentIds) => {
             const message = await api<Message>(`/api/rooms/${roomId}/messages`, {
               method: "POST",
@@ -122,9 +131,7 @@ export function ChatPane({
             setMessages((current) => (current.some((item) => item.id === message.id) ? current : [...current, message]));
           }}
         />
-        <p className="hidden px-4 pb-2 font-mono text-[11px] text-muted sm:block">
-          {live ? "Live" : "Offline"} · @mock @claude @codex @opencode @backend
-        </p>
+        <p className="hidden px-4 pb-2 font-mono text-[11px] text-muted sm:block">{live ? "Live" : "Offline"}</p>
       </div>
       {threadId ? (
         <div className="absolute inset-0 z-30 flex justify-end bg-ink/50">

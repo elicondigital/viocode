@@ -27,9 +27,9 @@ export function AgentsView({ project }: { project: Project | null }) {
   return (
     <section className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)]">
       <aside className="border-b border-line bg-panel lg:border-r lg:border-b-0">
-        <div className="px-4 py-3">
-          <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Agents</div>
-          <h1 className="text-lg font-semibold">Profiles</h1>
+        <div className="pagehead" style={{ padding: "13px 16px" }}>
+          <div className="crumbs">Workspace</div>
+          <h1 style={{ fontSize: 18 }}>Agents</h1>
         </div>
         <div className="space-y-1 px-2 pb-3">
           {agents.map((agent) => {

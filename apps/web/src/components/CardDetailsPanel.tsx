@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Card, type WorkflowColumn } from "../api";
+import { Icon } from "./icons";
 import { MarkdownBody } from "./MarkdownBody";
 
 export function CardDetailsPanel({
@@ -16,16 +17,18 @@ export function CardDetailsPanel({
   const [error, setError] = useState<string | null>(null);
 
   return (
-    <aside className="flex h-full min-h-0 w-full shrink-0 flex-col border-l border-line bg-panel md:w-[380px]">
-      <header className="flex items-center justify-between border-b border-line px-4 py-3">
-        <div>
-          <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">Card</div>
-          <h2 className="text-sm font-semibold">Card Details</h2>
+    <aside className="detailspane">
+      <div className="reviewhead">
+        <div className="rtabs">
+          <span className="rtab active">
+            <Icon name="panel" />
+            Card Details
+          </span>
         </div>
-        <button type="button" onClick={onClose} className="text-sm text-muted hover:text-paper">
+        <button type="button" onClick={onClose} className="btn details" style={{ marginLeft: "auto" }}>
           Close
         </button>
-      </header>
+      </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
         {error ? <p className="text-xs text-deny">{error}</p> : null}
         <EditableField
@@ -39,7 +42,9 @@ export function CardDetailsPanel({
           onError={setError}
         />
         <label className="block">
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">Status</span>
+          <span className="section" style={{ margin: 0, padding: 0 }}>
+            Status
+          </span>
           <select
             value={card.status}
             onChange={(event) => {
@@ -138,18 +143,14 @@ function EditableField({
               className="w-full rounded border border-line bg-ink px-2 py-2 font-mono text-xs leading-relaxed"
             />
           ) : (
-            <input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              aria-label={`${label} editor`}
-              className="w-full rounded border border-line bg-ink px-2 py-1.5 text-sm"
-            />
+            <input value={draft} onChange={(event) => setDraft(event.target.value)} aria-label={`${label} editor`} className="w-full rounded border border-line bg-ink px-2 py-1.5 text-sm" />
           )}
           <div className="flex gap-2">
             <button
               type="button"
               disabled={saving || (!markdown && !draft.trim())}
-              className="rounded bg-signal px-2.5 py-1 text-xs font-medium text-ink disabled:opacity-50"
+              className="btn primary"
+              style={{ height: 26 }}
               onClick={() => {
                 setSaving(true);
                 onError(null);
@@ -163,7 +164,8 @@ function EditableField({
             </button>
             <button
               type="button"
-              className="rounded border border-line px-2.5 py-1 text-xs text-muted"
+              className="btn"
+              style={{ height: 26 }}
               onClick={() => {
                 setDraft(value);
                 setEditing(false);

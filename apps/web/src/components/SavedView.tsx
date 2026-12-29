@@ -20,9 +20,9 @@ export function SavedView({
 
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <header className="border-b border-line px-5 py-4">
-        <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Library</div>
-        <h1 className="text-xl font-semibold tracking-tight">Saved messages</h1>
+      <header className="pagehead">
+        <div className="crumbs">Library</div>
+        <h1>Saved messages</h1>
       </header>
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
       <div className="min-h-0 flex-1 space-y-2 overflow-auto p-4">

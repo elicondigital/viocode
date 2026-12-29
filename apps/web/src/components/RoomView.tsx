@@ -76,15 +76,19 @@ export function RoomView({
   const effectiveDir = room.workingDir || project.repoRoot || "Project default";
 
   return (
-    <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
-      <header className="flex flex-wrap items-center gap-3 border-b border-line bg-panel/40 px-4 py-3">
-        <button type="button" onClick={onBack} className="text-sm text-muted hover:text-paper">
-          {room.kind === "dm" ? "Direct" : "Rooms"}
-        </button>
-        <div>
-          <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">{room.kind}</div>
-          <h1 className="text-base font-semibold">{room.title}</h1>
+    <section className="room">
+      <header className="roomhead" style={{ minHeight: 0 }}>
+        <div className="roomtop">
+          <div className="crumbs" style={{ margin: 0 }}>
+            <button type="button" onClick={onBack} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+              {project.name}
+            </button>
+            <span>/</span>
+            <span>{room.kind === "dm" ? "Direct" : "Rooms"}</span>
+          </div>
         </div>
+        <h1>{room.kind === "channel" ? `#${room.title.replace(/^#/, "")}` : room.title}</h1>
+        <div className="roommeta">
         <form
           className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
           onSubmit={(event) => {
@@ -119,6 +123,7 @@ export function RoomView({
         <button type="button" onClick={() => void destroy().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not delete the room"))} className="rounded border border-deny px-3 py-1.5 text-sm text-deny">
           Delete room
         </button>
+        </div>
       </header>
       {error ? <p className="px-4 py-2 text-xs text-deny">{error}</p> : null}
       <ChatPane roomId={room.id} onOpenCard={onOpenCard} />
