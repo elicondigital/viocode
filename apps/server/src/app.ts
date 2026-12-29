@@ -34,6 +34,8 @@ import {
   updateProjectSchema,
   updateRoomSchema,
   updateSettingsSchema,
+  updateProfileSchema,
+  updateOrganizationMemberSchema,
   updateWorkflowSchema,
   activateOrganizationSchema,
   upsertEnvVarSchema,
@@ -81,7 +83,7 @@ import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
 import { ensureRunnerBundle, readRunnerInstallFile, renderInstallScript, requestOrigin } from "./runner-dist.js";
 import { readWebFile, resolveWebFile } from "./static.js";
-import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
+import { currentOrganizationId, isOrgAdmin, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
 import { avatarFileResponse, isAllowedAvatarUrl, publicAvatarPath, storeAvatarFile } from "./avatars.js";
 import { fileResponse, MAX_UPLOAD_BYTES, storeUpload } from "./uploads.js";
 import { attachLocalRepo, WorktreeManager } from "./worktree-manager.js";
@@ -179,6 +181,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       const body = { error: { code: error.code, message: error.message } };
       if (error.status === 409) return c.json(body, 409);
       if (error.status === 404) return c.json(body, 404);
+      if (error.status === 403) return c.json(body, 403);
+      if (error.status === 401) return c.json(body, 401);
       return c.json(body, 400);
     }
     console.error(error);
@@ -339,6 +343,26 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     });
   });
 
+  app.patch("/api/auth/me", async (c) => {
+    const user = await resolveRequestUser({
+      store,
+      authMode,
+      cookieHeader: c.req.header("cookie"),
+      authorization: c.req.header("authorization"),
+    });
+    if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
+    const parsed = updateProfileSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const updated = await store.updateUser(user.id, parsed.data);
+    return c.json({
+      user: updated,
+      authMode,
+      hosted,
+      allowSignup: hostedRuntime.allowSignup,
+      publicUrl: hostedRuntime.publicUrl,
+    });
+  });
+
   app.post("/api/auth/tokens", async (c) => {
     const parsed = createTokenSchema.safeParse((await readJson(c)) ?? {});
     if (!parsed.success) return invalid(c, parsed.error);
@@ -372,9 +396,10 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   );
 
   app.get("/api/runners/folders", async (c) => {
+    const runnerUserId = hosted ? c.get("user").id : undefined;
     const inspected = await runners.inspect({
       organizationId: c.get("tenant").organization.id,
-      userId: hosted ? c.get("user").id : undefined,
+      userId: runnerUserId,
     });
     if (!inspected) {
       return c.json({ error: { code: "not_configured", message: "Connect a runner on your computer to list folders." } }, 409);
@@ -382,7 +407,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json({
       allowedFolders: inspected.allowedFolders,
       repos: inspected.repos,
-      needsUpgrade: Boolean(runners.findOnline(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined)?.protocolVersion === 1),
+      needsUpgrade: Boolean(runners.findOnline(c.get("tenant").organization.id, runnerUserId)?.protocolVersion === 1),
     });
   });
 
@@ -485,13 +510,73 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json(await store.listOrganizationMembers(orgId));
   });
 
+  app.patch("/api/organizations/:orgId/members/:userId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const targetUserId = c.req.param("userId");
+    const actor = await store.getOrganizationMember(orgId, c.get("user").id);
+    if (!actor) return missing(c, "Organization not found.");
+    if (!isOrgAdmin(actor.role)) {
+      return c.json({ error: { code: "forbidden", message: "Only owners and admins can change member roles." } }, 403);
+    }
+    const parsed = updateOrganizationMemberSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const target = await store.getOrganizationMember(orgId, targetUserId);
+    if (!target) return missing(c, "Member not found.");
+    if (target.role === "owner") {
+      return c.json({ error: { code: "forbidden", message: "The organization owner cannot be changed." } }, 403);
+    }
+    const nextRole = parsed.data.role;
+    if (isOrgAdmin(target.role) && nextRole === "member") {
+      const admins = await store.countOrganizationAdmins(orgId);
+      if (admins <= 1) {
+        return c.json({ error: { code: "forbidden", message: "The last admin cannot be demoted." } }, 403);
+      }
+    }
+    await store.setOrganizationMemberRole(orgId, targetUserId, nextRole);
+    const members = await store.listOrganizationMembers(orgId);
+    return c.json(members.find((item) => item.userId === targetUserId) ?? members);
+  });
+
+  app.delete("/api/organizations/:orgId/members/:userId", async (c) => {
+    const orgId = c.req.param("orgId");
+    const targetUserId = c.req.param("userId");
+    const actor = await store.getOrganizationMember(orgId, c.get("user").id);
+    if (!actor) return missing(c, "Organization not found.");
+    if (!isOrgAdmin(actor.role)) {
+      return c.json({ error: { code: "forbidden", message: "Only owners and admins can remove members." } }, 403);
+    }
+    const target = await store.getOrganizationMember(orgId, targetUserId);
+    if (!target) return missing(c, "Member not found.");
+    if (target.role === "owner") {
+      return c.json({ error: { code: "forbidden", message: "The organization owner cannot be removed." } }, 403);
+    }
+    if (isOrgAdmin(target.role)) {
+      const admins = await store.countOrganizationAdmins(orgId);
+      if (admins <= 1) {
+        return c.json({ error: { code: "forbidden", message: "The last admin cannot be removed." } }, 403);
+      }
+    }
+    await store.removeOrganizationMember(orgId, targetUserId);
+    const account = await store.getUser(targetUserId);
+    if (account?.activeOrganizationId === orgId) {
+      const personal = await store.ensurePersonalOrganization(account);
+      await store.setActiveOrganization(targetUserId, personal.id);
+    }
+    hub.disconnectMember(targetUserId, orgId);
+    runners.disconnectMember(targetUserId, orgId);
+    return c.json({ ok: true });
+  });
+
   app.get("/api/settings", async (c) => {
     const settings = await store.getSettings(c.get("tenant").organization.id);
     const controlPlaneUrl = hosted && hostedRuntime.publicUrl ? hostedRuntime.publicUrl : settings.controlPlaneUrl;
-    return c.json({ ...settings, controlPlaneUrl, secretWarning: hosted ? null : secretBox.warning, hosted, publicUrl: hostedRuntime.publicUrl });
+    const secretWarning = hosted || !isOrgAdmin(c.get("tenant").role) ? null : secretBox.warning;
+    return c.json({ ...settings, controlPlaneUrl, secretWarning, hosted, publicUrl: hostedRuntime.publicUrl });
   });
 
   app.patch("/api/settings", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change organization settings.");
+    if (denied) return denied;
     const parsed = updateSettingsSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     if (hosted && parsed.data.controlPlaneUrl && hostedRuntime.publicUrl && parsed.data.controlPlaneUrl.replace(/\/$/, "") !== hostedRuntime.publicUrl) {
@@ -511,16 +596,17 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
 
   app.get("/api/providers", async (c) => {
     const rows = await store.listProviders(c.get("tenant").organization.id);
+    const admin = isOrgAdmin(c.get("tenant").role);
     return c.json(
       rows.map((row) => ({
         id: row.id,
         kind: row.kind,
         label: row.label,
         enabled: row.enabled,
-        baseUrl: row.baseUrl,
+        baseUrl: admin ? row.baseUrl : null,
         model: row.model,
         hasSecret: row.hasSecret,
-        secretPreview: row.encryptedSecret ? maskSecret(decryptSecret(row.encryptedSecret, secretBox.key)) : null,
+        secretPreview: admin && row.encryptedSecret ? maskSecret(decryptSecret(row.encryptedSecret, secretBox.key)) : null,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       })),
@@ -528,6 +614,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.put("/api/providers", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change provider credentials.");
+    if (denied) return denied;
     const parsed = upsertProviderSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     try {
@@ -569,30 +657,42 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/agent-profiles", async (c) =>
-    c.json(await Promise.all((await store.listAgents(c.get("tenant").organization.id)).map((agent) => publicAgent(store, secretBox, agent)))),
+    c.json(
+      await Promise.all(
+        (await store.listAgents(c.get("tenant").organization.id)).map((agent) =>
+          publicAgent(store, secretBox, agent, isOrgAdmin(c.get("tenant").role)),
+        ),
+      ),
+    ),
   );
 
   app.post("/api/agent-profiles", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can create agents.");
+    if (denied) return denied;
     const parsed = createAgentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    return c.json(await publicAgent(store, secretBox, await store.createAgent(parsed.data, c.get("tenant").organization.id)), 201);
+    return c.json(await publicAgent(store, secretBox, await store.createAgent(parsed.data, c.get("tenant").organization.id), true), 201);
   });
 
   app.get("/api/agent-profiles/:agentId", async (c) => {
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
-    return c.json(await publicAgent(store, secretBox, agent));
+    return c.json(await publicAgent(store, secretBox, agent, isOrgAdmin(c.get("tenant").role)));
   });
 
   app.patch("/api/agent-profiles/:agentId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can edit agents.");
+    if (denied) return denied;
     const parsed = updateAgentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
-    return c.json(await publicAgent(store, secretBox, await store.updateAgent(agent.id, parsed.data)));
+    return c.json(await publicAgent(store, secretBox, await store.updateAgent(agent.id, parsed.data), true));
   });
 
   app.delete("/api/agent-profiles/:agentId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can delete agents.");
+    if (denied) return denied;
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     await store.deleteAgent(agent.id);
@@ -600,6 +700,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.put("/api/agent-profiles/:agentId/env", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change agent environment variables.");
+    if (denied) return denied;
     const parsed = upsertEnvVarSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
@@ -614,6 +716,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.delete("/api/agent-profiles/:agentId/env/:key", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change agent environment variables.");
+    if (denied) return denied;
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     await store.deleteEnvVar(agent.id, c.req.param("key"));
@@ -621,6 +725,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.post("/api/agent-profiles/:agentId/avatar", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can edit agents.");
+    if (denied) return denied;
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     const contentType = c.req.header("content-type") ?? "";
@@ -639,7 +745,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
           }
         }
         const updated = await store.setAgentAvatar(agent.id, parsed.data.avatarUrl);
-        return c.json(await publicAgent(store, secretBox, updated));
+        return c.json(await publicAgent(store, secretBox, updated, true));
       }
       const body = await c.req.parseBody();
       const file = body.file;
@@ -655,7 +761,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         bytes,
       });
       const updated = await store.setAgentAvatar(agent.id, publicAvatarPath(agent.id, Date.now()));
-      return c.json(await publicAgent(store, secretBox, updated));
+      return c.json(await publicAgent(store, secretBox, updated, true));
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not store the avatar.";
       return c.json({ error: { code: "invalid", message } }, 400);
@@ -679,10 +785,12 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.delete("/api/agent-profiles/:agentId/avatar", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can edit agents.");
+    if (denied) return denied;
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     const updated = await store.setAgentAvatar(agent.id, null);
-    return c.json(await publicAgent(store, secretBox, updated));
+    return c.json(await publicAgent(store, secretBox, updated, true));
   });
 
   app.get("/api/agent-profiles/:agentId/memories", async (c) => {
@@ -698,6 +806,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.post("/api/agent-profiles/:agentId/memories", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change agent memories.");
+    if (denied) return denied;
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     const parsed = createMemorySchema.safeParse(await readJson(c));
@@ -751,6 +861,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.patch("/api/memories/:memoryId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change agent memories.");
+    if (denied) return denied;
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
     if (!(await memoryAllowedForViewer(store, existing, c.get("user").id))) return missing(c, "Memory not found.");
@@ -760,6 +872,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.delete("/api/memories/:memoryId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change agent memories.");
+    if (denied) return denied;
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
     if (!(await memoryAllowedForViewer(store, existing, c.get("user").id))) return missing(c, "Memory not found.");
@@ -777,6 +891,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.post("/api/collective-consciousness", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change shared memories.");
+    if (denied) return denied;
     const parsed = createMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     if (parsed.data.sourceRoomId) {
@@ -802,6 +918,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.patch("/api/collective-consciousness/:memoryId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change shared memories.");
+    if (denied) return denied;
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id || existing.tier !== "collective") {
       return missing(c, "Memory not found.");
@@ -812,6 +930,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.delete("/api/collective-consciousness/:memoryId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can change shared memories.");
+    if (denied) return denied;
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id || existing.tier !== "collective") {
       return missing(c, "Memory not found.");
@@ -1627,8 +1747,13 @@ async function providerSecret(
   };
 }
 
-async function publicAgent(store: Store, secretBox: SecretBox, agent: Awaited<ReturnType<Store["getAgent"]>> extends infer T ? Exclude<T, null> : never) {
-  const rows = await store.listEnvVars(agent.id);
+async function publicAgent(
+  store: Store,
+  secretBox: SecretBox,
+  agent: Awaited<ReturnType<Store["getAgent"]>> extends infer T ? Exclude<T, null> : never,
+  includeSecrets = false,
+) {
+  const rows = includeSecrets ? await store.listEnvVars(agent.id) : [];
   return {
     ...agent,
     envVars: rows.map((row) => ({
@@ -1640,6 +1765,17 @@ async function publicAgent(store: Store, secretBox: SecretBox, agent: Awaited<Re
       updatedAt: row.updatedAt,
     })),
   };
+}
+
+function requireOrgAdmin(
+  c: {
+    get: (key: "tenant") => TenantContext;
+    json: (body: unknown, status?: 403) => Response;
+  },
+  message: string,
+): Response | null {
+  if (isOrgAdmin(c.get("tenant").role)) return null;
+  return c.json({ error: { code: "forbidden", message } }, 403);
 }
 
 async function decryptAgentEnv(store: Store, secretBox: SecretBox, agentId: string): Promise<Record<string, string>> {
@@ -1686,10 +1822,11 @@ function attachWebSocket(
       const room = await store.getRoom(roomId);
       const organizationId = room ? await store.roomOrganizationId(room) : null;
       const allowed = Boolean(room && organizationId && (await store.userCanAccessRoom(room, user.id, organizationId)));
-      if (!allowed) {
+      if (!allowed || !organizationId) {
         socket.close(1008, "Room not found");
         return;
       }
+      hub.trackSocket(socket, user.id, organizationId);
       socket.send(JSON.stringify({ type: "ready", roomId }));
       const unsubscribe = hub.subscribe(roomId, (payload) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));

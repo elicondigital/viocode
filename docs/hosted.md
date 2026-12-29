@@ -127,7 +127,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.production --profile b
 
 ## Runner connect command
 
-After sign-in, Settings shows an install command like:
+After sign-in, Personal settings shows an install command like:
 
 ```bash
 curl -fsSL https://app.viocode.dev/runner/install.sh | sh -s -- --server https://app.viocode.dev --token <token> --allow ~/Projects

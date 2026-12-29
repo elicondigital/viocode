@@ -81,6 +81,16 @@ export class RunnerRegistry {
     this.pingTimer.unref?.();
   }
 
+  disconnectMember(userId: string, organizationId: string): void {
+    for (const [runnerId, session] of this.sessions) {
+      if (session.userId !== userId || session.organizationId !== organizationId) continue;
+      this.sessions.delete(runnerId);
+      if (session.socket.readyState === session.socket.OPEN || session.socket.readyState === session.socket.CONNECTING) {
+        session.socket.close(1008, "Removed from organization");
+      }
+    }
+  }
+
   attach(socket: WebSocket, userId: string, organizationId: string): void {
     let runnerId: string | null = null;
     socket.on("message", (data) => {

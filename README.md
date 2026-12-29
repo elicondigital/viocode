@@ -83,13 +83,13 @@ npm run dev
 
 This path is zero-config. SQLite is the database. `VIOCODE_AUTH_MODE` defaults to `local`, so the local owner is signed in automatically. Semantic search uses a local hash embedding and in-database cosine similarity when Qdrant is not running.
 
-Open Settings to set your folder on this computer for the current project, detect CLIs, connect a runner, and store API keys. Each person sets their own folder. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`. Open Direct Messages, pick an agent or teammate, and send a message. Agent DMs use your runner when one is connected. With no folder, the job uses the runner scratch directory.
+Open Settings for your profile and your own runner, including the install, allow-folder, and uninstall commands. The sidebar runner card opens that runner section. Organization settings are admin only: members and invites, shared API keys, provider credentials, embeddings, and agent create, edit, and delete. Members can still see and use agents. Open a board and choose Board settings for that board's name, your folder on this computer, workflow, GitHub or Bitbucket, Jira, and agent roles. Each person sets their own folder. Open Agents to view profiles such as `@backend`. Admins choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`. Open Direct Messages, pick an agent or teammate, and send a message. Agent DMs use your runner when one is connected. With no folder, the job uses the runner scratch directory.
 
 To populate a local development workspace for screenshots, start the app and run `VIOCODE_DEMO_SEED=1 npm run demo-seed`. That script is opt-in and does not run on server start.
 
 ### Local runner
 
-Install a permanent background runner from Settings. Copy the install command, which looks like:
+Install a permanent background runner from Personal settings. Copy the install command, which looks like:
 
 ```bash
 curl -fsSL http://127.0.0.1:8787/runner/install.sh | sh -s -- --server http://127.0.0.1:8787 --token <token> --allow ~/Projects
@@ -99,7 +99,7 @@ That command downloads a self-contained runner bundle from the control plane, st
 
 One runner can serve many projects. The install command no longer pins a repository. `--allow` sets the folders the runner may use. The default is `~/Projects` when that folder already exists. The installer does not create missing folders. The server cannot make the runner work outside those folders. Paths are resolved through symlinks before the check. The installer writes `~/.local/bin/viocode-runner`. Add another folder later with `~/.local/bin/viocode-runner allow /path/to/folder`. The running runner picks up the new folder automatically.
 
-If you installed an older runner that used `--repo`, rerun the install command from Settings. Until you do, Viocode will not send that runner work for a folder other than the one it still reports.
+If you installed an older runner that used `--repo`, rerun the install command from Personal settings. Until you do, Viocode will not send that runner work for a folder other than the one it still reports.
 
 The installer keeps the `PATH` of the shell that ran it, adds the directory of the Node used at install, and then appends common fallbacks such as `~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/Library/pnpm`, and Homebrew. The runner also appends those fallbacks at startup, so a user's own `PATH` order still wins.
 
@@ -108,7 +108,7 @@ Logs:
 - macOS: `~/Library/Logs/viocode-runner/runner.log`
 - Linux: `~/.local/state/viocode-runner/runner.log`
 
-Uninstall with the command in Settings, even when no fresh token is on screen:
+Uninstall with the command in Personal settings, even when no fresh token is on screen:
 
 ```bash
 curl -fsSL http://127.0.0.1:8787/runner/uninstall.sh | sh
@@ -129,7 +129,7 @@ npm run runner -- detect
 npm run runner -- connect --server http://127.0.0.1:8787 --allow ~/Projects
 ```
 
-`make runner ARGS="detect"` does the same. In `VIOCODE_AUTH_MODE=required`, pass `--token` from Settings or `/api/auth/tokens`.
+`make runner ARGS="detect"` does the same. In `VIOCODE_AUTH_MODE=required`, pass `--token` from Personal settings or `/api/auth/tokens`.
 
 The runner registers with `runner:hello`, heartbeats, reconnects with exponential backoff, creates or reuses `viocode/card-<id>` worktrees, streams CLI output, and returns `git status` plus `git diff`. A rejected token stops reconnecting so the service does not spin in a tight loop.
 
@@ -150,7 +150,7 @@ npm start
 make up
 ```
 
-This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787. Install a runner on the host with the install command in Settings. The control plane serves the installer and runner bundle, including when auth is required. Those download endpoints expose no secrets or tenant data.
+This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787. Install a runner on the host with the install command in Personal settings. The control plane serves the installer and runner bundle, including when auth is required. Those download endpoints expose no secrets or tenant data.
 
 ```bash
 make logs
@@ -177,11 +177,11 @@ Copy `.env.example` if you want to override the host, port, data directory, or p
 | `VIOCODE_REPO_ROOT` | Git checkout the factory refers to. Defaults to this repository. |
 | `VIOCODE_MATERIALIZE_WORKTREES` | Set to `0` to skip `git worktree add` on agent runs. Default is on. |
 | `VIOCODE_AUTH_MODE` | `local` (default) auto-authenticates the local owner. `required` demands login. |
-| `GITHUB_TOKEN`, `GITHUB_OWNER`, `GITHUB_REPO` | Optional live GitHub diffs. Prefer per-project Git settings in the UI. |
+| `GITHUB_TOKEN`, `GITHUB_OWNER`, `GITHUB_REPO` | Optional live GitHub diffs. Prefer per-board Git settings in the UI. |
 | `BITBUCKET_*` / `BITBUCKET_SERVER_*` | Optional Bitbucket Cloud or Server diffs. |
-| `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | Optional Jira fallback. Prefer per-project Jira settings in the UI. |
+| `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | Optional Jira fallback. Prefer per-board Jira settings in the UI. |
 
-CLI adapters do not shell out through a string. They spawn `claude`, `codex`, or `opencode` when that binary is on `PATH`, either in process or on a connected runner. If it is missing, the room gets a clear failure instead of a fake reply. API adapters stream from Anthropic or OpenAI-compatible endpoints when a key is stored in Settings.
+CLI adapters do not shell out through a string. They spawn `claude`, `codex`, or `opencode` when that binary is on `PATH`, either in process or on a connected runner. If it is missing, the room gets a clear failure instead of a fake reply. In a direct message that failure does not suggest `@mock`. API adapters stream from Anthropic or OpenAI-compatible endpoints when a key is stored in Organization settings.
 
 Secrets are never returned raw. The API sends masked previews only. Local CLI subscription tokens stay on the runner machine.
 

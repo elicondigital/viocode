@@ -17,7 +17,8 @@ export type Selection =
   | { type: "rooms" }
   | { type: "card"; cardId: string }
   | { type: "room"; roomId: string; kind: "channel" | "dm" }
-  | { type: "settings" }
+  | { type: "settings"; runners?: boolean }
+  | { type: "board-settings" }
   | { type: "agents" }
   | { type: "saved" }
   | { type: "collective" };
@@ -146,7 +147,7 @@ export function Sidebar({
         <Nav icon="rooms" label="Rooms" active={selection.type === "rooms" || selection.type === "room"} onClick={() => onSelect({ type: "rooms" })} />
         <Nav icon="agents" label="Agents" active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })} />
         <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
-        <Nav icon="settings" label="Settings" active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })} />
+        <Nav icon="settings" label="Settings" active={selection.type === "settings" || selection.type === "board-settings"} onClick={() => onSelect({ type: "settings" })} />
       </div>
       <div className="side-scroll">
         <div className="section" style={{ marginTop: 0 }}>
@@ -189,7 +190,7 @@ export function Sidebar({
         />
         <Nav icon="agents" label="Agents" active={selection.type === "agents"} end={String(agents.length)} onClick={() => onSelect({ type: "agents" })} />
         <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
-        <Nav icon="settings" label="Settings" active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })} />
+        <Nav icon="settings" label="Settings" active={selection.type === "settings" || selection.type === "board-settings"} onClick={() => onSelect({ type: "settings" })} />
         </div>
         <div className="section">
           Channels
@@ -262,7 +263,7 @@ export function Sidebar({
         <button
           type="button"
           className="runner"
-          onClick={() => onSelect({ type: "settings" })}
+          onClick={() => onSelect({ type: "settings", runners: true })}
           title={runner ? computerName : "Runner offline"}
           aria-label={runner ? `Runner online on ${computerName}` : "Runner offline"}
         >

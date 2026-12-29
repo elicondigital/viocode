@@ -63,6 +63,11 @@ textarea {
   color: inherit;
 }
 
+button.bg-signal,
+.btn.primary {
+  color: var(--ink);
+}
+
 svg.icon {
   width: 16px;
   height: 16px;

@@ -36,6 +36,7 @@ export function Board({
   onCreateProject,
   onProject,
   onOpenCollective,
+  onOpenBoardSettings,
   agentsRunning = 0,
   user,
   hosted = false,
@@ -55,6 +56,7 @@ export function Board({
   onCreateProject: (name: string, repoRoot: string) => Promise<void>;
   onProject: (project: Project) => void;
   onOpenCollective: () => void;
+  onOpenBoardSettings: () => void;
   createBoardTick?: number;
   createCardTick?: number;
 }) {
@@ -192,6 +194,12 @@ export function Board({
                 <Icon name="workflow" />
                 Workflow
                 <Icon name="down" size={11} style={{ color: "#91988f" }} />
+              </button>
+            ) : null}
+            {project ? (
+              <button type="button" className="btn" onClick={onOpenBoardSettings}>
+                <Icon name="settings" />
+                Board settings
               </button>
             ) : null}
             {project?.issueTracker === "jira" ? (

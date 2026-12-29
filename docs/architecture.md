@@ -72,13 +72,13 @@ CLI adapters use `spawn` with an argument array. Per-agent env vars are merged i
 
 When a local CLI agent is invoked and a matching connected runner is online, the control plane dispatches `runner:execute` over `/ws/runner` and streams `runner:chunk` frames into the room. When no runner is connected, `npm run dev` keeps the in-process local execution fallback.
 
-`GET /api/providers/detect` reports which CLI binaries are on `PATH` or on a connected runner. API keys live in `provider_configs`, encrypted with AES-256-GCM. The key is derived from `VIOCODE_SECRET_KEY`. A development fallback exists and the settings API returns a warning when it is in use. Responses never include the raw secret.
+`GET /api/providers/detect` reports which CLI binaries are on `PATH` or on a connected runner. API keys live in `provider_configs`, encrypted with AES-256-GCM. The key is derived from `VIOCODE_SECRET_KEY`. A development fallback exists and the settings API returns a warning to admins when it is in use. Responses never include the raw secret. Members do not receive secret previews.
 
 ## 3. Local runner protocol
 
 `viocode-runner connect --server <url> [--token <bearer>] [--allow <folder>] [--name <label>]` opens `/ws/runner`. The same command can read `--config-dir`, which loads `config.json` and an owner-only `token` file written by the installer.
 
-Settings shows a copyable install command:
+Personal settings shows a copyable install command:
 
 ```bash
 curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> --token <bearer> --allow ~/Projects
@@ -223,7 +223,13 @@ The original board, room, and review routes remain. New routes include:
 
 ## 10. Web UI and Settings
 
-The web client is a browser app. Settings includes a Local Runners panel with connected runners, detected CLIs, attached repos, a copyable install command, a copyable uninstall command, and the foreground `viocode-runner connect` command for checkout use. Folder picking is a typed repository path.
+The web client is a browser app. Settings is split into three areas.
+
+- Personal settings are available to every signed-in user. They cover profile name and handle, creating or joining an organization, the browser control plane URL, the user's own runners, CLI detection, and the install, allow-folder, and uninstall commands. The sidebar runner card opens this runner section.
+- Organization settings are admin only. They cover members and invites, promote, demote, and remove, shared API keys and provider credentials, embedding settings, and a pointer to agent administration. The server rejects mutating organization endpoints for members and does not return provider secrets or agent env vars to members. Members can still list and use agents. The last owner or admin cannot be removed or demoted. A personal workspace keeps its sole user as admin.
+- Board settings open from the board and are labeled with that board's name. They cover the current user's folder, workflow, GitHub or Bitbucket, Jira, and agent roles. Existing board edit permissions stay in place: any member of the workspace can change shared board settings, and every member can set their own folder.
+
+Deep links `#/settings`, `#/settings/personal`, `#/settings/runners`, `#/settings/organization`, and `#/settings/board` open the matching area.
 
 ## 11. Jira sync
 
@@ -231,7 +237,7 @@ The web client is a browser app. Settings includes a Local Runners panel with co
 
 ## 12. Auth
 
-`VIOCODE_AUTH_MODE=local` is the default for `npm run dev`. The server auto-authenticates the local owner so the UI opens immediately. Register and login still work for testing. `required` is the Docker default. Passwords use `crypto.scrypt` with a per-user salt. Web clients get an HTTP-only session cookie. Runners connecting to a remote control plane mint a Bearer token from `/api/auth/tokens` or copy it from Settings.
+`VIOCODE_AUTH_MODE=local` is the default for `npm run dev`. The server auto-authenticates the local owner so the UI opens immediately. Register and login still work for testing. `required` is the Docker default. Passwords use `crypto.scrypt` with a per-user salt. Web clients get an HTTP-only session cookie. Runners connecting to a remote control plane mint a Bearer token from `/api/auth/tokens` or copy it from Personal settings.
 
 ## 13. Still later
 

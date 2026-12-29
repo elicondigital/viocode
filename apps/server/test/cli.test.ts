@@ -19,4 +19,16 @@ describe("CLI agent adapters", () => {
     expect(events[0]).toContain("claude");
     expect(spec.buildArgs("hello")).toEqual(["-p", "hello"]);
   });
+
+  it("does not suggest @mock when a CLI is missing in a direct message", async () => {
+    const spec = CLI_AGENT_SPECS[0];
+    expect(spec).toBeDefined();
+    if (!spec) return;
+    const adapter = createCliAdapter(spec, async () => false);
+    const dm = await adapter.run({ prompt: "hello", roomId: "rom_dm", roomKind: "dm" }, { emit: () => undefined });
+    expect(dm.output).toContain("Install the CLI.");
+    expect(dm.output).not.toContain("@mock");
+    const channel = await adapter.run({ prompt: "hello", roomId: "rom_ch", roomKind: "channel" }, { emit: () => undefined });
+    expect(channel.output).toContain("@mock");
+  });
 });

@@ -1801,6 +1801,32 @@ export class Store {
     return row ? this.toUser(row) : null;
   }
 
+  async updateUser(id: string, patch: { displayName?: string; handle?: string }): Promise<UserAccount> {
+    const existing = await this.getUser(id);
+    if (!existing) throw new StoreError(404, "not_found", "Account not found.");
+    const { users } = this.t();
+    const nextHandle = patch.handle?.trim().toLowerCase();
+    try {
+      await run(
+        this.dialect,
+        this.db
+          .update(users)
+          .set({
+            displayName: patch.displayName?.trim() || existing.displayName,
+            handle: nextHandle || existing.handle,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, id)),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new StoreError(409, "conflict", "An account with that handle already exists.");
+      throw error;
+    }
+    const updated = await this.getUser(id);
+    if (!updated) throw new Error("User update failed");
+    return updated;
+  }
+
   async getUserByEmail(email: string): Promise<(UserAccount & { passwordHash: string; passwordSalt: string }) | null> {
     const { users } = this.t();
     const row = await one<typeof users.$inferSelect>(
@@ -2503,6 +2529,36 @@ export class Store {
     const created = await this.getOrganization(id);
     if (!created) throw new Error("Organization insert failed");
     return created;
+  }
+
+  async countOrganizationAdmins(organizationId: string): Promise<number> {
+    const rows = await this.listOrganizationMemberRows(organizationId);
+    return rows.filter((row) => row.role === "owner" || row.role === "admin").length;
+  }
+
+  async setOrganizationMemberRole(organizationId: string, userId: string, role: OrganizationRole): Promise<void> {
+    const existing = await this.getOrganizationMember(organizationId, userId);
+    if (!existing) throw new StoreError(404, "not_found", "Member not found.");
+    const { organizationMembers } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .update(organizationMembers)
+        .set({ role })
+        .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.userId, userId))),
+    );
+  }
+
+  async removeOrganizationMember(organizationId: string, userId: string): Promise<void> {
+    const existing = await this.getOrganizationMember(organizationId, userId);
+    if (!existing) throw new StoreError(404, "not_found", "Member not found.");
+    const { organizationMembers } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .delete(organizationMembers)
+        .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.userId, userId))),
+    );
   }
 
   async addOrganizationMember(organizationId: string, userId: string, role: OrganizationRole = "member"): Promise<void> {

@@ -3,9 +3,8 @@ import { api, uploadForm, type AgentMemory, type AgentProfile, type Project, typ
 import { AgentAvatar, RolePill } from "./AgentAvatar";
 
 const PROVIDERS = ["mock", "cli-claude", "api-claude", "cli-codex", "api-codex", "api-openai", "cli-opencode"] as const;
-const ROLE_SUGGESTIONS = ["Coder", "DevOps", "Sysadmin", "Reviewer", "Architect"] as const;
 
-export function AgentsView({ project }: { project: Project | null }) {
+export function AgentsView({ project, canManage = false }: { project: Project | null; canManage?: boolean }) {
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -48,12 +47,16 @@ export function AgentsView({ project }: { project: Project | null }) {
             );
           })}
         </div>
+        {canManage ? (
         <CreateAgentForm
           onCreated={async (agent) => {
             await load();
             setSelectedId(agent.id);
           }}
         />
+        ) : (
+          <p className="border-t border-line px-3 py-3 text-xs text-muted">Members can view and use agents. Admins create and edit them.</p>
+        )}
       </aside>
       <div className="min-h-0 overflow-auto p-4">
         {error ? <p className="text-sm text-deny">{error}</p> : null}
@@ -62,6 +65,7 @@ export function AgentsView({ project }: { project: Project | null }) {
             agent={selected}
             project={project}
             role={roles.find((item) => item.agentId === selected.id) ?? null}
+            canManage={canManage}
             onChanged={load}
             onDeleted={async () => {
               setSelectedId(null);
@@ -105,12 +109,14 @@ function AgentEditor({
   agent,
   project,
   role,
+  canManage,
   onChanged,
   onDeleted,
 }: {
   agent: AgentProfile;
   project: Project | null;
   role: ProjectAgentRole | null;
+  canManage: boolean;
   onChanged: () => Promise<void>;
   onDeleted: () => Promise<void>;
 }) {
@@ -125,8 +131,6 @@ function AgentEditor({
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [envKey, setEnvKey] = useState("");
   const [envValue, setEnvValue] = useState("");
-  const [roleName, setRoleName] = useState(role?.role ?? "");
-  const [responsibilities, setResponsibilities] = useState(role?.responsibilities ?? "");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -137,8 +141,6 @@ function AgentEditor({
     setInstructions(agent.instructions);
     setAvatarUrlDraft(agent.avatarUrl?.startsWith("http") ? agent.avatarUrl : "");
     setPreview(agent.avatarUrl);
-    setRoleName(role?.role ?? "");
-    setResponsibilities(role?.responsibilities ?? "");
   }, [agent, role]);
 
   async function save() {
@@ -164,6 +166,7 @@ function AgentEditor({
         <>
           <div className="flex flex-wrap items-center gap-4">
             <AgentAvatar name={name || agent.name} avatarUrl={preview} size={72} />
+            {canManage ? (
             <div className="space-y-2">
               <label className="block text-xs text-muted">
                 Upload picture
@@ -230,8 +233,11 @@ function AgentEditor({
                 </button>
               ) : null}
             </div>
+            ) : null}
           </div>
 
+          {canManage ? (
+          <>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="text-xs text-muted">
               Name
@@ -260,48 +266,22 @@ function AgentEditor({
             Instructions
             <textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} rows={6} className="mt-1 w-full rounded border border-line bg-ink px-2 py-1.5 text-sm text-paper" />
           </label>
+          </>
+          ) : (
+            <div className="space-y-2 text-sm">
+              <p>@{agent.handle} · {agent.provider}{agent.model ? ` · ${agent.model}` : ""}</p>
+              <p className="text-muted">{agent.instructions || "No instructions."}</p>
+            </div>
+          )}
           {project ? (
             <section className="space-y-2 rounded border border-line p-3">
               <h2 className="text-sm font-medium">Role on {project.name}</h2>
-              <div className="flex flex-wrap gap-2">
-                <select value={roleName} onChange={(event) => setRoleName(event.target.value)} className="rounded border border-line bg-ink px-2 py-1.5 text-sm">
-                  <option value="">No role</option>
-                  {ROLE_SUGGESTIONS.map((item) => (
-                    <option key={item} value={item}>
-                      {item}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={responsibilities}
-                  onChange={(event) => setResponsibilities(event.target.value)}
-                  placeholder="Responsibilities"
-                  className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1.5 text-sm"
-                />
-                <button
-                  type="button"
-                  className="rounded border border-signal px-2 py-1 text-sm text-signal"
-                  onClick={() => {
-                    if (!roleName) {
-                      if (!role) return;
-                      void api(`/api/projects/${project.id}/agent-roles/${agent.id}`, { method: "DELETE" })
-                        .then(onChanged)
-                        .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not clear the role"));
-                      return;
-                    }
-                    void api(`/api/projects/${project.id}/agent-roles/${agent.id}`, {
-                      method: "PUT",
-                      body: JSON.stringify({ role: roleName, responsibilities }),
-                    })
-                      .then(onChanged)
-                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the role"));
-                  }}
-                >
-                  Save role
-                </button>
-              </div>
+              <p className="text-xs text-muted">
+                {role ? `${role.role}${role.responsibilities ? ` · ${role.responsibilities}` : ""}` : "No role on this board."} Change roles in Board settings.
+              </p>
             </section>
           ) : null}
+          {canManage ? (
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => void save().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save"))} className="rounded bg-signal px-3 py-1.5 text-sm font-medium text-ink">
               Save profile
@@ -319,7 +299,9 @@ function AgentEditor({
               Delete agent
             </button>
           </div>
+          ) : null}
 
+          {canManage ? (
           <section>
             <h2 className="text-sm font-medium">Environment variables</h2>
             <ul className="mt-2 space-y-1">
@@ -355,16 +337,17 @@ function AgentEditor({
               </button>
             </form>
           </section>
+          ) : null}
         </>
       ) : (
-        <MemoryTab agentId={agent.id} />
+        <MemoryTab agentId={agent.id} canManage={canManage} />
       )}
       {error ? <p className="text-sm text-deny">{error}</p> : null}
     </div>
   );
 }
 
-function MemoryTab({ agentId }: { agentId: string }) {
+function MemoryTab({ agentId, canManage }: { agentId: string; canManage: boolean }) {
   const [consciousness, setConsciousness] = useState<AgentMemory[]>([]);
   const [memories, setMemories] = useState<AgentMemory[]>([]);
   const [coreText, setCoreText] = useState("");
@@ -391,6 +374,7 @@ function MemoryTab({ agentId }: { agentId: string }) {
       <section>
         <h2 className="text-sm font-medium">Consciousness</h2>
         <p className="mt-1 text-xs text-muted">Core memory, always in context.</p>
+        {canManage ? (
         <form
           className="mt-2 flex gap-2"
           onSubmit={(event) => {
@@ -409,8 +393,10 @@ function MemoryTab({ agentId }: { agentId: string }) {
             Add
           </button>
         </form>
+        ) : null}
         <MemoryList
           memories={consciousness}
+          canManage={canManage}
           editingId={editingId}
           editText={editText}
           onEdit={(memory) => {
@@ -453,6 +439,7 @@ function MemoryTab({ agentId }: { agentId: string }) {
             Search
           </button>
         </form>
+        {canManage ? (
         <form
           className="mt-2 flex gap-2"
           onSubmit={(event) => {
@@ -471,8 +458,10 @@ function MemoryTab({ agentId }: { agentId: string }) {
             Store
           </button>
         </form>
+        ) : null}
         <MemoryList
           memories={memories}
+          canManage={canManage}
           editingId={editingId}
           editText={editText}
           onEdit={(memory) => {
@@ -498,6 +487,7 @@ function MemoryTab({ agentId }: { agentId: string }) {
 
 function MemoryList({
   memories,
+  canManage,
   editingId,
   editText,
   onEdit,
@@ -506,6 +496,7 @@ function MemoryList({
   onDelete,
 }: {
   memories: AgentMemory[];
+  canManage: boolean;
   editingId: string | null;
   editText: string;
   onEdit: (memory: AgentMemory) => void;
@@ -533,6 +524,7 @@ function MemoryList({
           ) : (
             <div className="flex justify-between gap-2">
               <p>{memory.text}</p>
+              {canManage ? (
               <div className="flex gap-2">
                 <button type="button" className="text-xs text-muted hover:text-paper" onClick={() => onEdit(memory)}>
                   Edit
@@ -541,6 +533,7 @@ function MemoryList({
                   Delete
                 </button>
               </div>
+              ) : null}
             </div>
           )}
           {memory.score !== undefined ? <p className="mt-1 font-mono text-[10px] text-muted">score {memory.score.toFixed(3)}</p> : null}

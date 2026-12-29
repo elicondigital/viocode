@@ -266,6 +266,7 @@ async function runAdapter(
           {
             prompt: conversation.prompt,
             roomId: options.room.id,
+            roomKind: options.room.kind,
             cardId: options.room.cardId ?? undefined,
             cwd,
             streamDelayMs: options.streamDelayMs,

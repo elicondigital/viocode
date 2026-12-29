@@ -919,6 +919,34 @@ function convertLegacySqliteDms(sqlite: Database.Database): void {
   }
 }
 
+function ensureOrgAdmins(sqlite: Database.Database): void {
+  const orgs = sqlite.prepare(`SELECT id, created_by_user_id FROM organizations`).all() as Array<{
+    id: string;
+    created_by_user_id: string;
+  }>;
+  const hasAdmin = sqlite.prepare(
+    `SELECT 1 FROM organization_members WHERE organization_id = ? AND role IN ('owner', 'admin') LIMIT 1`,
+  );
+  const creatorMember = sqlite.prepare(
+    `SELECT id FROM organization_members WHERE organization_id = ? AND user_id = ? LIMIT 1`,
+  );
+  const oldestMember = sqlite.prepare(
+    `SELECT id FROM organization_members WHERE organization_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
+  );
+  const promote = sqlite.prepare(`UPDATE organization_members SET role = 'owner' WHERE id = ?`);
+
+  for (const org of orgs) {
+    if (hasAdmin.get(org.id)) continue;
+    const creator = creatorMember.get(org.id, org.created_by_user_id) as { id: string } | undefined;
+    if (creator) {
+      promote.run(creator.id);
+      continue;
+    }
+    const oldest = oldestMember.get(org.id) as { id: string } | undefined;
+    if (oldest) promote.run(oldest.id);
+  }
+}
+
 function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   if (id === "001_create_tables") sqlite.exec(CREATE_TABLES_SQL);
   else if (id === "002_add_columns") addColumns(sqlite);
@@ -927,7 +955,8 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "005_session_organization") bindSessionOrganizations(sqlite);
   else if (id === "006_repair_memberships") repairMemberships(sqlite);
   else if (id === "007_user_local_paths") migrateUserLocalPaths(sqlite);
-  else migratePrivateDms(sqlite);
+  else if (id === "008_private_dms") migratePrivateDms(sqlite);
+  else ensureOrgAdmins(sqlite);
 }
 
 export function migrate(sqlite: Database.Database): void {
