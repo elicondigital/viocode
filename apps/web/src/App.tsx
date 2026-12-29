@@ -17,6 +17,7 @@ import { CardRoom } from "./components/CardRoom";
 import { CollectiveView } from "./components/CollectiveView";
 import { Icon } from "./components/icons";
 import { LoginView } from "./components/LoginView";
+import { RoomsView } from "./components/RoomsView";
 import { RoomView } from "./components/RoomView";
 import { SavedView } from "./components/SavedView";
 import { SettingsView } from "./components/SettingsView";
@@ -41,6 +42,8 @@ export function App() {
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [boardCreateTick, setBoardCreateTick] = useState(0);
+  const [cardCreateTick, setCardCreateTick] = useState(0);
 
   const refreshRooms = useCallback(async (projectId: string) => {
     const [nextChannels, nextDms, nextCards] = await Promise.all([
@@ -302,6 +305,14 @@ export function App() {
             onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
             onCreateRoom={createRoom}
             onDeleteRoom={(roomId) => void deleteRoom(roomId)}
+            onNewBoard={() => {
+              setSelection({ type: "board" });
+              setBoardCreateTick((value) => value + 1);
+            }}
+            onNewCard={() => {
+              setSelection({ type: "board" });
+              setCardCreateTick((value) => value + 1);
+            }}
             onLogout={() => void logout()}
             onLogin={() => setNeedsLogin(true)}
             onSearch={() => setSearchOpen(true)}
@@ -327,6 +338,24 @@ export function App() {
                   setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
                 }}
                 onOpenCollective={() => setSelection({ type: "collective" })}
+                createBoardTick={boardCreateTick}
+                createCardTick={cardCreateTick}
+              />
+            ) : null}
+            {selection.type === "rooms" ? (
+              <RoomsView
+                project={project}
+                channels={channels}
+                cardRooms={cardRooms}
+                dms={dms}
+                onOpenChannel={(roomId) => setSelection({ type: "room", roomId, kind: "channel" })}
+                onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
+                onOpenDm={(roomId) => setSelection({ type: "room", roomId, kind: "dm" })}
+                onCreateRoom={createRoom}
+                onCreatedCard={(cardId) => {
+                  if (project) void refreshRooms(project.id);
+                  setSelection({ type: "card", cardId });
+                }}
               />
             ) : null}
             {selection.type === "card" ? (
@@ -345,10 +374,10 @@ export function App() {
               <RoomView
                 roomId={selection.roomId}
                 project={project}
-                onBack={() => setSelection({ type: "board" })}
+                onBack={() => setSelection({ type: "rooms" })}
                 onDeleted={() => {
                   void refreshRooms(project.id);
-                  setSelection({ type: "board" });
+                  setSelection({ type: "rooms" });
                 }}
                 onPromoted={(card: Card) => {
                   void refreshRooms(project.id);

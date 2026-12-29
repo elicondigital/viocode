@@ -38,6 +38,8 @@ export function Board({
   onOpenCollective,
   agentsRunning = 0,
   user,
+  createBoardTick = 0,
+  createCardTick = 0,
 }: {
   project: Project | null;
   projects: Project[];
@@ -51,6 +53,8 @@ export function Board({
   onCreateProject: (name: string, repoRoot: string) => Promise<void>;
   onProject: (project: Project) => void;
   onOpenCollective: () => void;
+  createBoardTick?: number;
+  createCardTick?: number;
 }) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [title, setTitle] = useState("");
@@ -102,6 +106,14 @@ export function Board({
     }, 2000);
     return () => window.clearInterval(timer);
   }, [project?.id]);
+
+  useEffect(() => {
+    if (createBoardTick > 0) setCreating(true);
+  }, [createBoardTick]);
+
+  useEffect(() => {
+    if (createCardTick > 0) setCardFormOpen(true);
+  }, [createCardTick]);
 
   async function createCard() {
     if (!project) return;

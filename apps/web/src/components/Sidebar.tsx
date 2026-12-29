@@ -14,6 +14,7 @@ import { Icon } from "./icons";
 
 export type Selection =
   | { type: "board" }
+  | { type: "rooms" }
   | { type: "card"; cardId: string }
   | { type: "room"; roomId: string; kind: "channel" | "dm" }
   | { type: "settings" }
@@ -41,6 +42,8 @@ interface SidebarProps {
   onSwitchOrganization: (organizationId: string) => void;
   onCreateRoom: (kind: "channel" | "dm", title: string, workingDir?: string) => Promise<void>;
   onDeleteRoom: (roomId: string) => void;
+  onNewBoard: () => void;
+  onNewCard: () => void;
   onLogout: () => void;
   onLogin: () => void;
   onSearch: () => void;
@@ -66,6 +69,8 @@ export function Sidebar({
   onSwitchOrganization,
   onCreateRoom,
   onDeleteRoom,
+  onNewBoard,
+  onNewCard,
   onLogout,
   onLogin,
   onSearch,
@@ -138,6 +143,7 @@ export function Sidebar({
       </button>
       <div className="mobile-nav">
         <Nav icon="board" label="Board" active={selection.type === "board"} onClick={() => onSelect({ type: "board" })} />
+        <Nav icon="rooms" label="Rooms" active={selection.type === "rooms" || selection.type === "room"} onClick={() => onSelect({ type: "rooms" })} />
         <Nav icon="agents" label="Agents" active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })} />
         <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
         <Nav icon="settings" label="Settings" active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })} />
@@ -145,6 +151,9 @@ export function Sidebar({
       <div className="side-scroll">
         <div className="section" style={{ marginTop: 0 }}>
           Projects
+          <button type="button" aria-label="New board" onClick={onNewBoard} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+            <Icon name="plus" />
+          </button>
         </div>
         {projects.map((item, index) => (
           <button
@@ -173,10 +182,10 @@ export function Sidebar({
         <Nav
           icon="rooms"
           label="Rooms"
-          active={selection.type === "room" && selection.kind === "channel"}
-          end={String(channels.length + cardRooms.length)}
+          active={selection.type === "rooms" || selection.type === "room"}
+          end={String(channels.length + cardRooms.length + dms.length)}
           count
-          onClick={() => onSelect({ type: "board" })}
+          onClick={() => onSelect({ type: "rooms" })}
         />
         <Nav icon="agents" label="Agents" active={selection.type === "agents"} end={String(agents.length)} onClick={() => onSelect({ type: "agents" })} />
         <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
@@ -199,7 +208,12 @@ export function Sidebar({
           />
         ))}
         {channelForm ? <RoomForm kind="channel" onCreate={onCreateRoom} onDone={() => setChannelForm(false)} /> : null}
-        <div className="section">Card Rooms</div>
+        <div className="section">
+          Card Rooms
+          <button type="button" aria-label="New card room" onClick={onNewCard} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+            <Icon name="plus" />
+          </button>
+        </div>
         {cardRooms.slice(-6).reverse().map((room) => (
           <button
             key={room.id}
@@ -238,7 +252,7 @@ export function Sidebar({
         {dmForm ? <RoomForm kind="dm" onCreate={onCreateRoom} onDone={() => setDmForm(false)} /> : null}
       </div>
       <div className="sidebottom">
-        <div className="runner">
+        <button type="button" className="runner" onClick={() => onSelect({ type: "settings" })} style={{ width: "100%", textAlign: "left", cursor: "pointer" }}>
           <div className="runner-top">
             <i className={runnerOnline ? "pulse" : "dot"} style={runnerOnline ? undefined : { background: "#91988f" }} />
             {runner ? `Runner: ${runner.hostname || runner.name} (online)` : "Runner: offline"}
@@ -247,7 +261,7 @@ export function Sidebar({
             <span className="cli">{cli || "no CLI detected"}</span>
             <Icon name="laptop" size={14} style={{ color: "#91988f" }} />
           </div>
-        </div>
+        </button>
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, padding: "0 4px" }}>
           <span className="muted" style={{ fontSize: 11 }}>
             {user.displayName}
