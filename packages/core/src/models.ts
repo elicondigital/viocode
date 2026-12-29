@@ -385,6 +385,16 @@ export interface OrganizationMember {
 export interface AuthSessionInfo {
   user: UserAccount;
   authMode: AuthMode;
+  hosted?: boolean;
+  allowSignup?: boolean;
+  publicUrl?: string | null;
+}
+
+export interface AuthStatus {
+  authMode: AuthMode;
+  hosted: boolean;
+  allowSignup: boolean;
+  publicUrl: string | null;
 }
 
 export const GIT_SYNC_DIRECTIONS = ["pull", "push", "bidirectional"] as const;

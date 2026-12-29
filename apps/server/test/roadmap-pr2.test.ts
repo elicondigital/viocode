@@ -166,7 +166,11 @@ describe("roadmap PR 2", () => {
     const image = await json<{ id: string; mimeType: string; url: string }>(imageUpload);
     expect(image.mimeType).toBe("image/png");
 
-    const videoBytes = Buffer.from("fake-mp4-bytes-for-range-test");
+    const videoBytes = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from("ftypisom"),
+      Buffer.from("fake-mp4-bytes-for-range-test"),
+    ]);
     const videoForm = new FormData();
     videoForm.set("roomId", room.id);
     videoForm.set("file", new File([videoBytes], "clip.mp4", { type: "video/mp4" }));
@@ -189,10 +193,10 @@ describe("roadmap PR 2", () => {
     expect(fetched.headers.get("content-type")).toBe("image/png");
     expect(Buffer.from(await fetched.arrayBuffer()).equals(PNG)).toBe(true);
 
-    const ranged = await api.request(`/api/uploads/${video.id}`, { headers: { range: "bytes=0-3" } });
+    const ranged = await api.request(`/api/uploads/${video.id}`, { headers: { range: "bytes=4-7" } });
     expect(ranged.status).toBe(206);
-    expect(ranged.headers.get("content-range")).toBe(`bytes 0-3/${videoBytes.byteLength}`);
-    expect(Buffer.from(await ranged.arrayBuffer()).toString()).toBe("fake");
+    expect(ranged.headers.get("content-range")).toBe(`bytes 4-7/${videoBytes.byteLength}`);
+    expect(Buffer.from(await ranged.arrayBuffer()).toString()).toBe("ftyp");
 
     const rejected = new FormData();
     rejected.set("roomId", room.id);

@@ -38,6 +38,7 @@ export function Board({
   onOpenCollective,
   agentsRunning = 0,
   user,
+  hosted = false,
   createBoardTick = 0,
   createCardTick = 0,
 }: {
@@ -48,6 +49,7 @@ export function Board({
   activeRuns: ActiveAgentRun[];
   agentsRunning?: number;
   user: UserAccount;
+  hosted?: boolean;
   onOpenCard: (card: Card) => void;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, repoRoot: string) => Promise<void>;
@@ -164,7 +166,7 @@ export function Board({
             ) : project ? (
               <button type="button" className="pill repo" onClick={() => setEditingRepo(true)}>
                 <Icon name="folder" />
-                Set working directory
+                {hosted ? "Set runner repository path" : "Set working directory"}
               </button>
             ) : null}
             {baseBranch ? (
@@ -275,7 +277,9 @@ export function Board({
           }}
         >
           <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Board name" aria-label="Board name" style={fieldStyle} />
-          <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Working directory" aria-label="Board working directory" style={{ ...fieldStyle, flex: 1 }} />
+          {hosted ? null : (
+            <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Working directory" aria-label="Board working directory" style={{ ...fieldStyle, flex: 1 }} />
+          )}
           <button type="submit" className="btn primary">
             Create board
           </button>
@@ -297,7 +301,7 @@ export function Board({
               .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not update the working directory"));
           }}
         >
-          <input value={repoRoot} onChange={(event) => setRepoRoot(event.target.value)} placeholder="Project repository path" aria-label="Project working directory" style={{ ...fieldStyle, flex: 1 }} />
+          <input value={repoRoot} onChange={(event) => setRepoRoot(event.target.value)} placeholder={hosted ? "Runner repository path" : "Project repository path"} aria-label="Project working directory" style={{ ...fieldStyle, flex: 1 }} />
           <button type="submit" className="btn">
             Save
           </button>

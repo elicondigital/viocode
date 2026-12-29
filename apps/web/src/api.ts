@@ -4,6 +4,7 @@ import type {
   AppSettings,
   ApprovalRequest,
   AuthSessionInfo,
+  AuthStatus,
   Board,
   Card,
   ConnectedRunnerInfo,
@@ -44,6 +45,7 @@ export type {
   ReviewComment,
   ApprovalRequest,
   AuthSessionInfo,
+  AuthStatus,
   ProjectAgentRole,
   ProjectGitIntegration,
   ProjectJiraConfig,
@@ -91,7 +93,14 @@ export class ApiError extends Error {
   }
 }
 
+let hostedUi = false;
+
+export function setHostedUi(value: boolean): void {
+  hostedUi = value;
+}
+
 export function apiBase(): string {
+  if (hostedUi) return "";
   return resolveApiBase(localStorage.getItem("viocode.controlPlaneUrl"), window.location);
 }
 

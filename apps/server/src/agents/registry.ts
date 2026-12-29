@@ -11,7 +11,7 @@ export interface RegistrySecrets {
   openrouter: () => Promise<{ apiKey: string | null; baseUrl: string | null; model: string | null }>;
 }
 
-export function createRegistry(secrets?: RegistrySecrets): AgentRegistry {
+export function createRegistry(secrets?: RegistrySecrets, fetchImpl?: typeof fetch): AgentRegistry {
   const registry: AgentRegistry = new Map();
   registry.set("mock", new MockAdapter());
   for (const spec of CLI_AGENT_SPECS) registry.set(spec.id, createCliAdapter(spec));
@@ -24,6 +24,7 @@ export function createRegistry(secrets?: RegistrySecrets): AgentRegistry {
       defaultModel: "claude-sonnet-4-5",
       defaultBaseUrl: "https://api.anthropic.com",
       getConfig: secrets?.anthropic ?? (async () => ({ apiKey: null, baseUrl: null, model: null })),
+      fetchImpl,
     }),
   );
   registry.set(
@@ -35,6 +36,7 @@ export function createRegistry(secrets?: RegistrySecrets): AgentRegistry {
       defaultModel: "gpt-4.1",
       defaultBaseUrl: "https://api.openai.com/v1",
       getConfig: secrets?.openai ?? (async () => ({ apiKey: null, baseUrl: null, model: null })),
+      fetchImpl,
     }),
   );
   registry.set(
@@ -46,6 +48,7 @@ export function createRegistry(secrets?: RegistrySecrets): AgentRegistry {
       defaultModel: "gpt-4.1",
       defaultBaseUrl: "https://api.openai.com/v1",
       getConfig: secrets?.openai ?? (async () => ({ apiKey: null, baseUrl: null, model: null })),
+      fetchImpl,
     }),
   );
   return registry;

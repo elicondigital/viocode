@@ -44,6 +44,8 @@ export async function approvePushAndPullRequest(options: {
   user: AuthUser;
   fetchImpl?: typeof fetch;
   agentId?: string | null;
+  hosted?: boolean;
+  allowEnvFallback?: boolean;
 }): Promise<{ card: Awaited<ReturnType<Store["getCard"]>>; approvalId: string }> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new StoreError(404, "not_found", "Card not found.");
@@ -51,6 +53,13 @@ export async function approvePushAndPullRequest(options: {
   const needsApproval = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
   if (needsApproval && !pending) {
     throw new StoreError(409, "approval_required", "Push and pull request are blocked until a person approves.");
+  }
+  if (options.hosted) {
+    throw new StoreError(
+      409,
+      "hosted_runner_required",
+      "Hosted mode does not push from the control plane. Keep a runner connected on the machine that holds the worktree.",
+    );
   }
   if (!options.project.repoRoot) throw new StoreError(409, "not_configured", "Attach a local git repository first.");
   const worktreePath = options.worktrees.resolveWorktreePath(options.project.repoRoot, card);
@@ -64,6 +73,7 @@ export async function approvePushAndPullRequest(options: {
     project: options.project,
     agentId: options.agentId,
     fetchImpl: options.fetchImpl,
+    allowEnvFallback: options.allowEnvFallback,
   });
   if (!git) throw new StoreError(409, "not_configured", "Git provider credentials are not configured.");
 
@@ -171,6 +181,7 @@ export async function syncPullRequest(options: {
   project: Project;
   cardId: string;
   fetchImpl?: typeof fetch;
+  allowEnvFallback?: boolean;
 }): Promise<{ comments: number; status: string | null }> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new StoreError(404, "not_found", "Card not found.");
@@ -180,6 +191,7 @@ export async function syncPullRequest(options: {
     secretBox: options.secretBox,
     project: options.project,
     fetchImpl: options.fetchImpl,
+    allowEnvFallback: options.allowEnvFallback,
   });
   if (!git) throw new StoreError(409, "not_configured", "Git provider credentials are not configured.");
   const pull = await git.provider.getPullRequest(card.pullRequestNumber);

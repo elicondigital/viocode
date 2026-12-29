@@ -1,13 +1,31 @@
-import { useState } from "react";
-import { api, type AuthSessionInfo } from "../api";
+import { useEffect, useState } from "react";
+import { api, type AuthSessionInfo, type AuthStatus } from "../api";
 
-export function LoginView({ onAuthed, onCancel }: { onAuthed: (session: AuthSessionInfo) => void; onCancel?: () => void }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+export function LoginView({
+  onAuthed,
+  onCancel,
+  initialMode = "login",
+}: {
+  onAuthed: (session: AuthSessionInfo) => void;
+  onCancel?: () => void;
+  initialMode?: "login" | "register";
+}) {
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [allowSignup, setAllowSignup] = useState(true);
+
+  useEffect(() => {
+    void api<AuthStatus>("/api/auth/status")
+      .then((status) => {
+        setAllowSignup(status.allowSignup);
+        if (!status.allowSignup) setMode("login");
+      })
+      .catch(() => undefined);
+  }, []);
 
   async function submit() {
     setBusy(true);
@@ -83,16 +101,22 @@ export function LoginView({ onAuthed, onCancel }: { onAuthed: (session: AuthSess
         <button type="submit" disabled={busy} className="w-full rounded bg-signal px-3 py-2 text-sm font-medium text-ink disabled:opacity-50">
           {mode === "login" ? "Sign in" : "Register"}
         </button>
-        <button
-          type="button"
-          className="mt-3 w-full text-xs text-muted hover:text-paper"
-          onClick={() => {
-            setError(null);
-            setMode(mode === "login" ? "register" : "login");
-          }}
-        >
-          {mode === "login" ? "Need an account? Register" : "Already have an account? Sign in"}
-        </button>
+        {allowSignup ? (
+          <button
+            type="button"
+            className="mt-3 w-full text-xs text-muted hover:text-paper"
+            onClick={() => {
+              setError(null);
+              const next = mode === "login" ? "register" : "login";
+              setMode(next);
+              window.history.replaceState({}, "", next === "register" ? "/signup" : "/login");
+            }}
+          >
+            {mode === "login" ? "Need an account? Register" : "Already have an account? Sign in"}
+          </button>
+        ) : (
+          <p className="mt-3 text-center text-xs text-muted">Public sign-up is closed. Ask a workspace owner for an invite.</p>
+        )}
         {onCancel ? (
           <button type="button" className="mt-2 w-full text-xs text-muted hover:text-paper" onClick={onCancel}>
             Back to workspace

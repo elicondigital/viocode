@@ -1,0 +1,4 @@
+{$VIOCODE_PUBLIC_HOST} {
+	encode gzip
+	reverse_proxy viocode:8787
+}

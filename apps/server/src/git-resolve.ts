@@ -24,11 +24,12 @@ export async function resolveGitProvider(options: {
   project: Project;
   agentId?: string | null;
   fetchImpl?: typeof fetch;
+  allowEnvFallback?: boolean;
 }): Promise<ResolvedGit | null> {
   const integration = await options.store.getGitIntegration(options.project.id);
-  const env = process.env;
+  const allowEnvFallback = options.allowEnvFallback !== false;
   const providerId = integration?.provider ?? options.project.gitProvider;
-  if (!providerId) return envFallback(options.project, options.fetchImpl);
+  if (!providerId) return allowEnvFallback ? envFallback(options.project, options.fetchImpl) : null;
 
   let token = "";
   if (options.agentId) {
@@ -45,16 +46,17 @@ export async function resolveGitProvider(options: {
     token = decryptSecret(integration.encryptedToken, options.secretBox.key);
   }
   if (!token) {
+    if (!allowEnvFallback) return null;
     const fallback = envFallback(options.project, options.fetchImpl);
     if (fallback) return fallback;
     return null;
   }
 
-  const owner = integration?.owner ?? envOwner(providerId);
-  const repo = integration?.repo ?? envRepo(providerId);
-  if (!owner || !repo) return envFallback(options.project, options.fetchImpl);
-  const baseUrl = integration?.baseUrl ?? envBase(providerId);
-  const username = integration?.username ?? env.BITBUCKET_USERNAME ?? null;
+  const owner = integration?.owner ?? (allowEnvFallback ? envOwner(providerId) : null);
+  const repo = integration?.repo ?? (allowEnvFallback ? envRepo(providerId) : null);
+  if (!owner || !repo) return allowEnvFallback ? envFallback(options.project, options.fetchImpl) : null;
+  const baseUrl = integration?.baseUrl ?? (allowEnvFallback ? envBase(providerId) : null);
+  const username = integration?.username ?? (allowEnvFallback ? process.env.BITBUCKET_USERNAME ?? null : null);
   const provider = createGitProvider(providerConfig(providerId, owner, repo, token, username, baseUrl), options.fetchImpl);
   return {
     provider,

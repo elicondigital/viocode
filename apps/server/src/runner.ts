@@ -50,6 +50,8 @@ export async function startAgentRuns(options: {
   decryptEnv: (agentId: string) => Promise<Record<string, string>>;
   runners?: RunnerRegistry;
   organizationId?: string;
+  userId?: string;
+  hosted?: boolean;
   parentMessageId?: string | null;
   triggerMessageId?: string | null;
   hopDepth?: number;
@@ -100,6 +102,8 @@ async function runAdapter(
     decryptEnv: (agentId: string) => Promise<Record<string, string>>;
     runners?: RunnerRegistry;
     organizationId?: string;
+    userId?: string;
+    hosted?: boolean;
     parentMessageId?: string | null;
     triggerMessageId?: string | null;
     hopDepth?: number;
@@ -141,12 +145,38 @@ async function runAdapter(
   const project = await options.store.getProject(options.room.projectId);
   const card = options.room.cardId ? await options.store.getCard(options.room.cardId) : null;
   const effectiveRepo = options.room.workingDir || project?.repoRoot || null;
+  const runnerUserId = options.hosted ? options.userId : undefined;
   const remoteRunner =
     isLocalCliAdapter(adapterId) && options.runners
-      ? options.runners.findMatch(adapterId, effectiveRepo, options.organizationId)
+      ? options.runners.findMatch(adapterId, effectiveRepo, options.organizationId, runnerUserId)
       : null;
-  let cwd: string | undefined = !remoteRunner && effectiveRepo ? effectiveRepo : undefined;
-  if (!remoteRunner && options.materializeWorktrees && effectiveRepo && card) {
+  if (options.hosted && isLocalCliAdapter(adapterId) && !remoteRunner) {
+    const detail =
+      "No runner is connected for this account. Start viocode-runner on your machine and connect it to this workspace. Hosted mode does not run CLI agents on the server.";
+    await options.store.updateAgentRun(run.id, { status: "failed", output: detail });
+    const message = await options.store.addMessage({
+      roomId: options.room.id,
+      authorType: "system",
+      authorId: "viocode",
+      authorName: "Viocode",
+      body: detail,
+      agentRunId: run.id,
+      parentMessageId: options.parentMessageId ?? null,
+    });
+    options.hub.publish(options.room.id, { type: "message", message });
+    options.hub.publish(options.room.id, {
+      type: "agent",
+      runId: run.id,
+      adapterId,
+      handle: target.handle,
+      name: target.agent?.name ?? adapter.label,
+      parentMessageId: options.parentMessageId ?? null,
+      event: { type: "error", message: detail },
+    });
+    return;
+  }
+  let cwd: string | undefined = !options.hosted && !remoteRunner && effectiveRepo ? effectiveRepo : undefined;
+  if (!options.hosted && !remoteRunner && options.materializeWorktrees && effectiveRepo && card) {
     try {
       if (await options.worktrees.isGitRepo(effectiveRepo)) {
         cwd = await options.worktrees.ensureWorktree(effectiveRepo, card);
@@ -430,6 +460,8 @@ async function delegateMentions(
     decryptEnv: (agentId: string) => Promise<Record<string, string>>;
     runners?: RunnerRegistry;
     organizationId?: string;
+    userId?: string;
+    hosted?: boolean;
     parentMessageId?: string | null;
     triggerMessageId?: string | null;
     hopDepth?: number;

@@ -1,0 +1,108 @@
+name: viocode-hosted
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: viocode
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: viocode
+    volumes:
+      - viocode-hosted-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U viocode -d viocode"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.2
+    volumes:
+      - viocode-hosted-qdrant:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  viocode:
+    build: .
+    ports:
+      - "127.0.0.1:${VIOCODE_PUBLISH_PORT:-8787}:8787"
+    environment:
+      VIOCODE_HOST: 0.0.0.0
+      VIOCODE_PORT: "8787"
+      VIOCODE_DATA_DIR: /data
+      DATABASE_URL: postgres://viocode:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/viocode
+      QDRANT_URL: http://qdrant:6333
+      VIOCODE_SECRET_KEY: ${VIOCODE_SECRET_KEY:?set VIOCODE_SECRET_KEY}
+      VIOCODE_MATERIALIZE_WORKTREES: "0"
+      VIOCODE_AUTH_MODE: required
+      VIOCODE_HOSTED: "1"
+      VIOCODE_PUBLIC_URL: ${VIOCODE_PUBLIC_URL:?set VIOCODE_PUBLIC_URL}
+      VIOCODE_ALLOW_SIGNUP: ${VIOCODE_ALLOW_SIGNUP:-1}
+      VIOCODE_TRUST_PROXY: "1"
+    volumes:
+      - viocode-hosted-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.10
+    profiles: ["bundled-proxy"]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      VIOCODE_PUBLIC_HOST: ${VIOCODE_PUBLIC_HOST:?set VIOCODE_PUBLIC_HOST}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - viocode-hosted-caddy-data:/data
+      - viocode-hosted-caddy-config:/config
+    depends_on:
+      viocode:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  viocode-hosted-data:
+    name: viocode-hosted-data
+  viocode-hosted-pg:
+    name: viocode-hosted-pg
+  viocode-hosted-qdrant:
+    name: viocode-hosted-qdrant
+  viocode-hosted-caddy-data:
+    name: viocode-hosted-caddy-data
+  viocode-hosted-caddy-config:
+    name: viocode-hosted-caddy-config

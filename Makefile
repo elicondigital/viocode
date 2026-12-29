@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate dev runner test typecheck build bundle-runner
+.PHONY: up down logs migrate dev runner test typecheck build bundle-runner prod-up prod-down
 
 up:
 	docker compose up --build -d
@@ -31,3 +31,9 @@ build:
 
 bundle-runner:
 	node scripts/bundle-runner.mjs
+
+prod-up:
+	docker compose -f docker-compose.prod.yml --env-file .env.production up --build -d
+
+prod-down:
+	docker compose -f docker-compose.prod.yml --env-file .env.production down
