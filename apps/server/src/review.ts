@@ -37,13 +37,26 @@ export async function buildReview(options: {
   const approval = (await options.store.getPendingApproval(card.id)) ?? (await options.store.getLatestApproval(card.id));
   const needsApproval = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
   const canPush = !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber));
+  const workInProgress = Boolean(await options.store.getActiveCardRun(card.id));
+  const reviewReady = Boolean(card.reviewReady) || approval?.status === "pending";
   const base: ReviewPayload["guardrails"] = {
     budgets: options.policy.budgets,
     gates: options.policy.gates.requireHumanApproval,
     checks: planChecks(options.policy),
     events,
   };
-  const extras = { comments, checks: [] as ReviewPayload["checks"], approval, canPush, guardrails: base };
+  const extras = reviewExtras({
+    comments,
+    approval,
+    canPush,
+    guardrails: base,
+    workInProgress,
+    reviewReady,
+    needsApproval,
+    filesLength: 0,
+    source: "preview",
+    pullRequestNumber: card.pullRequestNumber,
+  });
   const room = card.roomId ? await options.store.getRoom(card.roomId) : null;
   const localRepo = room
     ? await resolveUserWorkingDir({
@@ -72,16 +85,21 @@ export async function buildReview(options: {
       try {
         const diff = await options.worktrees.diff(worktreePath);
         if (diff.files.length > 0) {
-          await ensureApprovalRequest({
-            store: options.store,
-            cardId: card.id,
-            policy: options.policy,
-            diffFingerprint: fingerprintDiff(diff.unified),
-          });
+          if (!workInProgress) {
+            await ensureApprovalRequest({
+              store: options.store,
+              cardId: card.id,
+              policy: options.policy,
+              diffFingerprint: fingerprintDiff(diff.unified),
+            });
+          }
           const approval = (await options.store.getPendingApproval(card.id)) ?? (await options.store.getLatestApproval(card.id));
+          const latestCard = (await options.store.getCard(card.id)) ?? card;
           return {
             source: "worktree",
-            note: `Diff loaded from the card worktree at ${card.worktreePath}.`,
+            note: workInProgress
+              ? "Work is in progress. You can view the diff. Approval and push wait until the agent finishes."
+              : `Diff loaded from the card worktree at ${card.worktreePath}.`,
             pullRequest: card.pullRequestNumber
               ? {
                   number: card.pullRequestNumber,
@@ -91,9 +109,18 @@ export async function buildReview(options: {
                 }
               : null,
             files: diff.files,
-            ...extras,
-            approval,
-            canPush: !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber)),
+            ...reviewExtras({
+              comments,
+              approval,
+              canPush: !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber)),
+              guardrails: base,
+              workInProgress,
+              reviewReady: Boolean(latestCard.reviewReady) || approval?.status === "pending",
+              needsApproval,
+              filesLength: diff.files.length,
+              source: "worktree",
+              pullRequestNumber: card.pullRequestNumber,
+            }),
           };
         }
       } catch {
@@ -113,16 +140,21 @@ export async function buildReview(options: {
         userId: options.userId,
       });
       if (remote && remote.files.length > 0) {
-        await ensureApprovalRequest({
-          store: options.store,
-          cardId: card.id,
-          policy: options.policy,
-          diffFingerprint: fingerprintDiff(remote.unified),
-        });
+        if (!workInProgress) {
+          await ensureApprovalRequest({
+            store: options.store,
+            cardId: card.id,
+            policy: options.policy,
+            diffFingerprint: fingerprintDiff(remote.unified),
+          });
+        }
         const approval = (await options.store.getPendingApproval(card.id)) ?? (await options.store.getLatestApproval(card.id));
+        const latestCard = (await options.store.getCard(card.id)) ?? card;
         return {
           source: "worktree",
-          note: `Diff loaded from a connected local runner for ${card.worktreePath}.`,
+          note: workInProgress
+            ? "Work is in progress. You can view the diff. Approval and push wait until the agent finishes."
+            : `Diff loaded from a connected local runner for ${card.worktreePath}.`,
           pullRequest: card.pullRequestNumber
             ? {
                 number: card.pullRequestNumber,
@@ -132,9 +164,18 @@ export async function buildReview(options: {
               }
             : null,
           files: remote.files,
-          ...extras,
-          approval,
-          canPush: !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber)),
+          ...reviewExtras({
+            comments,
+            approval,
+            canPush: !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber)),
+            guardrails: base,
+            workInProgress,
+            reviewReady: Boolean(latestCard.reviewReady) || approval?.status === "pending",
+            needsApproval,
+            filesLength: remote.files.length,
+            source: "worktree",
+            pullRequestNumber: card.pullRequestNumber,
+          }),
         };
       }
     } catch {
@@ -187,11 +228,51 @@ export async function buildReview(options: {
 
   return {
     source: "preview",
-    note: provider
-      ? "No pull request number is set on this card. Showing the local preview."
-      : "No Git provider credentials are configured. Showing the local preview.",
+    note: workInProgress
+      ? "Work is in progress. You can view the diff. Approval and push wait until the agent finishes."
+      : provider
+        ? "No pull request number is set on this card. Showing the local preview."
+        : "No Git provider credentials are configured. Showing the local preview.",
     pullRequest: null,
     files: previewDiff(card),
     ...extras,
+  };
+}
+
+function reviewExtras(options: {
+  comments: ReviewPayload["comments"];
+  approval: ReviewPayload["approval"];
+  canPush: boolean;
+  guardrails: ReviewPayload["guardrails"];
+  workInProgress: boolean;
+  reviewReady: boolean;
+  needsApproval: boolean;
+  filesLength: number;
+  source: ReviewPayload["source"];
+  pullRequestNumber: number | null;
+}): Pick<ReviewPayload, "comments" | "checks" | "approval" | "canPush" | "guardrails" | "workInProgress" | "reviewReady" | "canApprove" | "canManualPush"> {
+  const pending = options.approval?.status === "pending";
+  const retryPullRequest = options.approval?.status === "approved" && !options.pullRequestNumber;
+  const canApprove =
+    !options.workInProgress &&
+    options.needsApproval &&
+    (pending || retryPullRequest || (options.reviewReady && options.filesLength > 0 && options.source === "worktree" && !options.canPush));
+  const canManualPush =
+    !options.workInProgress &&
+    !canApprove &&
+    options.needsApproval &&
+    options.filesLength > 0 &&
+    options.source === "worktree" &&
+    !options.canPush;
+  return {
+    comments: options.comments,
+    checks: [],
+    approval: options.approval,
+    canPush: options.canPush,
+    guardrails: options.guardrails,
+    workInProgress: options.workInProgress,
+    reviewReady: options.reviewReady,
+    canApprove,
+    canManualPush,
   };
 }

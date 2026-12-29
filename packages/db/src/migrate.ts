@@ -981,7 +981,8 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "009_org_admins") ensureOrgAdmins(sqlite);
   else if (id === "010_project_groups") migrateProjectGroups(sqlite);
   else if (id === "011_approval_push_binding") bindApprovalPush(sqlite);
-  else bindAgentRunIdentity(sqlite);
+  else if (id === "012_agent_run_identity") bindAgentRunIdentity(sqlite);
+  else bindCardReviewReady(sqlite);
 }
 
 function bindApprovalPush(sqlite: Database.Database): void {
@@ -993,6 +994,15 @@ function bindAgentRunIdentity(sqlite: Database.Database): void {
   ensureColumn(sqlite, "agent_runs", "handle", "ALTER TABLE agent_runs ADD COLUMN handle TEXT");
   ensureColumn(sqlite, "agent_runs", "display_name", "ALTER TABLE agent_runs ADD COLUMN display_name TEXT");
   ensureColumn(sqlite, "agent_runs", "parent_message_id", "ALTER TABLE agent_runs ADD COLUMN parent_message_id TEXT");
+}
+
+function bindCardReviewReady(sqlite: Database.Database): void {
+  ensureColumn(sqlite, "cards", "review_ready", "ALTER TABLE cards ADD COLUMN review_ready INTEGER NOT NULL DEFAULT 0");
+  sqlite.exec(`
+    UPDATE cards
+    SET review_ready = 1
+    WHERE id IN (SELECT card_id FROM approval_requests WHERE status = 'pending')
+  `);
 }
 
 export function migrate(sqlite: Database.Database): void {

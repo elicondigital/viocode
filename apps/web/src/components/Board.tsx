@@ -530,7 +530,7 @@ function BoardCard({ card, featured, columnTitle, onOpen }: { card: Card; featur
 function cardStatusChip(card: Card, columnTitle: string): { label: string; cls: string; icon: string; dots?: boolean } {
   if (card.liveHandle) return { label: "Streaming…", cls: "s-live", icon: "progress", dots: true };
   if (card.pullRequestStatus === "merged") return { label: "Merged", cls: "s-ok", icon: "merge" };
-  if (card.status === "review") return { label: "Awaiting PR approval", cls: "s-hold", icon: "clock" };
+  if (card.reviewReady) return { label: "Awaiting PR approval", cls: "s-hold", icon: "clock" };
   if (card.status === "done") return { label: columnTitle, cls: "s-ok", icon: "check" };
   if (card.spec.trim()) return { label: "Spec ready", cls: "s-info", icon: "check" };
   return { label: columnTitle, cls: "s-muted", icon: "clock" };

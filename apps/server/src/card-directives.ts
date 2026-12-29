@@ -21,6 +21,7 @@ export interface AppliedCardDirective {
 
 const TAGGED = /\[\[CARD:(UPDATE|CREATE)\]\]\s*([\s\S]*?)\s*\[\[\/CARD\]\]/gi;
 const FENCED = /```viocode-card\s*([\s\S]*?)```/gi;
+const READY = /\[\[CARD:READY\]\](?:\s*\[\[\/CARD\]\])?/gi;
 
 export const CARD_DIRECTIVE_INSTRUCTIONS = [
   "You can create or update Kanban cards in this project with a structured block.",
@@ -38,7 +39,21 @@ export const CARD_DIRECTIVE_INSTRUCTIONS = [
   "```",
   "Omit cardId on UPDATE to target the current Card Room. Only cards in this workspace and project can be changed.",
   "Use a card block only when asked to create or update a card. Keep the rest of your reply as normal chat.",
+  "When card work is finished and the diff is ready for a person to review, emit this block and stop editing:",
+  "[[CARD:READY]]",
+  "[[/CARD]]",
+  "Emit [[CARD:READY]] only after the work is complete. Do not emit it while you still need to keep editing. Do not treat moving the card to a Review column as a substitute. Viocode shows Approve Push and Open PR only after this ready signal.",
 ].join("\n");
+
+export function parseReviewReady(body: string): boolean {
+  READY.lastIndex = 0;
+  return READY.test(body);
+}
+
+export function stripReviewReady(body: string): string {
+  READY.lastIndex = 0;
+  return body.replace(READY, "").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 export function parseCardDirectives(body: string): CardDirective[] {
   const directives: CardDirective[] = [];
@@ -59,7 +74,8 @@ export function parseCardDirectives(body: string): CardDirective[] {
 export function stripCardDirectives(body: string, applied: AppliedCardDirective[]): string {
   TAGGED.lastIndex = 0;
   FENCED.lastIndex = 0;
-  const stripped = body.replace(TAGGED, "").replace(FENCED, "").replace(/\n{3,}/g, "\n\n").trim();
+  READY.lastIndex = 0;
+  const stripped = body.replace(TAGGED, "").replace(FENCED, "").replace(READY, "").replace(/\n{3,}/g, "\n\n").trim();
   if (applied.length === 0) return stripped;
   const badges = applied.map((item) => `[${badgeLabel(item)}](viocode://card/${item.card.id})`).join(" ");
   return stripped ? `${stripped}\n\n${badges}` : badges;

@@ -35,6 +35,7 @@ export class MockAdapter implements AgentAdapter {
       input.instructions?.includes("Project roster:") ? "Project roster loaded." : "",
       input.env && Object.keys(input.env).length > 0 ? `Env keys: ${Object.keys(input.env).join(", ")}` : "I would not touch .env.",
       "Opening a pull request waits for a person.",
+      input.cwd ? "[[CARD:READY]]\n[[/CARD]]" : "",
       cardDirectiveReply(currentRequestText(input.prompt)),
     ]
       .filter(Boolean)
@@ -72,7 +73,7 @@ function profileInstructions(instructions: string): string {
 }
 
 function cardDirectiveReply(prompt: string): string {
-  if (/\[\[CARD:(?:UPDATE|CREATE)\]\]/i.test(prompt) || /```viocode-card/.test(prompt)) return "";
+  if (/\[\[CARD:(?:UPDATE|CREATE|READY)\]\]/i.test(prompt) || /```viocode-card/.test(prompt)) return "";
 
   const text = prompt.replace(/@\S+/g, " ").trim();
   const lower = text.toLowerCase();

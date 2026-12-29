@@ -82,6 +82,7 @@ import { mentionRecords, resolveRunTargets } from "./mentions-resolve.js";
 import { filterMemoriesForViewer, memoryAllowedForViewer } from "./dm-privacy.js";
 import { QdrantClient } from "./qdrant.js";
 import { buildReview } from "./review.js";
+import { presentCard } from "./review-ready.js";
 import { startAgentRuns } from "./runner.js";
 import { RunnerRegistry } from "./runner-registry.js";
 import { seedIfEmpty } from "./seed.js";
@@ -1253,7 +1254,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/cards/:cardId", async (c) => {
     const card = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!card) return missing(c, "Card not found.");
-    return c.json(card);
+    return c.json(await presentCard(store, card));
   });
 
   app.patch("/api/cards/:cardId", async (c) => {
@@ -1261,7 +1262,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const existing = await requireCard(store, c.get("tenant").organization.id, c.req.param("cardId"));
     if (!existing) return missing(c, "Card not found.");
-    const card = await store.updateCard(existing.id, parsed.data);
+    const card = await presentCard(store, await store.updateCard(existing.id, parsed.data));
     hub.publish(card.roomId, { type: "card", action: "updated", card });
     if (parsed.data.status) {
       await pushCardToJira({ store, secretBox, cardId: card.id, fetchImpl, allowEnvFallback: !hosted }).catch(() => undefined);
@@ -1306,6 +1307,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         allowEnvFallback: !hosted,
         runners,
         organizationId: c.get("tenant").organization.id,
+        manual: parsed.data.manual,
       });
       return c.json(result);
     } catch (error) {

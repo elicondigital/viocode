@@ -74,7 +74,7 @@ import {
   type WorkflowColumn,
 } from "@viocode/core";
 import { agentDmPairKey, userDmPairKey } from "@viocode/db";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
 
 export class StoreError extends Error {
@@ -574,6 +574,7 @@ export class Store {
           pullRequestStatus: null,
           externalTracker: null,
           externalUrl: null,
+          reviewReady: false,
           createdAt: now,
           updatedAt: now,
         }),
@@ -979,6 +980,7 @@ export class Store {
           pullRequestStatus: null,
           externalTracker: null,
           externalUrl: null,
+          reviewReady: false,
           createdAt: now,
           updatedAt: now,
         }),
@@ -1391,6 +1393,40 @@ export class Store {
         .where(inArray(agentRuns.status, ["running", "queued"])),
     );
     return interrupted.length;
+  }
+
+  async getActiveCardRun(cardId: string): Promise<ActiveAgentRun | null> {
+    const card = await this.getCard(cardId);
+    if (!card) return null;
+    const { agentRuns } = this.t();
+    const rows = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(agentRuns)
+        .where(
+          and(
+            inArray(agentRuns.status, ["queued", "running"]),
+            or(eq(agentRuns.cardId, cardId), eq(agentRuns.roomId, card.roomId)),
+          ),
+        )
+        .orderBy(asc(agentRuns.createdAt)),
+    );
+    const row = rows[0];
+    return row ? this.toActiveRun(row) : null;
+  }
+
+  async setCardReviewReady(cardId: string, reviewReady: boolean): Promise<Card> {
+    const existing = await this.getCard(cardId);
+    if (!existing) throw new StoreError(404, "not_found", "Card not found.");
+    const { cards } = this.t();
+    await run(
+      this.dialect,
+      this.db.update(cards).set({ reviewReady, updatedAt: new Date() }).where(eq(cards.id, cardId)),
+    );
+    const card = await this.getCard(cardId);
+    if (!card) throw new Error("Card update failed");
+    return card;
   }
 
   async updateAgentRun(
@@ -2653,6 +2689,12 @@ export class Store {
     return updated;
   }
 
+  async supersedePendingApproval(cardId: string, detail: string): Promise<void> {
+    const pending = await this.getPendingApproval(cardId);
+    if (!pending) return;
+    await this.decideApproval(pending.id, "rejected", "viocode", detail);
+  }
+
   async ensureDefaultWorkflow(projectId: string): Promise<void> {
     const { boardColumns } = this.t();
     const existing = await many<typeof boardColumns.$inferSelect>(
@@ -3055,6 +3097,7 @@ export class Store {
       pullRequestStatus: row.pullRequestStatus ?? null,
       externalTracker: row.externalTracker === "jira" || row.externalTracker === "native" ? row.externalTracker : null,
       externalUrl: row.externalUrl ?? null,
+      reviewReady: Boolean(row.reviewReady),
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };

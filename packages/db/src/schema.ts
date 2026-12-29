@@ -107,6 +107,7 @@ export const cards = sqliteTable(
     pullRequestStatus: text("pull_request_status"),
     externalTracker: text("external_tracker"),
     externalUrl: text("external_url"),
+    reviewReady: integer("review_ready", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },

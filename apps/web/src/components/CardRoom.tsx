@@ -61,6 +61,11 @@ export function CardRoom({
   if (!card) return <p className="p-5 text-sm text-muted">Loading card.</p>;
 
   const statusLabel = columns.find((column) => column.key === card.status)?.label ?? card.status;
+  const badge = card.liveHandle
+    ? { label: "Work in progress", cls: "s-live", icon: "progress" }
+    : card.reviewReady
+      ? { label: "Awaiting PR approval", cls: "s-hold", icon: "clock" }
+      : { label: statusLabel, cls: "s-info", icon: "progress" };
   const dir = room?.workingDir || project?.repoRoot || card.worktreePath;
 
   return (
@@ -94,9 +99,9 @@ export function CardRoom({
             {card.title}
           </h1>
           <div className="roommeta">
-            <span className="status s-info">
-              <Icon name="progress" />
-              {statusLabel}
+            <span className={`status ${badge.cls}`}>
+              <Icon name={badge.icon} />
+              {badge.label}
             </span>
             <span className="branch">
               <Icon name="branch" />

@@ -92,10 +92,13 @@ export function ChatPane({
       (payload) => {
         applyPayload(payload, setMessages, setAgents, threadIdRef.current, () => setThreadTick((value) => value + 1));
         if (payload.type === "message" && payload.message.authorType !== "human") onActivityRef.current?.();
-        if (payload.type === "agent" && (payload.event.type === "done" || payload.event.type === "error")) {
+        if (payload.type === "agent" && (payload.event.type === "status" || payload.event.type === "done" || payload.event.type === "error")) {
           onActivityRef.current?.();
         }
-        if (payload.type === "card") onCardEventRef.current?.(payload.card);
+        if (payload.type === "card") {
+          onCardEventRef.current?.(payload.card);
+          onActivityRef.current?.();
+        }
       },
       setLive,
       ({ reconnected }) => {

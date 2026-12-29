@@ -117,6 +117,7 @@ export const cards = pgTable(
     pullRequestStatus: text("pull_request_status"),
     externalTracker: text("external_tracker"),
     externalUrl: text("external_url"),
+    reviewReady: boolean("review_ready").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
   },

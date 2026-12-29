@@ -395,6 +395,8 @@ describe("approval gated push and pull request", () => {
       subject: "push",
       detail: "push requires human approval.",
     });
+    await created.store.updateAgentRun(run.id, { status: "awaiting_approval", output: "ready" });
+    await created.store.setCardReviewReady(card.id, true);
 
     const blocked = await created.app.request(`/api/cards/${card.id}/approval/approve`, {
       method: "POST",

@@ -271,6 +271,7 @@ export const upsertJiraConfigSchema = z.object({
 
 export const approvalDecisionSchema = z.object({
   detail: z.string().trim().max(2000).optional(),
+  manual: z.boolean().optional(),
 });
 
 export const jiraPushCommentSchema = z.object({

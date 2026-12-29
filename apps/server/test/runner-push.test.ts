@@ -115,7 +115,7 @@ const { mkdirSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 mkdirSync(path.join(process.cwd(), "src"), { recursive: true });
 writeFileSync(path.join(process.cwd(), "src", "from-runner.ts"), "export const shipped = true;\\n");
-process.stdout.write("card work ready. Approve the push on the card.\\n");
+process.stdout.write("card work ready. Approve the push on the card.\\n[[CARD:READY]]\\n[[/CARD]]\\n");
 `,
   );
   await chmod(script, 0o755);
