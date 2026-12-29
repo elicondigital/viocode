@@ -4,15 +4,18 @@ import { promisify } from "node:util";
 import {
   fingerprintDiff,
   isProtectedBranch,
+  httpsRemoteUrl,
+  isSafeGitRemote,
   parseGitRemote,
   requiresApproval,
+  sameGitRepository,
   RUNNER_PUSH_PROTOCOL_VERSION,
   type GuardrailPolicy,
   type Project,
 } from "@viocode/core";
 import type { AuthUser } from "./auth.js";
 import type { SecretBox } from "./crypto.js";
-import { defaultRemoteUrl, pushBranch, readCheckoutRemote, resolvePushRemote } from "./git-remote.js";
+import { defaultRemoteUrl, detectDefaultBaseBranch, gitCommitIdentity, pushBranch, readCheckoutRemote } from "./git-remote.js";
 import { resolveShipGit } from "./git-resolve.js";
 import type { RoomHub } from "./hub.js";
 import { resolveUserWorkingDir } from "./local-paths.js";
@@ -44,11 +47,13 @@ export async function ensureApprovalRequest(options: {
   const latest = pending ?? (await options.store.getLatestApproval(card.id));
   if (
     !pending &&
-    latest?.status === "approved" &&
+    latest &&
+    (latest.status === "approved" || latest.status === "rejected") &&
     options.diffFingerprint &&
     latest.diffFingerprint &&
     latest.diffFingerprint === options.diffFingerprint &&
-    latest.branchName === card.branchName
+    latest.branchName === card.branchName &&
+    (latest.status === "rejected" || Boolean(card.pullRequestNumber))
   ) {
     return;
   }
@@ -130,11 +135,18 @@ export async function approvePushAndPullRequest(options: {
     });
   }
 
-  let remoteUrl =
-    options.project.gitRemote ||
+  const checkoutRemote =
     (localRepo ? await readCheckoutRemote(localRepo) : null) ||
-    null;
+    (runnerRepo && !options.hosted ? await readCheckoutRemote(runnerRepo).catch(() => null) : null);
+  let remoteUrl = checkoutRemote || options.project.gitRemote || null;
+  if (remoteUrl && !isSafeGitRemote(remoteUrl)) {
+    throw new StoreError(409, "invalid_remote", "The configured git remote is not a normal git remote.");
+  }
+  if (checkoutRemote && options.project.gitRemote && !sameGitRepository(checkoutRemote, options.project.gitRemote)) {
+    throw new StoreError(409, "remote_mismatch", "The board git remote does not match this checkout's origin remote.");
+  }
 
+  const detectedBaseBranch = localRepo ? await detectDefaultBaseBranch(localRepo) : null;
   const gitPreview = await resolveShipGit({
     store: options.store,
     secretBox: options.secretBox,
@@ -143,6 +155,7 @@ export async function approvePushAndPullRequest(options: {
     remoteUrl,
     fetchImpl: options.fetchImpl,
     allowEnvFallback: options.allowEnvFallback,
+    detectedBaseBranch,
   });
   if (!remoteUrl && gitPreview.providerId && gitPreview.owner && gitPreview.repo) {
     remoteUrl = defaultRemoteUrl(gitPreview.providerId, gitPreview.owner, gitPreview.repo, gitPreview.baseUrl);
@@ -181,6 +194,11 @@ export async function approvePushAndPullRequest(options: {
         env,
       });
       remoteUrl = pushed.remoteUrl || remoteUrl;
+      if (pushed.defaultBaseBranch && !gitPreview.defaultBaseBranch) {
+        gitPreview.defaultBaseBranch = pushed.defaultBaseBranch;
+      } else if (pushed.defaultBaseBranch && !(await options.store.getGitIntegration(options.project.id))?.defaultBaseBranch) {
+        gitPreview.defaultBaseBranch = pushed.defaultBaseBranch;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not push the card branch.";
       const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "push_failed";
@@ -199,16 +217,17 @@ export async function approvePushAndPullRequest(options: {
       }
     }
     await commitWorktreeIfNeeded(worktreePath, card.title);
-    const remote = await resolvePushRemote(
-      localRepo,
-      remoteUrl ?? (gitPreview.providerId && gitPreview.owner && gitPreview.repo
-        ? defaultRemoteUrl(gitPreview.providerId, gitPreview.owner, gitPreview.repo, gitPreview.baseUrl)
-        : null),
-    );
-    remoteUrl = remote;
+    const origin = await readCheckoutRemote(worktreePath) ?? await readCheckoutRemote(localRepo);
+    if (!origin || !isSafeGitRemote(origin)) {
+      throw new StoreError(409, "not_configured", "No git remote is configured for this project.");
+    }
+    if (remoteUrl && !sameGitRepository(remoteUrl, origin)) {
+      throw new StoreError(409, "remote_mismatch", "The board git remote does not match this checkout's origin remote.");
+    }
+    remoteUrl = origin;
     await pushBranch({
       worktreePath,
-      remoteUrl: remote,
+      remoteUrl: gitPreview.token ? httpsRemoteUrl(origin) : origin,
       branchName: card.branchName,
       provider: gitPreview.providerId,
       token: gitPreview.token || null,
@@ -226,6 +245,7 @@ export async function approvePushAndPullRequest(options: {
     remoteUrl,
     fetchImpl: options.fetchImpl,
     allowEnvFallback: options.allowEnvFallback,
+    detectedBaseBranch: gitPreview.defaultBaseBranch,
   });
 
   let warning: string | undefined;
@@ -267,7 +287,7 @@ export async function approvePushAndPullRequest(options: {
   });
 
   let approvalId = pending?.id ?? "";
-  if (pending) {
+  if (pending && pullNumber && pullUrl) {
     const decided = await options.store.decideApproval(pending.id, "approved", options.user.id, `Approved by ${options.user.displayName}.`);
     approvalId = decided.id;
   }
@@ -341,10 +361,12 @@ export async function syncPullRequest(options: {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new StoreError(404, "not_found", "Card not found.");
   if (!card.pullRequestNumber) throw new StoreError(409, "not_configured", "This card has no pull request yet.");
+  const agentId = await latestAgentId(options.store, card.roomId, (await options.store.getLatestApproval(card.id))?.agentRunId ?? null);
   const git = await resolveShipGit({
     store: options.store,
     secretBox: options.secretBox,
     project: options.project,
+    agentId,
     remoteUrl: options.project.gitRemote,
     fetchImpl: options.fetchImpl,
     allowEnvFallback: options.allowEnvFallback,
@@ -414,23 +436,21 @@ async function commitWorktreeIfNeeded(worktreePath: string, title: string): Prom
   const { stdout } = await exec("git", ["status", "--porcelain"], { cwd: worktreePath });
   if (!stdout.trim()) return;
   await exec("git", ["add", "-A"], { cwd: worktreePath });
-  await exec("git", ["-c", "user.name=Viocode", "-c", "user.email=viocode@local", "commit", "-m", title], {
+  const identity = await gitCommitIdentity(worktreePath);
+  await exec("git", ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit", "-m", title], {
     cwd: worktreePath,
   });
 }
 
 function gitEnvForPush(git: Awaited<ReturnType<typeof resolveShipGit>>): Record<string, string> {
   const env: Record<string, string> = {};
-  if (!git.token) return env;
-  if (git.providerId === "bitbucket-server") {
-    env.BITBUCKET_SERVER_TOKEN = git.token;
-    if (git.baseUrl) env.BITBUCKET_SERVER_BASE_URL = git.baseUrl;
-  } else if (git.providerId === "bitbucket-cloud") {
-    env.BITBUCKET_TOKEN = git.token;
-  } else {
-    env.GITHUB_TOKEN = git.token;
-  }
+  if (git.tokens.githubToken) env.GITHUB_TOKEN = git.tokens.githubToken;
+  if (git.tokens.bitbucketToken) env.BITBUCKET_TOKEN = git.tokens.bitbucketToken;
+  if (git.tokens.bitbucketServerToken) env.BITBUCKET_SERVER_TOKEN = git.tokens.bitbucketServerToken;
+  if (git.tokens.bitbucketUsername) env.BITBUCKET_USERNAME = git.tokens.bitbucketUsername;
+  if (git.tokens.bitbucketServerBaseUrl) env.BITBUCKET_SERVER_BASE_URL = git.tokens.bitbucketServerBaseUrl;
   if (git.username) env.BITBUCKET_USERNAME = git.username;
+  if (git.baseUrl && git.providerId === "bitbucket-server") env.BITBUCKET_SERVER_BASE_URL = git.baseUrl;
   return env;
 }
 

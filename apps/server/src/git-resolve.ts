@@ -1,8 +1,10 @@
 import {
   createGitProvider,
   parseGitRemote,
+  tokenForRemote,
   type GitProvider,
   type GitProviderId,
+  type GitPushTokens,
   type Project,
 } from "@viocode/core";
 import { decryptSecret, type SecretBox } from "./crypto.js";
@@ -28,6 +30,7 @@ export interface ShipGitContext {
   baseUrl: string | null;
   defaultBaseBranch: string;
   provider: GitProvider | null;
+  tokens: GitPushTokens;
 }
 
 export async function resolveShipGit(options: {
@@ -38,27 +41,34 @@ export async function resolveShipGit(options: {
   remoteUrl?: string | null;
   fetchImpl?: typeof fetch;
   allowEnvFallback?: boolean;
+  detectedBaseBranch?: string | null;
 }): Promise<ShipGitContext> {
   const integration = await options.store.getGitIntegration(options.project.id);
   const allowEnvFallback = options.allowEnvFallback !== false;
   const parsed = options.remoteUrl ? parseGitRemote(options.remoteUrl) : null;
-  const providerId = integration?.provider ?? options.project.gitProvider ?? parsed?.provider ?? (allowEnvFallback ? envProvider() : null);
-  let token = "";
-  if (options.agentId) {
-    const envVars = await options.store.listEnvVars(options.agentId);
-    const wanted =
-      providerId === "bitbucket-cloud" || providerId === "bitbucket-server"
-        ? ["BITBUCKET_TOKEN", "BITBUCKET_SERVER_TOKEN"]
-        : ["GITHUB_TOKEN", "GH_TOKEN", "BITBUCKET_TOKEN", "BITBUCKET_SERVER_TOKEN"];
-    for (const row of envVars) {
-      if (wanted.includes(row.key) && row.encryptedValue) {
-        token = decryptSecret(row.encryptedValue, options.secretBox.key);
-        break;
-      }
-    }
-  }
+  const tokens = await collectShipTokens({
+    store: options.store,
+    secretBox: options.secretBox,
+    agentId: options.agentId,
+    integrationToken: integration?.encryptedToken ? decryptSecret(integration.encryptedToken, options.secretBox.key) : "",
+    integrationProvider: integration?.provider ?? options.project.gitProvider ?? null,
+    username: integration?.username ?? (allowEnvFallback ? process.env.BITBUCKET_USERNAME ?? null : null),
+    baseUrl: integration?.baseUrl ?? null,
+    allowEnvFallback,
+  });
+  const matched = options.remoteUrl ? tokenForRemote(options.remoteUrl, tokens) : { token: "", provider: parsed?.provider ?? null, username: tokens.bitbucketUsername ?? null };
+  const providerId =
+    integration?.provider ??
+    options.project.gitProvider ??
+    matched.provider ??
+    parsed?.provider ??
+    (allowEnvFallback ? envProvider() : null);
+  let token = matched.token;
   if (!token && integration?.encryptedToken) {
     token = decryptSecret(integration.encryptedToken, options.secretBox.key);
+  }
+  if (!token) {
+    token = tokens.githubToken || tokens.bitbucketToken || tokens.bitbucketServerToken || "";
   }
   if (!token && allowEnvFallback) {
     token = envToken(providerId) ?? "";
@@ -66,13 +76,53 @@ export async function resolveShipGit(options: {
   const owner = integration?.owner ?? parsed?.owner ?? (allowEnvFallback && providerId ? envOwner(providerId) : null);
   const repo = integration?.repo ?? parsed?.repo ?? (allowEnvFallback && providerId ? envRepo(providerId) : null);
   const baseUrl = integration?.baseUrl ?? (allowEnvFallback && providerId ? envBase(providerId) : null);
-  const username = integration?.username ?? (allowEnvFallback ? process.env.BITBUCKET_USERNAME ?? null : null);
-  const defaultBaseBranch = integration?.defaultBaseBranch ?? "main";
+  const username = integration?.username ?? tokens.bitbucketUsername ?? (allowEnvFallback ? process.env.BITBUCKET_USERNAME ?? null : null);
+  const defaultBaseBranch = integration?.defaultBaseBranch || options.detectedBaseBranch || "main";
   const provider =
     providerId && token && owner && repo
       ? createGitProvider(providerConfig(providerId, owner, repo, token, username, baseUrl), options.fetchImpl)
       : null;
-  return { providerId, token, username, owner, repo, baseUrl, defaultBaseBranch, provider };
+  return { providerId, token, username, owner, repo, baseUrl, defaultBaseBranch, provider, tokens };
+}
+
+async function collectShipTokens(options: {
+  store: Store;
+  secretBox: SecretBox;
+  agentId?: string | null;
+  integrationToken: string;
+  integrationProvider: GitProviderId | null;
+  username: string | null;
+  baseUrl: string | null;
+  allowEnvFallback: boolean;
+}): Promise<GitPushTokens> {
+  const tokens: GitPushTokens = {
+    bitbucketUsername: options.username,
+    bitbucketServerBaseUrl: options.baseUrl,
+  };
+  if (options.agentId) {
+    const envVars = await options.store.listEnvVars(options.agentId);
+    for (const row of envVars) {
+      if (!row.encryptedValue) continue;
+      const value = decryptSecret(row.encryptedValue, options.secretBox.key);
+      if (row.key === "GITHUB_TOKEN" || row.key === "GH_TOKEN") tokens.githubToken = tokens.githubToken || value;
+      if (row.key === "BITBUCKET_TOKEN") tokens.bitbucketToken = value;
+      if (row.key === "BITBUCKET_SERVER_TOKEN") tokens.bitbucketServerToken = value;
+      if (row.key === "BITBUCKET_USERNAME") tokens.bitbucketUsername = value;
+      if (row.key === "BITBUCKET_SERVER_BASE_URL") tokens.bitbucketServerBaseUrl = value;
+    }
+  }
+  if (options.integrationToken) {
+    if (options.integrationProvider === "bitbucket-cloud") tokens.bitbucketToken ||= options.integrationToken;
+    else if (options.integrationProvider === "bitbucket-server") tokens.bitbucketServerToken ||= options.integrationToken;
+    else tokens.githubToken ||= options.integrationToken;
+  }
+  if (options.allowEnvFallback) {
+    tokens.githubToken ||= process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null;
+    tokens.bitbucketToken ||= process.env.BITBUCKET_TOKEN || null;
+    tokens.bitbucketServerToken ||= process.env.BITBUCKET_SERVER_TOKEN || null;
+    tokens.bitbucketServerBaseUrl ||= process.env.BITBUCKET_SERVER_BASE_URL || null;
+  }
+  return tokens;
 }
 
 export async function resolveGitProvider(options: {

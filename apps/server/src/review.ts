@@ -36,7 +36,7 @@ export async function buildReview(options: {
   const comments = await options.store.listReviewComments(card.id);
   const approval = (await options.store.getPendingApproval(card.id)) ?? (await options.store.getLatestApproval(card.id));
   const needsApproval = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
-  const canPush = !needsApproval || approval?.status === "approved";
+  const canPush = !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber));
   const base: ReviewPayload["guardrails"] = {
     budgets: options.policy.budgets,
     gates: options.policy.gates.requireHumanApproval,
@@ -93,7 +93,7 @@ export async function buildReview(options: {
             files: diff.files,
             ...extras,
             approval,
-            canPush: !needsApproval || approval?.status === "approved",
+            canPush: !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber)),
           };
         }
       } catch {
@@ -134,7 +134,7 @@ export async function buildReview(options: {
           files: remote.files,
           ...extras,
           approval,
-          canPush: !needsApproval || approval?.status === "approved",
+          canPush: !needsApproval || (approval?.status === "approved" && Boolean(card.pullRequestNumber)),
         };
       }
     } catch {

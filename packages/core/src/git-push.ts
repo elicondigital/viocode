@@ -10,6 +10,14 @@ export interface ParsedGitRemote {
   repo: string;
 }
 
+export interface GitPushTokens {
+  githubToken?: string | null;
+  bitbucketToken?: string | null;
+  bitbucketServerToken?: string | null;
+  bitbucketUsername?: string | null;
+  bitbucketServerBaseUrl?: string | null;
+}
+
 export function fingerprintDiff(unified: string): string {
   return createHash("sha256").update(unified).digest("hex");
 }
@@ -25,14 +33,24 @@ export function stripRemoteCredentials(remote: string): string {
   }
 }
 
+export function isSafeGitRemote(remote: string): boolean {
+  const value = remote.trim();
+  if (!value) return false;
+  if (value.startsWith("-") || value.includes("\0") || value.includes("\n") || value.includes("\r")) return false;
+  if (/[\s]/.test(value) && !value.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(value)) return false;
+  if (/^(ext|fd|hg)::/i.test(value)) return false;
+  return true;
+}
+
 export function parseGitRemote(remote: string): ParsedGitRemote | null {
   const cleaned = stripRemoteCredentials(remote.trim());
-  if (!cleaned) return null;
+  if (!cleaned || !isSafeGitRemote(cleaned)) return null;
   const ssh = /^(?:ssh:\/\/)?(?:git@)?([^/:]+)[:/](.+)$/.exec(cleaned);
   let host = "";
   let repoPath = "";
   try {
     const url = new URL(cleaned);
+    if (url.protocol === "file:") return null;
     host = url.hostname.toLowerCase();
     repoPath = url.pathname.replace(/^\/+/, "");
   } catch {
@@ -53,6 +71,29 @@ export function parseGitRemote(remote: string): ParsedGitRemote | null {
     return { provider: "bitbucket-server", host, owner: parts[1]!, repo: parts[2]! };
   }
   return { provider: null, host, owner: parts[parts.length - 2]!, repo: parts[parts.length - 1]! };
+}
+
+export function sameGitRepository(left: string, right: string): boolean {
+  const a = stripRemoteCredentials(left.trim());
+  const b = stripRemoteCredentials(right.trim());
+  if (!a || !b) return false;
+  const parsedA = parseGitRemote(a);
+  const parsedB = parseGitRemote(b);
+  if (parsedA && parsedB) {
+    return parsedA.host === parsedB.host && parsedA.owner === parsedB.owner && parsedA.repo === parsedB.repo;
+  }
+  return normalizeLocalRemote(a) === normalizeLocalRemote(b);
+}
+
+export function httpsRemoteUrl(remote: string): string {
+  const cleaned = stripRemoteCredentials(remote.trim());
+  const parsed = parseGitRemote(cleaned);
+  if (!parsed) return cleaned;
+  if (cleaned.startsWith("https://") || cleaned.startsWith("http://")) return cleaned;
+  if (parsed.provider === "bitbucket-server") {
+    return `https://${parsed.host}/scm/${parsed.owner.toLowerCase()}/${parsed.repo}.git`;
+  }
+  return `https://${parsed.host}/${parsed.owner}/${parsed.repo}.git`;
 }
 
 export function isProtectedBranch(branchName: string, defaultBaseBranch: string): boolean {
@@ -79,6 +120,44 @@ export function remoteHost(remoteUrl: string): string | null {
   }
 }
 
+export function tokenForRemote(remoteUrl: string, tokens: GitPushTokens): {
+  token: string;
+  provider: GitProviderId | null;
+  username: string | null;
+} {
+  const parsed = parseGitRemote(remoteUrl);
+  if (!parsed) return { token: "", provider: null, username: null };
+  if (parsed.host === "github.com" && tokens.githubToken?.trim()) {
+    return { token: tokens.githubToken.trim(), provider: "github", username: null };
+  }
+  if (parsed.host === "bitbucket.org" && tokens.bitbucketToken?.trim()) {
+    return {
+      token: tokens.bitbucketToken.trim(),
+      provider: "bitbucket-cloud",
+      username: tokens.bitbucketUsername?.trim() || null,
+    };
+  }
+  const serverHost = bitbucketServerHost(tokens.bitbucketServerBaseUrl ?? undefined);
+  if (serverHost && parsed.host === serverHost && tokens.bitbucketServerToken?.trim()) {
+    return {
+      token: tokens.bitbucketServerToken.trim(),
+      provider: "bitbucket-server",
+      username: tokens.bitbucketUsername?.trim() || null,
+    };
+  }
+  return { token: "", provider: parsed.provider, username: tokens.bitbucketUsername?.trim() || null };
+}
+
+export function tokensFromEnv(env: Record<string, string | undefined>): GitPushTokens {
+  return {
+    githubToken: env.GITHUB_TOKEN || env.GH_TOKEN || null,
+    bitbucketToken: env.BITBUCKET_TOKEN || null,
+    bitbucketServerToken: env.BITBUCKET_SERVER_TOKEN || null,
+    bitbucketUsername: env.BITBUCKET_USERNAME || null,
+    bitbucketServerBaseUrl: env.BITBUCKET_SERVER_BASE_URL || null,
+  };
+}
+
 export function prepareGitPushEnv(options: {
   toolsRoot: string;
   remoteUrl: string;
@@ -86,38 +165,49 @@ export function prepareGitPushEnv(options: {
   username?: string | null;
   provider?: GitProviderId | null;
   bitbucketServerBaseUrl?: string | null;
+  tokens?: GitPushTokens;
   baseEnv?: NodeJS.ProcessEnv;
-}): { env: NodeJS.ProcessEnv; secrets: string[]; toolsDir: string | null } {
+}): { env: NodeJS.ProcessEnv; secrets: string[]; toolsDir: string | null; token: string; provider: GitProviderId | null } {
   const env: NodeJS.ProcessEnv = { ...(options.baseEnv ?? process.env) };
   env.GIT_TERMINAL_PROMPT = "0";
   env.GCM_INTERACTIVE = "never";
   delete env.GIT_ASKPASS;
-  const token = options.token?.trim() ?? "";
-  if (!token) {
-    return { env, secrets: [], toolsDir: null };
+  delete env.VIOCODE_GIT_HOST;
+  const tokens = options.tokens ?? {
+    githubToken: !options.provider || options.provider === "github" ? options.token : null,
+    bitbucketToken: options.provider === "bitbucket-cloud" ? options.token : null,
+    bitbucketServerToken: options.provider === "bitbucket-server" ? options.token : null,
+    bitbucketUsername: options.username,
+    bitbucketServerBaseUrl: options.bitbucketServerBaseUrl,
+  };
+  const picked = tokenForRemote(options.remoteUrl, tokens);
+  if (!picked.token) {
+    return { env, secrets: [], toolsDir: null, token: "", provider: picked.provider };
   }
   const toolsDir = installCliTools(defaultCliToolsDir(options.toolsRoot));
-  const host = remoteHost(options.remoteUrl);
-  const provider = options.provider ?? parseGitRemote(options.remoteUrl)?.provider ?? null;
-  if (provider === "github" || host === "github.com") {
-    env.GITHUB_TOKEN = token;
-    env.GH_TOKEN = token;
-  } else if (provider === "bitbucket-cloud" || host === "bitbucket.org") {
-    env.BITBUCKET_TOKEN = token;
-    if (options.username) env.BITBUCKET_USERNAME = options.username;
-  } else if (provider === "bitbucket-server") {
-    env.BITBUCKET_SERVER_TOKEN = token;
-    if (options.bitbucketServerBaseUrl) env.BITBUCKET_SERVER_BASE_URL = options.bitbucketServerBaseUrl;
-    if (options.username) env.BITBUCKET_USERNAME = options.username;
-  } else {
-    env.GITHUB_TOKEN = token;
+  const parsed = parseGitRemote(options.remoteUrl);
+  if (parsed?.host === "github.com") {
+    env.GITHUB_TOKEN = picked.token;
+    env.GH_TOKEN = picked.token;
+  } else if (parsed?.host === "bitbucket.org") {
+    env.BITBUCKET_TOKEN = picked.token;
+    if (options.username || picked.username) env.BITBUCKET_USERNAME = options.username || picked.username || undefined;
+  } else if (picked.provider === "bitbucket-server") {
+    env.BITBUCKET_SERVER_TOKEN = picked.token;
+    if (options.bitbucketServerBaseUrl || tokens.bitbucketServerBaseUrl) {
+      env.BITBUCKET_SERVER_BASE_URL = options.bitbucketServerBaseUrl || tokens.bitbucketServerBaseUrl || undefined;
+    }
+    if (options.username || picked.username) env.BITBUCKET_USERNAME = options.username || picked.username || undefined;
   }
-  if (host) env.VIOCODE_GIT_HOST = host;
-  applyHostScopedGitCredentials(env, toolsDir);
-  return { env, secrets: [token], toolsDir };
+  applyHostScopedGitCredentials(env, toolsDir, { resetInherited: true });
+  return { env, secrets: [picked.token], toolsDir, token: picked.token, provider: picked.provider };
 }
 
-export function applyHostScopedGitCredentials(env: NodeJS.ProcessEnv, toolsDir: string): void {
+export function applyHostScopedGitCredentials(
+  env: NodeJS.ProcessEnv,
+  toolsDir: string,
+  options: { resetInherited?: boolean } = {},
+): void {
   const helper = `!${path.join(toolsDir, "viocode-git-credential")}`;
   const entries: Array<[string, string]> = [];
   const seen = new Set<string>();
@@ -125,14 +215,13 @@ export function applyHostScopedGitCredentials(env: NodeJS.ProcessEnv, toolsDir: 
     const key = `credential.https://${host}.helper`;
     if (seen.has(key)) return;
     seen.add(key);
+    if (options.resetInherited) entries.push([key, ""]);
     entries.push([key, helper]);
   };
   if (env.GITHUB_TOKEN || env.GH_TOKEN) add("github.com");
   if (env.BITBUCKET_TOKEN) add("bitbucket.org");
   const serverHost = bitbucketServerHost(env.BITBUCKET_SERVER_BASE_URL);
   if (env.BITBUCKET_SERVER_TOKEN && serverHost) add(serverHost);
-  const extraHost = env.VIOCODE_GIT_HOST?.trim().toLowerCase();
-  if (extraHost && extraHost !== "github.com" && extraHost !== "bitbucket.org") add(extraHost);
   if (entries.length === 0) {
     delete env.GIT_CONFIG_COUNT;
     return;
@@ -153,6 +242,10 @@ function bitbucketServerHost(baseUrl: string | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+function normalizeLocalRemote(remote: string): string {
+  return remote.replace(/\/+$/, "").replace(/\.git$/i, "");
 }
 
 export function classifyPushError(message: string): { code: string; message: string } {

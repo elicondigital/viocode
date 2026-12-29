@@ -326,13 +326,6 @@ process.stdin.on("end", () => {
     process.stdout.write("username=" + (process.env.BITBUCKET_USERNAME || "x-token-auth") + "\\npassword=" + process.env.BITBUCKET_TOKEN + "\\n");
     return;
   }
-  const extraHost = (process.env.VIOCODE_GIT_HOST || "").toLowerCase();
-  const extraToken = githubToken || process.env.BITBUCKET_TOKEN || process.env.BITBUCKET_SERVER_TOKEN || "";
-  if (extraHost && host === extraHost && extraToken) {
-    const username = process.env.BITBUCKET_USERNAME || (githubToken ? "x-access-token" : "x-token-auth");
-    process.stdout.write("username=" + username + "\\npassword=" + extraToken + "\\n");
-    return;
-  }
   const serverBase = process.env.BITBUCKET_SERVER_BASE_URL || "";
   try {
     const serverHost = serverBase ? new URL(serverBase).hostname.toLowerCase() : "";

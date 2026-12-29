@@ -4,14 +4,17 @@ import { promisify } from "node:util";
 import {
   classifyPushError,
   fingerprintDiff,
+  httpsRemoteUrl,
   isCardBranch,
   isProtectedBranch,
+  isSafeGitRemote,
   prepareGitPushEnv,
   redactSecretValues,
+  sameGitRepository,
   sanitizeServerEnv,
   secretValuesFromEnv,
   stripRemoteCredentials,
-  type GitProviderId,
+  tokensFromEnv,
   type RunnerClientMessage,
   type RunnerServerMessage,
 } from "@viocode/core";
@@ -40,6 +43,7 @@ export async function executePush(
       committed: result.committed,
       usedExistingCredentials: result.usedExistingCredentials,
       remoteUrl: result.remoteUrl,
+      defaultBaseBranch: result.defaultBaseBranch,
     });
   } catch (error) {
     const raw = error instanceof Error ? error.message : "Could not push the card branch.";
@@ -60,7 +64,14 @@ export async function executePush(
 async function pushApprovedBranch(
   job: PushJob,
   runtime: RunnerRuntime,
-): Promise<{ branchName: string; headSha: string; committed: boolean; usedExistingCredentials: boolean; remoteUrl: string }> {
+): Promise<{
+  branchName: string;
+  headSha: string;
+  committed: boolean;
+  usedExistingCredentials: boolean;
+  remoteUrl: string;
+  defaultBaseBranch: string;
+}> {
   if (runtime.permissionMax === "read") {
     const error = new Error("This runner is set to the read permission level, so it will not push.") as Error & { code: string };
     error.code = "permission_denied";
@@ -68,9 +79,6 @@ async function pushApprovedBranch(
   }
   if (!isCardBranch(job.branchName, job.cardId)) {
     throw new Error("The runner only pushes the card's own branch.");
-  }
-  if (isProtectedBranch(job.branchName, job.defaultBaseBranch)) {
-    throw new Error("The runner will not push the default or base branch.");
   }
   const repoPath = requireAllowedRepo(job.repoPath, runtime);
   if (!(await isGitRepo(repoPath))) {
@@ -87,6 +95,10 @@ async function pushApprovedBranch(
   if (currentBranch !== job.branchName) {
     throw new Error(`The worktree is on ${currentBranch}, not the card branch ${job.branchName}.`);
   }
+  const defaultBaseBranch = (await detectDefaultBaseBranch(repoPath)) || job.defaultBaseBranch || "main";
+  if (isProtectedBranch(job.branchName, defaultBaseBranch)) {
+    throw new Error("The runner will not push the default or base branch.");
+  }
   if (job.diffFingerprint) {
     const current = fingerprintDiff((await unifiedDiff(worktreePath)).unified);
     if (current !== job.diffFingerprint) {
@@ -94,26 +106,36 @@ async function pushApprovedBranch(
     }
   }
 
-  const committed = await commitIfNeeded(worktreePath, job.commitMessage);
-  let remote = stripRemoteCredentials(job.remoteUrl);
-  if (!remote) {
-    remote = stripRemoteCredentials((await git(["remote", "get-url", "origin"], worktreePath)).trim());
+  const origin = await readOrigin(worktreePath);
+  if (job.remoteUrl?.trim()) {
+    if (!isSafeGitRemote(job.remoteUrl)) {
+      throw new Error("The runner refused a remote value that is not a normal git remote.");
+    }
+    if (!sameGitRepository(job.remoteUrl, origin)) {
+      throw new Error("The runner only pushes to the repository this checkout's origin remote points to.");
+    }
   }
-  if (!remote) throw new Error("No git remote is configured for this project.");
+
+  const committed = await commitIfNeeded(worktreePath, job.commitMessage);
   const tokenEnv = sanitizeServerEnv(job.env);
-  const token =
-    tokenEnv.GITHUB_TOKEN || tokenEnv.GH_TOKEN || tokenEnv.BITBUCKET_TOKEN || tokenEnv.BITBUCKET_SERVER_TOKEN || "";
-  const provider = providerFromEnv(tokenEnv, remote);
+  const tokens = tokensFromEnv(tokenEnv);
+  const preparedPreview = prepareGitPushEnv({
+    toolsRoot: runtime.dataDir,
+    remoteUrl: origin,
+    tokens,
+    username: tokenEnv.BITBUCKET_USERNAME ?? null,
+    bitbucketServerBaseUrl: tokenEnv.BITBUCKET_SERVER_BASE_URL ?? null,
+  });
+  const pushUrl = preparedPreview.token ? httpsRemoteUrl(origin) : origin;
   const prepared = prepareGitPushEnv({
     toolsRoot: runtime.dataDir,
-    remoteUrl: remote,
-    token: token || null,
+    remoteUrl: pushUrl,
+    tokens,
     username: tokenEnv.BITBUCKET_USERNAME ?? null,
-    provider,
     bitbucketServerBaseUrl: tokenEnv.BITBUCKET_SERVER_BASE_URL ?? null,
   });
   try {
-    await exec("git", ["push", remote, `HEAD:refs/heads/${job.branchName}`], {
+    await exec("git", ["push", pushUrl, `HEAD:refs/heads/${job.branchName}`], {
       cwd: worktreePath,
       env: prepared.env,
     });
@@ -126,8 +148,9 @@ async function pushApprovedBranch(
     branchName: job.branchName,
     headSha,
     committed,
-    usedExistingCredentials: !token,
-    remoteUrl: remote,
+    usedExistingCredentials: !prepared.token,
+    remoteUrl: origin,
+    defaultBaseBranch,
   };
 }
 
@@ -141,12 +164,46 @@ function requireAllowedRepo(repoPath: string, runtime: RunnerRuntime): string {
   return inspection.resolvedPath;
 }
 
+async function readOrigin(worktreePath: string): Promise<string> {
+  const origin = stripRemoteCredentials((await git(["remote", "get-url", "origin"], worktreePath)).trim());
+  if (!origin || !isSafeGitRemote(origin)) {
+    throw new Error("No git remote is configured for this project.");
+  }
+  return origin;
+}
+
+export async function detectDefaultBaseBranch(repoPath: string): Promise<string | null> {
+  try {
+    const symbolic = (await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], repoPath)).trim();
+    if (symbolic.startsWith("origin/")) return symbolic.slice("origin/".length);
+  } catch {
+    /* fall through */
+  }
+  try {
+    const head = (await git(["rev-parse", "--abbrev-ref", "HEAD"], repoPath)).trim();
+    if (head && head !== "HEAD" && !head.startsWith("viocode/card-")) return head;
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
 async function commitIfNeeded(worktreePath: string, title: string): Promise<boolean> {
   const status = await git(["status", "--porcelain"], worktreePath);
   if (!status.trim()) return false;
   await git(["add", "-A"], worktreePath);
-  await git(["-c", "user.name=Viocode", "-c", "user.email=viocode@local", "commit", "-m", title || "Viocode card update"], worktreePath);
+  const identity = await gitIdentity(worktreePath);
+  await git(
+    ["-c", `user.name=${identity.name}`, "-c", `user.email=${identity.email}`, "commit", "-m", title || "Viocode card update"],
+    worktreePath,
+  );
   return true;
+}
+
+async function gitIdentity(cwd: string): Promise<{ name: string; email: string }> {
+  const name = (await gitAllowFail(["config", "--get", "user.name"], cwd)).trim();
+  const email = (await gitAllowFail(["config", "--get", "user.email"], cwd)).trim();
+  return { name: name || "Viocode", email: email || "viocode@local" };
 }
 
 async function git(args: string[], cwd: string): Promise<string> {
@@ -154,11 +211,10 @@ async function git(args: string[], cwd: string): Promise<string> {
   return stdout;
 }
 
-function providerFromEnv(env: Record<string, string>, remote: string): GitProviderId | null {
-  if (env.GITHUB_TOKEN || env.GH_TOKEN) return "github";
-  if (env.BITBUCKET_SERVER_TOKEN) return "bitbucket-server";
-  if (env.BITBUCKET_TOKEN) return "bitbucket-cloud";
-  if (remote.includes("github.com")) return "github";
-  if (remote.includes("bitbucket.org")) return "bitbucket-cloud";
-  return null;
+async function gitAllowFail(args: string[], cwd: string): Promise<string> {
+  try {
+    return await git(args, cwd);
+  } catch {
+    return "";
+  }
 }

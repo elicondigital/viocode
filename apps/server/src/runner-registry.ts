@@ -39,6 +39,7 @@ export interface RunnerPushResult {
   committed: boolean;
   usedExistingCredentials: boolean;
   remoteUrl: string | null;
+  defaultBaseBranch: string | null;
 }
 
 interface PendingJob {
@@ -194,6 +195,7 @@ export class RunnerRegistry {
           committed: Boolean(message.committed),
           usedExistingCredentials: Boolean(message.usedExistingCredentials),
           remoteUrl: message.remoteUrl ?? null,
+          defaultBaseBranch: message.defaultBaseBranch ?? null,
         });
         return;
       }

@@ -8,7 +8,7 @@ import type { RunnerClientMessage, RunnerServerMessage } from "@viocode/core";
 import { fingerprintDiff } from "@viocode/core";
 import { executePush } from "../src/push.js";
 import { createRunnerRuntime } from "../src/runtime.js";
-import { ensureWorktree, resolveWorktreePath, unifiedDiff } from "../src/worktree.js";
+import { ensureWorktree, resolveWorktreePath, reviewBase, unifiedDiff } from "../src/worktree.js";
 
 const exec = promisify(execFile);
 const tempDirs: string[] = [];
@@ -114,5 +114,58 @@ describe("runner approved push", () => {
       (message) => outside.push(message),
     );
     expect(outside[0]).toMatchObject({ ok: false });
+  });
+
+  it("refuses a server remote that does not match origin and ignores option-like remotes", async () => {
+    const { checkout, remote } = await initRepo();
+    const dataDir = await mkdtemp(path.join(tmpdir(), "viocode-push-remote-"));
+    tempDirs.push(dataDir);
+    const runtime = createRunnerRuntime({ allowedFolders: [checkout], dataDir });
+    const worktreePath = resolveWorktreePath(checkout, ".viocode/worktrees/crd_test", "crd_test");
+    await ensureWorktree(checkout, "viocode/card-crd_test", worktreePath);
+    await writeFile(path.join(worktreePath, "change.txt"), "safe\n");
+
+    const mismatch: RunnerClientMessage[] = [];
+    await executePush(
+      pushMessage({ repoPath: checkout, remoteUrl: "https://evil.example/acme/other.git" }),
+      runtime,
+      (message) => mismatch.push(message),
+    );
+    expect(mismatch[0]).toMatchObject({ ok: false });
+    expect(String((mismatch[0] as { message?: string }).message)).toMatch(/origin remote/i);
+
+    const optionLike: RunnerClientMessage[] = [];
+    await executePush(
+      pushMessage({ repoPath: checkout, remoteUrl: "--upload-pack=evil" }),
+      runtime,
+      (message) => optionLike.push(message),
+    );
+    expect(optionLike[0]).toMatchObject({ ok: false });
+    expect(String((optionLike[0] as { message?: string }).message)).toMatch(/not a normal git remote/i);
+    expect(String((optionLike[0] as { message?: string }).message)).not.toMatch(/force push/i);
+    void remote;
+  });
+
+  it("uses the configured git identity and diffs from the worktree branch point", async () => {
+    const { checkout } = await initRepo();
+    await writeFile(path.join(checkout, "local-only.txt"), "unpushed\n");
+    await exec("git", ["add", "."], { cwd: checkout });
+    await exec("git", ["commit", "-m", "local only"], { cwd: checkout });
+    const worktreePath = resolveWorktreePath(checkout, ".viocode/worktrees/crd_test", "crd_test");
+    await ensureWorktree(checkout, "viocode/card-crd_test", worktreePath);
+    await writeFile(path.join(worktreePath, "change.txt"), "agent\n");
+    const diff = await unifiedDiff(worktreePath);
+    expect(diff.files.some((file) => file.path === "change.txt")).toBe(true);
+    expect(diff.files.some((file) => file.path === "local-only.txt")).toBe(false);
+    expect(await reviewBase(worktreePath)).toBeTruthy();
+
+    const dataDir = await mkdtemp(path.join(tmpdir(), "viocode-push-ident-"));
+    tempDirs.push(dataDir);
+    const runtime = createRunnerRuntime({ allowedFolders: [checkout], dataDir });
+    const messages: RunnerClientMessage[] = [];
+    await executePush(pushMessage({ repoPath: checkout }), runtime, (message) => messages.push(message));
+    expect(messages[0]).toMatchObject({ ok: true, committed: true });
+    const author = await exec("git", ["log", "-1", "--format=%an <%ae>"], { cwd: worktreePath });
+    expect(author.stdout.trim()).toBe("Viocode Test <test@example.com>");
   });
 });

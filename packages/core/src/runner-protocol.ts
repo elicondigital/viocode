@@ -96,6 +96,7 @@ export type RunnerClientMessage =
       committed?: boolean;
       usedExistingCredentials?: boolean;
       remoteUrl?: string;
+      defaultBaseBranch?: string;
       message?: string;
       code?: string;
     };

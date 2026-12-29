@@ -54,13 +54,31 @@ export async function changedFiles(worktreePath: string): Promise<string[]> {
 }
 
 export async function reviewBase(worktreePath: string): Promise<string | null> {
-  for (const ref of ["origin/HEAD", "origin/main", "main", "origin/master", "master"]) {
+  const branchPoint = await worktreeBranchPoint(worktreePath);
+  if (branchPoint) return branchPoint;
+  for (const ref of ["main", "master", "origin/HEAD", "origin/main", "origin/master"]) {
     try {
       const { stdout } = await exec("git", ["merge-base", "HEAD", ref], { cwd: worktreePath });
       if (stdout.trim()) return stdout.trim();
     } catch {
       /* try the next candidate */
     }
+  }
+  return null;
+}
+
+async function worktreeBranchPoint(worktreePath: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("git", ["worktree", "list", "--porcelain"], { cwd: worktreePath });
+    const blocks = stdout.split("\n\n");
+    for (const block of blocks) {
+      const branch = /(?:^|\n)branch refs\/heads\/(.+)/.exec(block)?.[1]?.trim();
+      if (!branch || branch.startsWith("viocode/card-")) continue;
+      const merge = await exec("git", ["merge-base", "HEAD", branch], { cwd: worktreePath });
+      if (merge.stdout.trim()) return merge.stdout.trim();
+    }
+  } catch {
+    return null;
   }
   return null;
 }

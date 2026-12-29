@@ -426,8 +426,106 @@ describe("runner approval gated push", () => {
       const body = await json<{ warning?: string; card: { pullRequestNumber: number | null } }>(approve);
       expect(body.card.pullRequestNumber).toBeNull();
       expect(body.warning ?? "").toMatch(/existing git credentials|token/i);
+      const pending = await json<{ approval: { status: string } | null }>(
+        await created.app.request(`/api/cards/${card.id}/review`, { headers: { cookie } }),
+      );
+      expect(pending.approval?.status).toBe("pending");
+      await created.app.request(`/api/projects/${project.id}/git`, {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          provider: "github",
+          owner: "acme",
+          repo: "app",
+          defaultBaseBranch: "main",
+          token: "gh-token",
+          baseUrl: "https://api.github.com",
+        }),
+      });
+      const retry = await created.app.request(`/api/cards/${card.id}/approval/approve`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(retry.status).toBe(200);
+      const retried = await json<{ card: { pullRequestNumber: number | null } }>(retry);
+      expect(retried.card.pullRequestNumber).toBe(7);
       const branch = await exec("git", ["rev-parse", card.branchName], { cwd: remote });
       expect(branch.stdout.trim()).toHaveLength(40);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
+  it("does not recreate a pending approval for the same rejected diff", async () => {
+    const previousPath = process.env.PATH ?? "";
+    const bin = await installFakeClaude();
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    const { checkout, remote } = await initFactoryRepo();
+    const created = createApp({
+      repoRoot,
+      syncAgents: true,
+      streamDelayMs: 0,
+      webRoot: null,
+      materializeWorktrees: false,
+      secretBox: loadSecretBox({ VIOCODE_SECRET_KEY: "test-secret-key" }),
+    });
+    apps.push(created);
+    const server = await listenApp(created);
+    servers.push(server);
+    try {
+      const project = await json<{ id: string }>(
+        await created.app.request("/api/projects", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Reject Ship", gitProvider: "github", gitRemote: remote }),
+        }),
+      );
+      await created.app.request(`/api/projects/${project.id}/attach-repo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repoPath: checkout }),
+      });
+      const card = await json<{ id: string; roomId: string }>(
+        await created.app.request("/api/cards", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ projectId: project.id, title: "Reject it" }),
+        }),
+      );
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        name: "reject-runner",
+        allowedFolders: [checkout],
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      await waitFor(async () => {
+        const rows = await json<Array<{ clis: { claude: boolean } }>>(await created.app.request("/api/runners"));
+        return rows[0]?.clis.claude ? rows[0] : null;
+      });
+      await created.app.request(`/api/rooms/${card.roomId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body: "@claude write a runner change" }),
+      });
+      await waitFor(async () => {
+        const review = await json<{ approval: { status: string } | null }>(
+          await created.app.request(`/api/cards/${card.id}/review`),
+        );
+        return review.approval?.status === "pending" ? review : null;
+      });
+      const rejected = await created.app.request(`/api/cards/${card.id}/approval/reject`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(rejected.status).toBe(200);
+      const review = await json<{ approval: { status: string } | null }>(
+        await created.app.request(`/api/cards/${card.id}/review`),
+      );
+      expect(review.approval?.status).toBe("rejected");
     } finally {
       process.env.PATH = previousPath;
     }

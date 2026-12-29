@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import {
   classifyPushError,
+  httpsRemoteUrl,
   parseGitRemote,
   prepareGitPushEnv,
   stripRemoteCredentials,
@@ -48,6 +49,39 @@ export async function readCheckoutRemote(repoRoot: string): Promise<string | nul
   }
 }
 
+export async function detectDefaultBaseBranch(repoRoot: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: repoRoot });
+    const symbolic = stdout.trim();
+    if (symbolic.startsWith("origin/")) return symbolic.slice("origin/".length);
+  } catch {
+    /* fall through */
+  }
+  try {
+    const { stdout } = await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot });
+    const head = stdout.trim();
+    if (head && head !== "HEAD" && !head.startsWith("viocode/card-")) return head;
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
+export async function gitCommitIdentity(cwd: string): Promise<{ name: string; email: string }> {
+  const read = async (key: string) => {
+    try {
+      const { stdout } = await exec("git", ["config", "--get", key], { cwd });
+      return stdout.trim();
+    } catch {
+      return "";
+    }
+  };
+  return {
+    name: (await read("user.name")) || "Viocode",
+    email: (await read("user.email")) || "viocode@local",
+  };
+}
+
 export async function pushBranch(options: {
   worktreePath: string;
   remoteUrl: string;
@@ -66,8 +100,9 @@ export async function pushBranch(options: {
     provider: options.provider ?? parseGitRemote(remote)?.provider ?? null,
     bitbucketServerBaseUrl: options.bitbucketServerBaseUrl,
   });
+  const pushUrl = prepared.token ? httpsRemoteUrl(remote) : remote;
   try {
-    await exec("git", ["push", remote, `HEAD:refs/heads/${options.branchName}`], {
+    await exec("git", ["push", pushUrl, `HEAD:refs/heads/${options.branchName}`], {
       cwd: options.worktreePath,
       env: prepared.env,
     });

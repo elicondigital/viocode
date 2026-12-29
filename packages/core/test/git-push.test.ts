@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   fingerprintDiff,
+  httpsRemoteUrl,
   isCardBranch,
   isProtectedBranch,
+  isSafeGitRemote,
   parseGitRemote,
   prepareGitPushEnv,
+  sameGitRepository,
+  tokenForRemote,
 } from "../src/git-push.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -37,8 +41,11 @@ describe("git push helpers", () => {
         baseEnv: { PATH: "/usr/bin" },
       });
       expect(prepared.env.GIT_CONFIG_KEY_0).toBe("credential.https://github.com.helper");
-      expect(String(prepared.env.GIT_CONFIG_VALUE_0)).not.toContain("ghp_push_secret_value");
+      expect(prepared.env.GIT_CONFIG_VALUE_0).toBe("");
+      expect(prepared.env.GIT_CONFIG_KEY_1).toBe("credential.https://github.com.helper");
+      expect(String(prepared.env.GIT_CONFIG_VALUE_1)).not.toContain("ghp_push_secret_value");
       expect(prepared.env.GITHUB_TOKEN).toBe("ghp_push_secret_value");
+      expect(prepared.env.VIOCODE_GIT_HOST).toBeUndefined();
       const local = prepareGitPushEnv({
         toolsRoot,
         remoteUrl: "/tmp/bare.git",
@@ -50,5 +57,15 @@ describe("git push helpers", () => {
     } finally {
       await rm(toolsRoot, { recursive: true, force: true });
     }
+  });
+
+  it("matches origin repos, converts SSH remotes, and refuses option-like remotes", () => {
+    expect(sameGitRepository("git@github.com:acme/app.git", "https://github.com/acme/app.git")).toBe(true);
+    expect(sameGitRepository("https://github.com/acme/app.git", "https://github.com/acme/other.git")).toBe(false);
+    expect(httpsRemoteUrl("git@github.com:acme/app.git")).toBe("https://github.com/acme/app.git");
+    expect(isSafeGitRemote("--upload-pack=evil")).toBe(false);
+    expect(isSafeGitRemote("https://github.com/acme/app.git")).toBe(true);
+    expect(tokenForRemote("https://github.com/acme/app.git", { githubToken: "gh", bitbucketToken: "bb" }).token).toBe("gh");
+    expect(tokenForRemote("https://evil.example/acme/app.git", { githubToken: "gh" }).token).toBe("");
   });
 });
