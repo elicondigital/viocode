@@ -230,6 +230,46 @@ describe("sqlite schema upgrade", () => {
     sqlite.close();
   });
 
+  it("copies existing project and room paths onto the owner", () => {
+    const sqlite = new Database(":memory:");
+    migrate(sqlite);
+    const now = Date.now();
+    sqlite
+      .prepare(
+        `INSERT INTO users (id, email, handle, display_name, password_hash, password_salt, role, created_at, updated_at)
+         VALUES ('usr_owner', 'ada@acme.dev', 'ada', 'Ada', 'hash', 'salt', 'owner', ?, ?)`,
+      )
+      .run(now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO projects (id, organization_id, name, slug, description, repo_root, issue_tracker, created_at, updated_at)
+         VALUES ('prj_paths', NULL, 'Paths', 'paths', '', '/Users/ada/Projects/app', 'native', ?, ?)`,
+      )
+      .run(now, now);
+    sqlite
+      .prepare(
+        `INSERT INTO rooms (id, project_id, kind, title, participant_ids, working_dir, created_at, updated_at)
+         VALUES ('rom_paths', 'prj_paths', 'channel', 'Dev', '[]', '/Users/ada/Projects/app/room', ?, ?)`,
+      )
+      .run(now, now);
+    sqlite
+      .prepare(`INSERT INTO project_members (id, project_id, user_id, role, created_at) VALUES ('pmb_paths', 'prj_paths', 'usr_owner', 'owner', ?)`)
+      .run(now);
+    sqlite.prepare(`DELETE FROM schema_migrations WHERE id = '007_user_local_paths'`).run();
+    sqlite.prepare(`DELETE FROM user_project_paths`).run();
+    sqlite.prepare(`DELETE FROM user_room_paths`).run();
+    migrate(sqlite);
+    const projectPath = sqlite.prepare(`SELECT local_path FROM user_project_paths WHERE user_id = 'usr_owner' AND project_id = 'prj_paths'`).get() as
+      | { local_path: string }
+      | undefined;
+    const roomPath = sqlite.prepare(`SELECT local_path FROM user_room_paths WHERE user_id = 'usr_owner' AND room_id = 'rom_paths'`).get() as
+      | { local_path: string }
+      | undefined;
+    expect(projectPath?.local_path).toBe("/Users/ada/Projects/app");
+    expect(roomPath?.local_path).toBe("/Users/ada/Projects/app/room");
+    sqlite.close();
+  });
+
   it("treats a second migrate on a fresh database as a no-op", () => {
     const sqlite = new Database(":memory:");
     migrate(sqlite);

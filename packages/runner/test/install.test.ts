@@ -127,8 +127,10 @@ describe("runner install scripts", () => {
     expect(await readFile(tokenFile, "utf8")).toBe("first-token");
     expect((await stat(tokenFile)).mode & 0o777).toBe(0o600);
     expect((await stat(path.join(home, ".config/viocode-runner"))).mode & 0o777).toBe(0o700);
-    const config = JSON.parse(await readFile(configFile, "utf8")) as { server: string; repo: string; name: string };
-    expect(config).toEqual({ server: server.url, repo, name: "test-laptop" });
+    const config = JSON.parse(await readFile(configFile, "utf8")) as { server: string; allow: string[]; name: string };
+    expect(config.server).toBe(server.url);
+    expect(config.name).toBe("test-laptop");
+    expect(config.allow).toEqual([repo]);
     expect(await readFile(configFile, "utf8")).not.toContain("first-token");
 
     const runner = path.join(home, ".local/share/viocode-runner/viocode-runner.mjs");
@@ -146,6 +148,10 @@ describe("runner install scripts", () => {
     expect(wrapper).toContain("sleep 300");
     expect(install.stdout).toContain(`sh ${path.join(home, ".local/share/viocode-runner/uninstall.sh")}`);
     expect((await stat(path.join(home, ".local/share/viocode-runner/uninstall.sh"))).isFile()).toBe(true);
+    const cliWrapper = path.join(home, ".local/bin/viocode-runner");
+    expect((await stat(cliWrapper)).isFile()).toBe(true);
+    expect(await readFile(cliWrapper, "utf8")).toContain("viocode-runner.mjs");
+    expect(install.stdout).toContain("~/.local/bin/viocode-runner allow /path/to/folder");
 
     if (process.platform === "linux") {
       const unit = await readFile(path.join(home, ".config/systemd/user/viocode-runner.service"), "utf8");
@@ -156,6 +162,13 @@ describe("runner install scripts", () => {
     const detect = spawnSync(process.execPath, [runner, "detect"], { encoding: "utf8", env: { ...env, PATH: "/usr/bin:/bin" } });
     expect(detect.status, detect.stderr).toBe(0);
     expect(detect.stdout).toContain("git:");
+
+    const extra = path.join(home, "extra-code");
+    await mkdir(extra, { recursive: true });
+    const allow = spawnSync(cliWrapper, ["allow", extra], { encoding: "utf8", env });
+    expect(allow.status, allow.stderr).toBe(0);
+    const afterAllow = JSON.parse(await readFile(configFile, "utf8")) as { allow: string[] };
+    expect(afterAllow.allow).toContain(extra);
 
     const reinstall = await runScript(path.join(repoRoot, "packages/runner/install/install.sh"), [
       "--server",
@@ -177,6 +190,7 @@ describe("runner install scripts", () => {
     expect(uninstall.status, uninstall.stderr).toBe(0);
     await expect(stat(path.join(home, ".local/share/viocode-runner"))).rejects.toThrow();
     await expect(stat(path.join(home, ".config/viocode-runner"))).rejects.toThrow();
+    await expect(stat(path.join(home, ".local/bin/viocode-runner"))).rejects.toThrow();
     expect(await readFile(path.join(repo, "README.md"), "utf8")).toBe("keep me\n");
     expect(await readFile(path.join(worktree, "keep.txt"), "utf8")).toBe("uncommitted\n");
 
@@ -232,6 +246,33 @@ exit 0
     expect(bootstrapAt).toBeGreaterThan(enableAt);
     expect(await readFile(path.join(home, "bootstrap.count"), "utf8")).toBe("2\n");
     expect(await readFile(path.join(home, "Library/LaunchAgents/io.viocode.runner.plist"), "utf8")).toContain("io.viocode.runner");
+  });
+
+  it("fails clearly when an explicit allowed folder is missing and does not create ~/Projects", async () => {
+    const server = await serveRunnerFiles();
+    const home = await makeHome();
+    const env = {
+      ...process.env,
+      HOME: home,
+      XDG_DATA_HOME: path.join(home, ".local/share"),
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      XDG_STATE_HOME: path.join(home, ".local/state"),
+      VIOCODE_RUNNER_SKIP_SERVICE: "1",
+    };
+    const missing = await runScript(
+      path.join(repoRoot, "packages/runner/install/install.sh"),
+      ["--server", server.url, "--allow", path.join(home, "does-not-exist")],
+      env,
+    );
+    expect(missing.status).not.toBe(0);
+    expect(`${missing.stderr}${missing.stdout}`).toMatch(/Allowed folder does not exist/);
+    await expect(stat(path.join(home, "does-not-exist"))).rejects.toThrow();
+
+    const implicit = await runScript(path.join(repoRoot, "packages/runner/install/install.sh"), ["--server", server.url], env);
+    expect(implicit.status, implicit.stderr).toBe(0);
+    await expect(stat(path.join(home, "Projects"))).rejects.toThrow();
+    const config = JSON.parse(await readFile(path.join(home, ".config/viocode-runner/config.json"), "utf8")) as { allow: string[] };
+    expect(config.allow).toEqual([path.join(home, "Projects")]);
   });
 
   it("fails clearly when Node is missing", async () => {

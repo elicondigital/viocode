@@ -8,21 +8,27 @@ import {
   loadGuardrailFile,
   type RunnerClientMessage,
   type RunnerJobCommand,
+  type RunnerPathInspection,
   type RunnerServerMessage,
 } from "@viocode/core";
+import { inspectPath } from "./allowlist.js";
 import { commandOnPath } from "./detect.js";
+import { discoverGitRepos } from "./discover.js";
+import type { RunnerRuntime } from "./runtime.js";
+import { jobScratchDir } from "./scratch.js";
 import { changedFiles, ensureWorktree, isGitRepo, resolveWorktreePath, unifiedDiff } from "./worktree.js";
 
 type ExecuteJob = Extract<RunnerServerMessage, { type: "runner:execute" }>;
 type DiffJob = Extract<RunnerServerMessage, { type: "runner:diff" }>;
+type InspectJob = Extract<RunnerServerMessage, { type: "runner:inspect" }>;
 
 export async function executeJob(
   job: ExecuteJob,
-  attachedRepos: string[],
+  runtime: RunnerRuntime,
   send: (message: RunnerClientMessage) => void,
 ): Promise<void> {
   try {
-    const cwd = await prepareCwd(job, attachedRepos);
+    const cwd = await prepareCwd(job, runtime);
     const output = await runCommand(job, cwd, send);
     const files = cwd && (await isGitRepo(cwd)) ? await changedFiles(cwd) : [];
     const diff = cwd && (await isGitRepo(cwd)) ? await unifiedDiff(cwd) : { files: [], unified: "" };
@@ -45,12 +51,11 @@ export async function executeJob(
 
 export async function executeDiff(
   job: DiffJob,
-  attachedRepos: string[],
+  runtime: RunnerRuntime,
   send: (message: RunnerClientMessage) => void,
 ): Promise<void> {
   try {
-    const repoPath = resolveExistingRepo(job.repoPath, attachedRepos);
-    if (!repoPath) throw new Error("No repository path is attached to this runner.");
+    const repoPath = requireAllowedRepo(job.repoPath, runtime, true);
     const worktreePath = resolveWorktreePath(repoPath, job.worktreePath, job.cardId);
     if (!existsSync(worktreePath)) {
       send({
@@ -62,6 +67,9 @@ export async function executeDiff(
         worktreePath,
       });
       return;
+    }
+    if (!inspectPath(worktreePath, runtime.allowedFolders, [runtime.scratchRoot]).allowed) {
+      throw new Error("The card worktree is outside the folders this runner is allowed to use.");
     }
     const files = await changedFiles(worktreePath);
     const diff = await unifiedDiff(worktreePath);
@@ -79,18 +87,66 @@ export async function executeDiff(
   }
 }
 
-function resolveExistingRepo(repoPath: string | null | undefined, attachedRepos: string[]): string | null {
-  if (repoPath && existsSync(repoPath)) return repoPath;
-  for (const attached of attachedRepos) {
-    if (attached && existsSync(attached)) return attached;
+export function executeInspect(
+  job: InspectJob,
+  runtime: RunnerRuntime,
+  send: (message: RunnerClientMessage) => void,
+): void {
+  try {
+    const repos = discoverGitRepos(runtime.allowedFolders);
+    const inspection: RunnerPathInspection | undefined = job.path?.trim()
+      ? inspectPath(job.path, runtime.allowedFolders, [runtime.scratchRoot])
+      : undefined;
+    send({
+      type: "runner:inspect-result",
+      requestId: job.requestId,
+      ok: inspection ? inspection.allowed && inspection.exists && inspection.isDirectory : true,
+      allowedFolders: runtime.allowedFolders,
+      repos,
+      inspection,
+      message: inspection?.message ?? undefined,
+    });
+  } catch (error) {
+    send({
+      type: "runner:inspect-result",
+      requestId: job.requestId,
+      ok: false,
+      message: error instanceof Error ? error.message : "Could not inspect that folder.",
+    });
   }
-  return null;
 }
 
-async function prepareCwd(job: ExecuteJob, attachedRepos: string[]): Promise<string | null> {
-  const repoPath = resolveExistingRepo(job.repoPath, attachedRepos);
-  if (!repoPath) return null;
-  if (!(await isGitRepo(repoPath))) return repoPath;
+function requireAllowedRepo(repoPath: string | null | undefined, runtime: RunnerRuntime, cardWork: boolean): string {
+  const requested = repoPath?.trim() ?? "";
+  if (!requested) {
+    throw new Error(
+      cardWork
+        ? "This card needs a folder on your computer. Set your project folder in Settings."
+        : "No folder is configured for this job.",
+    );
+  }
+  const inspection = inspectPath(requested, runtime.allowedFolders, [runtime.scratchRoot]);
+  if (!inspection.allowed || !inspection.resolvedPath) {
+    throw new Error(inspection.message ?? `The runner cannot use ${requested}.`);
+  }
+  return inspection.resolvedPath;
+}
+
+async function prepareCwd(job: ExecuteJob, runtime: RunnerRuntime): Promise<string> {
+  const requested = job.repoPath?.trim() ?? "";
+  if (!requested) {
+    if (job.cardId) {
+      throw new Error("This card needs a folder on your computer. Set your project folder in Settings.");
+    }
+    return jobScratchDir(job.jobId, runtime.dataDir);
+  }
+  const repoPath = requireAllowedRepo(requested, runtime, Boolean(job.cardId));
+  if (!(await isGitRepo(repoPath))) {
+    if (job.cardId) {
+      throw new Error(`Card work needs a git repository. ${repoPath} is not a git checkout.`);
+    }
+    return repoPath;
+  }
   if (!job.cardId || !job.branchName) return repoPath;
   const worktreePath = resolveWorktreePath(repoPath, job.worktreePath, job.cardId);
   return ensureWorktree(repoPath, job.branchName, worktreePath);
@@ -144,8 +200,12 @@ function spawnCli(
   send: (message: RunnerClientMessage) => void,
 ): Promise<{ status: "succeeded" | "failed"; text: string }> {
   return new Promise((resolve, reject) => {
+    if (!cwd || !existsSync(cwd)) {
+      reject(new Error("The runner refused to start a job without a working directory."));
+      return;
+    }
     const child = spawn(command, args, {
-      cwd: cwd && existsSync(cwd) ? cwd : undefined,
+      cwd,
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });

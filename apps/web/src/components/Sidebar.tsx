@@ -103,9 +103,8 @@ export function Sidebar({
 
   const orgName = organization?.kind === "personal" ? organization.name || "Personal" : organization?.name ?? "Workspace";
   const orgLetter = orgName.trim().slice(0, 1).toUpperCase() || "V";
-  const cli = runner
-    ? (["claude", "codex", "opencode"] as const).filter((name) => runner.clis[name]).join(" · ")
-    : "";
+  const tools = runner ? (["claude", "codex", "opencode", "git"] as const).filter((name) => runner.clis[name]) : [];
+  const computerName = runner?.hostname || runner?.name || "";
 
   return (
     <aside className="sidebar">
@@ -252,14 +251,34 @@ export function Sidebar({
         {dmForm ? <RoomForm kind="dm" onCreate={onCreateRoom} onDone={() => setDmForm(false)} /> : null}
       </div>
       <div className="sidebottom">
-        <button type="button" className="runner" onClick={() => onSelect({ type: "settings" })} style={{ width: "100%", textAlign: "left", cursor: "pointer" }}>
+        <button
+          type="button"
+          className="runner"
+          onClick={() => onSelect({ type: "settings" })}
+          title={runner ? computerName : "Runner offline"}
+          aria-label={runner ? `Runner online on ${computerName}` : "Runner offline"}
+        >
           <div className="runner-top">
             <i className={runnerOnline ? "pulse" : "dot"} style={runnerOnline ? undefined : { background: "#91988f" }} />
-            {runner ? `Runner: ${runner.hostname || runner.name} (online)` : "Runner: offline"}
+            <span className="runner-status">{runnerOnline ? "Runner online" : "Runner offline"}</span>
           </div>
-          <div className="runner-bottom">
-            <span className="cli">{cli || "no CLI detected"}</span>
-            <Icon name="laptop" size={14} style={{ color: "#91988f" }} />
+          {runner ? (
+            <div className="runner-host" title={computerName}>
+              {computerName}
+            </div>
+          ) : (
+            <div className="runner-host muted">Connect in Settings</div>
+          )}
+          <div className="runner-tools">
+            {tools.length > 0 ? (
+              tools.map((name) => (
+                <span key={name} className="cli">
+                  {name}
+                </span>
+              ))
+            ) : (
+              <span className="cli">{runnerOnline ? "no tools" : "offline"}</span>
+            )}
           </div>
         </button>
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, padding: "0 4px" }}>
@@ -365,7 +384,7 @@ function RoomForm({
       }}
     >
       <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={kind === "channel" ? "Channel name" : "DM name"} aria-label={kind === "channel" ? "New channel" : "New DM"} style={{ border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "4px 6px" }} />
-      <input value={workingDir} onChange={(event) => setWorkingDir(event.target.value)} placeholder="Working directory (optional)" aria-label="Working directory" style={{ border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "4px 6px" }} />
+      <input value={workingDir} onChange={(event) => setWorkingDir(event.target.value)} placeholder="Your folder on this computer (optional)" aria-label="Your folder on this computer" style={{ border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "4px 6px" }} />
       <button type="submit" className="btn primary" style={{ height: 26 }}>
         Create
       </button>

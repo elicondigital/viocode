@@ -136,8 +136,8 @@ export function CardRoom({
               <input
                 value={workingDir}
                 onChange={(event) => setWorkingDir(event.target.value)}
-                placeholder="Working directory"
-                aria-label="Card room working directory"
+                placeholder="Your folder on this computer"
+                aria-label="Your card folder on this computer"
                 style={{ border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "4px 6px", flex: 1 }}
               />
               <button type="submit" className="btn" style={{ height: 27 }}>

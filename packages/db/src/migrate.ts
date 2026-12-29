@@ -312,6 +312,24 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   storage_path TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_project_paths (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  local_path TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_room_paths (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  local_path TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 const INDEXES_SQL = `
@@ -347,6 +365,12 @@ CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, or
 CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
 CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
 CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
+CREATE INDEX IF NOT EXISTS user_project_paths_user ON user_project_paths(user_id);
+CREATE INDEX IF NOT EXISTS user_project_paths_project ON user_project_paths(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS user_project_paths_user_project ON user_project_paths(user_id, project_id);
+CREATE INDEX IF NOT EXISTS user_room_paths_user ON user_room_paths(user_id);
+CREATE INDEX IF NOT EXISTS user_room_paths_room ON user_room_paths(room_id);
+CREATE UNIQUE INDEX IF NOT EXISTS user_room_paths_user_room ON user_room_paths(user_id, room_id);
 CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug);
 CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle);
 CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind);
@@ -710,13 +734,73 @@ function repairMemberships(sqlite: Database.Database): void {
   bindSessionOrganizations(sqlite);
 }
 
+function migrateUserLocalPaths(sqlite: Database.Database): void {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS user_project_paths (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL REFERENCES projects(id),
+      local_path TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_room_paths (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      room_id TEXT NOT NULL REFERENCES rooms(id),
+      local_path TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS user_project_paths_user ON user_project_paths(user_id);
+    CREATE INDEX IF NOT EXISTS user_project_paths_project ON user_project_paths(project_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS user_project_paths_user_project ON user_project_paths(user_id, project_id);
+    CREATE INDEX IF NOT EXISTS user_room_paths_user ON user_room_paths(user_id);
+    CREATE INDEX IF NOT EXISTS user_room_paths_room ON user_room_paths(room_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS user_room_paths_user_room ON user_room_paths(user_id, room_id);
+  `);
+
+  const now = Date.now();
+  const projects = sqlite
+    .prepare(`SELECT id, repo_root FROM projects WHERE repo_root IS NOT NULL AND TRIM(repo_root) <> ''`)
+    .all() as Array<{ id: string; repo_root: string }>;
+  const ownerForProject = sqlite.prepare(
+    `SELECT user_id FROM project_members WHERE project_id = ? ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`,
+  );
+  const existingProjectPath = sqlite.prepare(`SELECT 1 FROM user_project_paths WHERE user_id = ? AND project_id = ?`);
+  const insertProjectPath = sqlite.prepare(
+    `INSERT INTO user_project_paths (id, user_id, project_id, local_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  for (const project of projects) {
+    const owner = ownerForProject.get(project.id) as { user_id: string } | undefined;
+    if (!owner) continue;
+    if (existingProjectPath.get(owner.user_id, project.id)) continue;
+    insertProjectPath.run(createId("upp"), owner.user_id, project.id, project.repo_root.trim(), now, now);
+  }
+
+  const rooms = sqlite
+    .prepare(`SELECT id, project_id, working_dir FROM rooms WHERE working_dir IS NOT NULL AND TRIM(working_dir) <> ''`)
+    .all() as Array<{ id: string; project_id: string; working_dir: string }>;
+  const existingRoomPath = sqlite.prepare(`SELECT 1 FROM user_room_paths WHERE user_id = ? AND room_id = ?`);
+  const insertRoomPath = sqlite.prepare(
+    `INSERT INTO user_room_paths (id, user_id, room_id, local_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  for (const room of rooms) {
+    const owner = ownerForProject.get(room.project_id) as { user_id: string } | undefined;
+    if (!owner) continue;
+    if (existingRoomPath.get(owner.user_id, room.id)) continue;
+    insertRoomPath.run(createId("urp"), owner.user_id, room.id, room.working_dir.trim(), now, now);
+  }
+}
+
 function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   if (id === "001_create_tables") sqlite.exec(CREATE_TABLES_SQL);
   else if (id === "002_add_columns") addColumns(sqlite);
   else if (id === "003_backfill") backfill(sqlite);
   else if (id === "004_indexes_and_constraints") applyConstraints(sqlite);
   else if (id === "005_session_organization") bindSessionOrganizations(sqlite);
-  else repairMemberships(sqlite);
+  else if (id === "006_repair_memberships") repairMemberships(sqlite);
+  else migrateUserLocalPaths(sqlite);
 }
 
 export function migrate(sqlite: Database.Database): void {

@@ -13,6 +13,18 @@ export interface RunnerCliDetection {
   git: boolean;
 }
 
+export const RUNNER_PROTOCOL_VERSION = 2;
+
+export interface RunnerPathInspection {
+  path: string;
+  resolvedPath: string | null;
+  exists: boolean;
+  isDirectory: boolean;
+  isGitRepo: boolean;
+  allowed: boolean;
+  message: string | null;
+}
+
 export interface ConnectedRunnerInfo {
   id: string;
   name: string;
@@ -20,6 +32,9 @@ export interface ConnectedRunnerInfo {
   status: "online";
   clis: RunnerCliDetection;
   repos: string[];
+  allowedFolders: string[];
+  protocolVersion: number;
+  needsUpgrade: boolean;
   lastSeen: string;
 }
 
@@ -35,8 +50,19 @@ export type RunnerClientMessage =
       hostname: string;
       clis: RunnerCliDetection;
       repos: string[];
+      protocolVersion?: number;
+      allowedFolders?: string[];
     }
   | { type: "runner:heartbeat"; runnerId: string }
+  | {
+      type: "runner:inspect-result";
+      requestId: string;
+      ok: boolean;
+      allowedFolders?: string[];
+      repos?: string[];
+      inspection?: RunnerPathInspection;
+      message?: string;
+    }
   | { type: "runner:chunk"; jobId: string; stream: "stdout" | "stderr"; text: string }
   | {
       type: "runner:complete";
@@ -85,6 +111,11 @@ export type RunnerServerMessage =
       repoPath: string;
       branchName: string;
       worktreePath: string;
+    }
+  | {
+      type: "runner:inspect";
+      requestId: string;
+      path?: string | null;
     };
 
 export function cliCommandForAdapter(adapterId: string): RunnerJobCommand | null {

@@ -356,7 +356,7 @@ describe("runner websocket", () => {
       const connection = startRunnerConnection({
         server: `http://127.0.0.1:${server.port}`,
         name: "job-runner",
-        repos: [gitRoot],
+        allowedFolders: [gitRoot],
         reconnect: false,
         log: () => undefined,
       });
@@ -404,7 +404,7 @@ describe("runner websocket", () => {
     }
   });
 
-  it("dispatches to a connected runner using the runner repo when project.repoRoot is /app", async () => {
+  it("does not silently run in the runner repo when the project path is missing", async () => {
     const previousPath = process.env.PATH ?? "";
     const bin = await installFakeClaude();
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
@@ -416,9 +416,10 @@ describe("runner websocket", () => {
         await created.app.request("/api/projects", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name: "Docker Root", repoRoot: "/app" }),
+          body: JSON.stringify({ name: "Docker Root" }),
         }),
       );
+      await created.store.setUserProjectPath("local", project.id, "/app");
       const card = await json<{ id: string; roomId: string }>(
         await created.app.request("/api/cards", {
           method: "POST",
@@ -429,15 +430,13 @@ describe("runner websocket", () => {
       const connection = startRunnerConnection({
         server: `http://127.0.0.1:${server.port}`,
         name: "host-runner",
-        repos: [gitRoot],
+        allowedFolders: [gitRoot],
         reconnect: false,
         log: () => undefined,
       });
       closers.push(() => connection.close());
       await waitFor(async () => {
-        const rows = await json<Array<{ clis: { claude: boolean }; repos: string[] }>>(
-          await created.app.request("/api/runners"),
-        );
+        const rows = await json<Array<{ clis: { claude: boolean } }>>(await created.app.request("/api/runners"));
         return rows[0]?.clis.claude ? rows[0] : null;
       });
 
@@ -448,19 +447,13 @@ describe("runner websocket", () => {
       });
       expect(posted.status).toBe(201);
 
-      const agentMessage = await waitFor(async () => {
+      const failure = await waitFor(async () => {
         const messages = await json<Array<{ body: string; authorType: string }>>(
           await created.app.request(`/api/rooms/${card.roomId}/messages`),
         );
-        return messages.find((message) => message.authorType === "agent" && message.body.includes("runner-cli:")) ?? null;
+        return messages.find((message) => message.authorType === "system" && /does not exist|outside|cannot use/i.test(message.body)) ?? null;
       }, 8000);
-      expect(agentMessage.body).not.toContain("ENOENT");
-
-      const review = await json<{ source: string; files: Array<{ path: string }> }>(
-        await created.app.request(`/api/cards/${card.id}/review`),
-      );
-      expect(review.source).toBe("worktree");
-      expect(review.files.some((file) => file.path === "src/from-runner.ts")).toBe(true);
+      expect(failure.body).not.toContain("runner-cli:");
     } finally {
       process.env.PATH = previousPath;
       connectionCloseAll();
@@ -468,10 +461,45 @@ describe("runner websocket", () => {
     }
   });
 
-  it("attaches a runner repo path that does not exist on the control plane host", async () => {
+  it("picks up a newly allowed folder without restarting the runner", async () => {
     const created = app();
     const server = await listen(created);
-    const hostRepo = "/Users/george/viocode-host-repo";
+    const configDir = await mkdtemp(path.join(tmpdir(), "viocode-runner-reload-"));
+    tempDirs.push(configDir);
+    const first = await initRepo();
+    const second = await initRepo();
+    await writeFile(path.join(configDir, "config.json"), JSON.stringify({ server: `http://127.0.0.1:${server.port}`, allow: [first] }));
+    try {
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        name: "reload-runner",
+        allowedFolders: [first],
+        configDir,
+        heartbeatMs: 150,
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      await waitFor(async () => {
+        const rows = await json<Array<{ allowedFolders: string[] }>>(await created.app.request("/api/runners"));
+        return rows[0]?.allowedFolders.includes(first) ? rows[0] : null;
+      });
+      await writeFile(path.join(configDir, "config.json"), JSON.stringify({ server: `http://127.0.0.1:${server.port}`, allow: [first, second] }));
+      const updated = await waitFor(async () => {
+        const rows = await json<Array<{ allowedFolders: string[] }>>(await created.app.request("/api/runners"));
+        return rows[0]?.allowedFolders.includes(second) ? rows[0] : null;
+      });
+      expect(updated.allowedFolders).toEqual(expect.arrayContaining([first, second]));
+    } finally {
+      connectionCloseAll();
+      await server.close();
+    }
+  });
+
+  it("saves a runner folder that does not exist on the control plane host", async () => {
+    const created = app();
+    const server = await listen(created);
+    const hostRepo = await initRepo();
     try {
       const project = await json<{ id: string }>(
         await created.app.request("/api/projects", {
@@ -483,21 +511,21 @@ describe("runner websocket", () => {
       const missing = await created.app.request(`/api/projects/${project.id}/attach-repo`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ repoPath: hostRepo }),
+        body: JSON.stringify({ repoPath: "/Users/george/viocode-host-repo" }),
       });
       expect(missing.status).toBe(400);
 
       const connection = startRunnerConnection({
         server: `http://127.0.0.1:${server.port}`,
         name: "mac-runner",
-        repos: [hostRepo],
+        allowedFolders: [hostRepo],
         reconnect: false,
         log: () => undefined,
       });
       closers.push(() => connection.close());
       await waitFor(async () => {
-        const rows = await json<Array<{ repos: string[] }>>(await created.app.request("/api/runners"));
-        return rows[0]?.repos.includes(hostRepo) ? rows[0] : null;
+        const rows = await json<Array<{ protocolVersion?: number }>>(await created.app.request("/api/runners"));
+        return rows[0]?.protocolVersion === 2 ? rows[0] : null;
       });
 
       const attached = await created.app.request(`/api/projects/${project.id}/attach-repo`, {
@@ -506,8 +534,8 @@ describe("runner websocket", () => {
         body: JSON.stringify({ repoPath: hostRepo }),
       });
       expect(attached.status).toBe(200);
-      const updated = await json<{ repoRoot: string | null }>(attached);
-      expect(updated.repoRoot).toBe(hostRepo);
+      const updated = await json<{ repoRoot: string | null; localPath?: string | null }>(attached);
+      expect(updated.localPath ?? updated.repoRoot).toBe(hostRepo);
     } finally {
       connectionCloseAll();
       await server.close();

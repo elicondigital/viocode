@@ -69,6 +69,11 @@ uninstall_main() {
     fi
   fi
 
+  WRAPPER="$HOME/.local/bin/viocode-runner"
+  if [ -f "$WRAPPER" ] && grep -q "viocode-runner.mjs" "$WRAPPER" 2>/dev/null; then
+    rm -f "$WRAPPER"
+  fi
+
   remove_runner_dir "$INSTALL_DIR"
   remove_runner_dir "$CONFIG_DIR"
   remove_runner_dir "$LOG_DIR"

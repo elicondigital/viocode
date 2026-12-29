@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadRunnerConfig } from "./config.js";
+import { addAllowedFolder, allowedFoldersFromConfig, defaultRunnerConfigDir, loadRunnerConfig } from "./config.js";
 import { detectClis, formatDetection } from "./detect.js";
 import { startRunnerConnection } from "./connect.js";
 import { applyUserToolPath } from "./paths.js";
@@ -13,14 +13,16 @@ interface ParsedArgs {
   server?: string;
   token?: string;
   repo?: string;
+  allow: string[];
   name?: string;
   configDir?: string;
+  folder?: string;
   help: boolean;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const args = [...argv];
-  const parsed: ParsedArgs = { command: null, help: false };
+  const parsed: ParsedArgs = { command: null, help: false, allow: [] };
   if (args[0] && !args[0].startsWith("-")) parsed.command = args.shift() ?? null;
   while (args.length > 0) {
     const flag = args.shift();
@@ -29,11 +31,17 @@ export function parseArgs(argv: string[]): ParsedArgs {
       parsed.help = true;
       continue;
     }
+    if (parsed.command === "allow" && !flag.startsWith("-")) {
+      parsed.folder = flag;
+      continue;
+    }
     const value = args.shift();
     if (flag === "--server") parsed.server = value;
     else if (flag === "--token") parsed.token = value;
     else if (flag === "--repo") parsed.repo = value;
-    else if (flag === "--name") parsed.name = value;
+    else if (flag === "--allow") {
+      if (value) parsed.allow.push(value);
+    } else if (flag === "--name") parsed.name = value;
     else if (flag === "--config-dir") parsed.configDir = value;
     else throw new Error(`Unknown flag: ${flag}`);
   }
@@ -45,11 +53,13 @@ function printHelp(): void {
 
 Usage:
   viocode-runner detect
-  viocode-runner connect --server <http(s)-or-ws(s)-url> [--token <bearer-token>] [--repo <local-repo-path>] [--name <runner-label>]
+  viocode-runner connect --server <http(s)-or-ws(s)-url> [--token <bearer-token>] [--allow <folder>] [--name <runner-label>]
   viocode-runner connect --config-dir <dir>
+  viocode-runner allow [<folder>] [--config-dir <dir>]
 
 The runner opens an outbound WebSocket to the Viocode control plane.
 Local Claude Code, Codex, and OpenCode subscriptions stay on this machine.
+Allowed folders default to ~/Projects. The server cannot make the runner work outside those folders.
 `);
 }
 
@@ -82,22 +92,45 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     console.log(formatDetection(clis));
     return 0;
   }
+  if (parsed.command === "allow") {
+    const configDir = parsed.configDir ?? defaultRunnerConfigDir(process.env.HOME ?? "");
+    const stored = loadRunnerConfig(configDir);
+    if (!parsed.folder) {
+      const folders = allowedFoldersFromConfig(stored);
+      if (folders.length === 0) console.log("No allowed folders are configured. Default is ~/Projects after install.");
+      else for (const folder of folders) console.log(folder);
+      return 0;
+    }
+    try {
+      const next = addAllowedFolder(configDir, parsed.folder);
+      console.log(`Allowed folders:\n${next.map((item) => `  ${item}`).join("\n")}`);
+      console.log("The running runner picks up the new folder automatically.");
+      return 0;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Could not add that folder.");
+      return 1;
+    }
+  }
   if (parsed.command === "connect") {
     const stored = parsed.configDir ? loadRunnerConfig(parsed.configDir) : {};
     const server = parsed.server ?? stored.server ?? process.env.VIOCODE_CONTROL_PLANE_URL ?? "http://127.0.0.1:8787";
     const token = parsed.token ?? stored.token ?? process.env.VIOCODE_RUNNER_TOKEN;
-    const repo = parsed.repo ?? stored.repo;
     const name = parsed.name ?? stored.name;
+    const allowedFolders = allowedFoldersFromConfig(stored, [...parsed.allow, ...(parsed.repo ? [parsed.repo] : [])]);
     if (parsed.configDir && !parsed.server && !stored.server) {
       console.error(`No server URL found in ${parsed.configDir}. Re-run the install command from Settings.`);
       return 1;
+    }
+    if (stored.repo && (!stored.allow || stored.allow.length === 0)) {
+      console.error("This runner config still pins a single repository. Re-run the install command from Settings to set allowed folders.");
     }
     return await new Promise((resolve) => {
       const connection = startRunnerConnection({
         server,
         token,
-        repos: repo ? [repo] : [],
+        allowedFolders,
         name,
+        configDir: parsed.configDir,
         onAuthRejected: () => {
           connection.close();
           resolve(RUNNER_AUTH_REJECTED_EXIT);

@@ -83,7 +83,7 @@ npm run dev
 
 This path is zero-config. SQLite is the database. `VIOCODE_AUTH_MODE` defaults to `local`, so the local owner is signed in automatically. Semantic search uses a local hash embedding and in-database cosine similarity when Qdrant is not running.
 
-Open Settings to attach a local git repository, detect CLIs, connect a runner, and store API keys. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
+Open Settings to set your folder on this computer for the current project, detect CLIs, connect a runner, and store API keys. Each person sets their own folder. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
 
 To populate a local development workspace for screenshots, start the app and run `VIOCODE_DEMO_SEED=1 npm run demo-seed`. That script is opt-in and does not run on server start.
 
@@ -92,10 +92,14 @@ To populate a local development workspace for screenshots, start the app and run
 Install a permanent background runner from Settings. Copy the install command, which looks like:
 
 ```bash
-curl -fsSL http://127.0.0.1:8787/runner/install.sh | sh -s -- --server http://127.0.0.1:8787 --token <token> --repo /path/to/repo
+curl -fsSL http://127.0.0.1:8787/runner/install.sh | sh -s -- --server http://127.0.0.1:8787 --token <token> --allow ~/Projects
 ```
 
 That command downloads a self-contained runner bundle from the control plane, stores the token in `~/.config/viocode-runner/token` with owner-only permissions, and starts a per-user service. macOS uses launchd (`~/Library/LaunchAgents/io.viocode.runner.plist`). Linux uses a systemd user service (`~/.config/systemd/user/viocode-runner.service`). The service starts on login and restarts after crashes. Node.js 22 or newer is required. A git checkout and sudo are not required. Re-running the install command updates the existing install.
+
+One runner can serve many projects. The install command no longer pins a repository. `--allow` sets the folders the runner may use. The default is `~/Projects` when that folder already exists. The installer does not create missing folders. The server cannot make the runner work outside those folders. Paths are resolved through symlinks before the check. The installer writes `~/.local/bin/viocode-runner`. Add another folder later with `~/.local/bin/viocode-runner allow /path/to/folder`. The running runner picks up the new folder automatically.
+
+If you installed an older runner that used `--repo`, rerun the install command from Settings. Until you do, Viocode will not send that runner work for a folder other than the one it still reports.
 
 The installer keeps the `PATH` of the shell that ran it, adds the directory of the Node used at install, and then appends common fallbacks such as `~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/Library/pnpm`, and Homebrew. The runner also appends those fallbacks at startup, so a user's own `PATH` order still wins.
 
@@ -122,7 +126,7 @@ To run the runner in the foreground from a checkout:
 
 ```bash
 npm run runner -- detect
-npm run runner -- connect --server http://127.0.0.1:8787 --repo /path/to/repo
+npm run runner -- connect --server http://127.0.0.1:8787 --allow ~/Projects
 ```
 
 `make runner ARGS="detect"` does the same. In `VIOCODE_AUTH_MODE=required`, pass `--token` from Settings or `/api/auth/tokens`.

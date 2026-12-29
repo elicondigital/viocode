@@ -225,7 +225,7 @@ export function App() {
   const cliList = runner
     ? (["claude", "codex", "opencode"] as const).filter((name) => runner.clis[name]).join(", ")
     : "";
-  const hostLabel = runner ? `${runner.hostname || runner.name} · online${cliList ? ` · ${cliList}` : ""}` : "Runner offline";
+  const hostLabel = runner ? `Runner online${cliList ? ` · ${cliList}` : ""}` : "Runner offline";
 
   const searchHits = useMemo(() => {
     const q = search.trim().toLowerCase();
