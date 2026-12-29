@@ -178,8 +178,11 @@ Tables added after the scaffold:
 - `approval_requests`
 - `organizations`, `organization_members`, `board_columns`
 - `message_reactions`, `saved_messages`, `message_attachments`
+- `project_groups`
 
-Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, and `external_url`. Rooms store `organization_id`. DM rooms also store `dm_user_id`, `dm_peer_kind`, `dm_peer_id`, and a unique `dm_pair_key`. `project_id` is nullable so a DM can exist without a board. Connected runners are in-memory sessions, not database rows.
+Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, and `external_url`. Rooms store `organization_id`. DM rooms also store `dm_user_id`, `dm_peer_kind`, `dm_peer_id`, and a unique `dm_pair_key`. `project_id` is nullable so a DM can exist without a board. Projects store a nullable `group_id`. A project belongs to at most one group in the same organization. Connected runners are in-memory sessions, not database rows.
+
+Migration `010_project_groups` adds `project_groups` and `projects.group_id`. Existing projects stay ungrouped. Deleting a group clears `group_id` on its projects and does not delete those projects.
 
 Migration `008_private_dms` converts a legacy DM only when the participants are reliable: the title matches one agent or teammate, and the human authors identify the owner. Otherwise the room stays in its project as a normal channel and keeps its messages.
 
@@ -200,6 +203,8 @@ The original board, room, and review routes remain. New routes include:
 | PUT, DELETE | `/api/agent-profiles/:id/env` | Per-agent env vars |
 | GET, POST | `/api/agent-profiles/:id/memories` | List and add memories |
 | POST | `/api/agent-profiles/:id/memories/search` | Semantic search |
+| GET, POST | `/api/project-groups` | List and create organization project groups |
+| PATCH, DELETE | `/api/project-groups/:id` | Rename or delete a group. Delete keeps the projects and ungroups them |
 | POST | `/api/projects/:id/attach-repo` | Attach a local git checkout |
 | GET, POST | `/api/cards/:id/comments` | Inline review comments |
 | POST | `/api/auth/register`, `/login`, `/logout`, `/tokens` | Accounts, cookie sessions, runner Bearer tokens |

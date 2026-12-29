@@ -16,6 +16,7 @@ export const createProjectSchema = z.object({
   gitProvider: z.enum(GIT_PROVIDERS).nullable().optional(),
   gitRemote: z.string().trim().max(500).nullable().optional(),
   issueTracker: z.enum(ISSUE_TRACKERS).optional(),
+  groupId: z.string().trim().min(1).nullable().optional(),
 });
 
 export const updateProjectSchema = z
@@ -26,6 +27,17 @@ export const updateProjectSchema = z
     gitProvider: z.enum(GIT_PROVIDERS).nullable().optional(),
     gitRemote: z.string().trim().max(500).nullable().optional(),
     issueTracker: z.enum(ISSUE_TRACKERS).optional(),
+    groupId: z.string().trim().min(1).nullable().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
+
+export const createProjectGroupSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+});
+
+export const updateProjectGroupSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
 
@@ -296,6 +308,8 @@ export const updateWorkflowSchema = z.object({
 
 export type CreateProjectInput = z.infer<typeof createProjectSchema>;
 export type UpdateProjectInput = z.infer<typeof updateProjectSchema>;
+export type CreateProjectGroupInput = z.infer<typeof createProjectGroupSchema>;
+export type UpdateProjectGroupInput = z.infer<typeof updateProjectGroupSchema>;
 export type AttachRepoInput = z.infer<typeof attachRepoSchema>;
 export type CreateCardInput = z.infer<typeof createCardSchema>;
 export type UpdateCardInput = z.infer<typeof updateCardSchema>;

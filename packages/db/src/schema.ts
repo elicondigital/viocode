@@ -41,10 +41,30 @@ export const projects = sqliteTable(
     gitProvider: text("git_provider"),
     gitRemote: text("git_remote"),
     issueTracker: text("issue_tracker").notNull().default("native"),
+    groupId: text("group_id"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (table) => [uniqueIndex("projects_org_slug").on(table.organizationId, table.slug)],
+  (table) => [
+    uniqueIndex("projects_org_slug").on(table.organizationId, table.slug),
+    index("projects_group").on(table.groupId),
+  ],
+);
+
+export const projectGroups = sqliteTable(
+  "project_groups",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    name: text("name").notNull(),
+    position: integer("position").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("project_groups_org").on(table.organizationId),
+    uniqueIndex("project_groups_org_name").on(table.organizationId, table.name),
+  ],
 );
 
 export const boardColumns = sqliteTable(
@@ -518,6 +538,7 @@ export const sqliteSchema = {
   organizations,
   organizationMembers,
   projects,
+  projectGroups,
   boardColumns,
   cards,
   rooms,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   api,
   type AgentProfile,
@@ -6,9 +6,11 @@ import {
   type Organization,
   type Project,
   type ProjectAgentRole,
+  type ProjectGroup,
   type Room,
   type UserAccount,
 } from "../api";
+import { groupProjects, readCollapsedGroupIds, writeCollapsedGroupIds } from "../project-groups";
 import { AgentAvatar } from "./AgentAvatar";
 import { Icon } from "./icons";
 
@@ -30,6 +32,7 @@ interface SidebarProps {
   organizations: Organization[];
   project: Project | null;
   projects: Project[];
+  groups: ProjectGroup[];
   channels: Room[];
   dms: Room[];
   cardRooms: Room[];
@@ -46,6 +49,10 @@ interface SidebarProps {
   onDeleteRoom: (roomId: string) => void;
   onNewBoard: () => void;
   onNewCard: () => void;
+  onCreateGroup: (name: string) => Promise<void>;
+  onRenameGroup: (groupId: string, name: string) => Promise<void>;
+  onDeleteGroup: (groupId: string) => Promise<void>;
+  onMoveProject: (projectId: string, groupId: string | null) => Promise<void>;
   onLogout: () => void;
   onLogin: () => void;
   onSearch: () => void;
@@ -58,6 +65,7 @@ export function Sidebar({
   organizations,
   project,
   projects,
+  groups,
   channels,
   dms,
   cardRooms,
@@ -74,6 +82,10 @@ export function Sidebar({
   onDeleteRoom,
   onNewBoard,
   onNewCard,
+  onCreateGroup,
+  onRenameGroup,
+  onDeleteGroup,
+  onMoveProject,
   onLogout,
   onLogin,
   onSearch,
@@ -82,6 +94,14 @@ export function Sidebar({
   const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
   const [orgOpen, setOrgOpen] = useState(false);
   const [channelForm, setChannelForm] = useState(false);
+  const [groupForm, setGroupForm] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<string[]>([]);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [menu, setMenu] = useState<
+    | { kind: "project"; project: Project }
+    | { kind: "group"; group: ProjectGroup }
+    | null
+  >(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,10 +123,69 @@ export function Sidebar({
     };
   }, [project?.id]);
 
+  useEffect(() => {
+    if (!organization) {
+      setCollapsedIds([]);
+      return;
+    }
+    setCollapsedIds(readCollapsedGroupIds(user.id, organization.id));
+  }, [organization?.id, user.id]);
+
   const orgName = organization?.kind === "personal" ? organization.name || "Personal" : organization?.name ?? "Workspace";
   const orgLetter = orgName.trim().slice(0, 1).toUpperCase() || "V";
   const tools = runner ? (["claude", "codex", "opencode", "git"] as const).filter((name) => runner.clis[name]) : [];
   const computerName = runner?.hostname || runner?.name || "";
+  const grouped = useMemo(() => groupProjects(projects, groups), [groups, projects]);
+  const colorById = useMemo(() => {
+    const colors = new Map<string, string>();
+    projects.forEach((item, index) => colors.set(item.id, PROJECT_COLORS[index % PROJECT_COLORS.length]!));
+    return colors;
+  }, [projects]);
+
+  function toggleGroup(groupId: string) {
+    if (!organization) return;
+    setCollapsedIds((current) => {
+      const next = current.includes(groupId) ? current.filter((id) => id !== groupId) : [...current, groupId];
+      writeCollapsedGroupIds(user.id, organization.id, next);
+      return next;
+    });
+  }
+
+  function renderProject(item: Project) {
+    const color = colorById.get(item.id) ?? PROJECT_COLORS[0]!;
+    if (groups.length === 0) {
+      return (
+        <button
+          key={item.id}
+          type="button"
+          className={`nav project ${project?.id === item.id ? "selected" : ""}`}
+          onClick={() => onSelectProject(item.id)}
+        >
+          <span className="pdot">
+            <i style={{ background: color }} />
+          </span>
+          <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+            {item.name}
+          </span>
+          {project?.id === item.id ? (
+            <span className="end">
+              <Icon name="check" size={12} style={{ color: "#d6ff4a" }} />
+            </span>
+          ) : null}
+        </button>
+      );
+    }
+    return (
+      <ProjectNav
+        key={item.id}
+        project={item}
+        color={color}
+        selected={project?.id === item.id}
+        onSelect={() => onSelectProject(item.id)}
+        onMove={() => setMenu({ kind: "project", project: item })}
+      />
+    );
+  }
 
   return (
     <aside className="sidebar">
@@ -152,30 +231,75 @@ export function Sidebar({
       <div className="side-scroll">
         <div className="section" style={{ marginTop: 0 }}>
           Projects
-          <button type="button" aria-label="New board" onClick={onNewBoard} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
-            <Icon name="plus" />
-          </button>
+          <div className="section-actions">
+            <button type="button" aria-label="New group" onClick={() => setGroupForm((value) => !value)}>
+              <Icon name="folder" />
+            </button>
+            <button type="button" aria-label="New board" onClick={onNewBoard}>
+              <Icon name="plus" />
+            </button>
+          </div>
         </div>
-        {projects.map((item, index) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`nav project ${project?.id === item.id ? "selected" : ""}`}
-            onClick={() => onSelectProject(item.id)}
-          >
-            <span className="pdot">
-              <i style={{ background: PROJECT_COLORS[index % PROJECT_COLORS.length] }} />
-            </span>
-            <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-              {item.name}
-            </span>
-            {project?.id === item.id ? (
-              <span className="end">
-                <Icon name="check" size={12} style={{ color: "#d6ff4a" }} />
-              </span>
-            ) : null}
-          </button>
-        ))}
+        {groupForm ? (
+          <GroupForm
+            onCreate={onCreateGroup}
+            onDone={() => setGroupForm(false)}
+          />
+        ) : null}
+        {groups.length === 0
+          ? projects.map((item) => renderProject(item))
+          : (
+            <>
+              {grouped.groups.map(({ group, projects: members }) => {
+                const collapsed = collapsedIds.includes(group.id);
+                return (
+                  <div key={group.id} className="project-group">
+                    {renamingId === group.id ? (
+                      <GroupForm
+                        initial={group.name}
+                        submitLabel="Rename"
+                        onCreate={(name) => onRenameGroup(group.id, name)}
+                        onDone={() => setRenamingId(null)}
+                      />
+                    ) : (
+                      <div className="project-group-head">
+                        <button
+                          type="button"
+                          className="project-group-toggle"
+                          aria-expanded={!collapsed}
+                          onClick={() => toggleGroup(group.id)}
+                        >
+                          <Icon name="down" />
+                          <span className="grow">{group.name}</span>
+                          <span className="project-group-count">{members.length}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Group actions for ${group.name}`}
+                          onClick={() => setMenu({ kind: "group", group })}
+                        >
+                          <Icon name="more" size={14} />
+                        </button>
+                      </div>
+                    )}
+                    {collapsed ? null : members.map((item) => renderProject(item))}
+                  </div>
+                );
+              })}
+              {grouped.ungrouped.length > 0 ? (
+                <div className="project-group">
+                  <div className="project-group-head">
+                    <div className="project-group-toggle" style={{ cursor: "default" }}>
+                      <span className="grow">Ungrouped</span>
+                      <span className="project-group-count">{grouped.ungrouped.length}</span>
+                    </div>
+                  </div>
+                  {grouped.ungrouped.map((item) => renderProject(item))}
+                </div>
+              ) : null}
+            </>
+          )}
         <div className="divider" />
         <div style={{ height: 10 }} />
         <div className="desktop-nav">
@@ -305,7 +429,114 @@ export function Sidebar({
           )}
         </div>
       </div>
+      {menu ? (
+        <div
+          className="overlay"
+          onClick={() => setMenu(null)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setMenu(null);
+          }}
+        >
+          <div
+            className="palette"
+            role="dialog"
+            aria-label={menu.kind === "project" ? `Move ${menu.project.name}` : `Group ${menu.group.name}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            {menu.kind === "project" ? (
+              <>
+                <p className="muted" style={{ padding: "12px 14px 6px" }}>
+                  Move {menu.project.name}
+                </p>
+                <button
+                  type="button"
+                  autoFocus
+                  className={!menu.project.groupId ? "active" : ""}
+                  onClick={() => {
+                    void onMoveProject(menu.project.id, null).then(() => setMenu(null));
+                  }}
+                >
+                  Ungrouped
+                </button>
+                {groups.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    className={menu.project.groupId === group.id ? "active" : ""}
+                    onClick={() => {
+                      void onMoveProject(menu.project.id, group.id).then(() => setMenu(null));
+                    }}
+                  >
+                    {group.name}
+                  </button>
+                ))}
+              </>
+            ) : (
+              <>
+                <p className="muted" style={{ padding: "12px 14px 6px" }}>
+                  {menu.group.name}
+                </p>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => {
+                    setRenamingId(menu.group.id);
+                    setMenu(null);
+                  }}
+                >
+                  Rename group
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm(`Delete group "${menu.group.name}"? Projects in it stay in the workspace and become ungrouped.`)) {
+                      void onDeleteGroup(menu.group.id).then(() => setMenu(null));
+                    }
+                  }}
+                >
+                  Delete group
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
     </aside>
+  );
+}
+
+function ProjectNav({
+  project,
+  color,
+  selected,
+  onSelect,
+  onMove,
+}: {
+  project: Project;
+  color: string;
+  selected: boolean;
+  onSelect: () => void;
+  onMove: () => void;
+}) {
+  return (
+    <div className={`nav project ${selected ? "selected" : ""}`}>
+      <button type="button" className="project-select" onClick={onSelect}>
+        <span className="pdot">
+          <i style={{ background: color }} />
+        </span>
+        <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+          {project.name}
+        </span>
+        {selected ? (
+          <span className="end">
+            <Icon name="check" size={12} style={{ color: "#d6ff4a" }} />
+          </span>
+        ) : null}
+      </button>
+      <button type="button" className="icon-btn" aria-label={`Move ${project.name}`} onClick={onMove}>
+        <Icon name="more" size={14} />
+      </button>
+    </div>
   );
 }
 
@@ -369,6 +600,46 @@ function RoomNav({
 function matchDmAgent(title: string, agents: AgentProfile[]): AgentProfile | null {
   const needle = title.trim().replace(/^@/, "").toLowerCase();
   return agents.find((agent) => agent.handle === needle || agent.name.toLowerCase() === needle) ?? null;
+}
+
+function GroupForm({
+  initial = "",
+  submitLabel = "Create",
+  onCreate,
+  onDone,
+}: {
+  initial?: string;
+  submitLabel?: string;
+  onCreate: (name: string) => Promise<void>;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="group-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const next = name.trim();
+        if (!next) return;
+        void onCreate(next)
+          .then(onDone)
+          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the group"));
+      }}
+    >
+      <input
+        autoFocus
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="Group name"
+        aria-label="Group name"
+      />
+      {error ? <p className="muted" style={{ color: "var(--deny)", margin: 0 }}>{error}</p> : null}
+      <button type="submit" className="btn primary" style={{ height: 26 }}>
+        {submitLabel}
+      </button>
+    </form>
+  );
 }
 
 function RoomForm({

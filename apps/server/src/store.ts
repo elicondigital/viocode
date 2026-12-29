@@ -26,6 +26,7 @@ import {
   type CreateAgentInput,
   type CreateCardInput,
   type CreateMemoryInput,
+  type CreateProjectGroupInput,
   type CreateProjectInput,
   type CreateReviewCommentInput,
   type CreateDmInput,
@@ -49,6 +50,7 @@ import {
   type OrganizationMember,
   type OrganizationRole,
   type Project,
+  type ProjectGroup,
   type ProjectGitIntegration,
   type ProjectJiraConfig,
   type PromoteRoomInput,
@@ -59,6 +61,7 @@ import {
   type RoomKind,
   type UpdateAgentInput,
   type UpdateCardInput,
+  type UpdateProjectGroupInput,
   type UpdateProjectInput,
   type UpdateRoomInput,
   type UpdateSettingsInput,
@@ -232,6 +235,7 @@ export class Store {
     const { projects } = this.t();
     const now = new Date();
     const id = createId("prj");
+    const groupId = await this.resolveProjectGroupId(organizationId ?? null, input.groupId);
     try {
       await run(
         this.dialect,
@@ -245,6 +249,7 @@ export class Store {
           gitProvider: input.gitProvider ?? null,
           gitRemote: input.gitRemote ?? null,
           issueTracker: input.issueTracker ?? "native",
+          groupId,
           createdAt: now,
           updatedAt: now,
         }),
@@ -263,6 +268,8 @@ export class Store {
     const existing = await this.getProject(id);
     if (!existing) throw new StoreError(404, "not_found", "Project not found.");
     const { projects } = this.t();
+    const groupId =
+      patch.groupId === undefined ? existing.groupId : await this.resolveProjectGroupId(existing.organizationId, patch.groupId);
     await run(
       this.dialect,
       this.db
@@ -274,6 +281,7 @@ export class Store {
           gitProvider: patch.gitProvider === undefined ? existing.gitProvider : patch.gitProvider,
           gitRemote: patch.gitRemote === undefined ? existing.gitRemote : patch.gitRemote,
           issueTracker: patch.issueTracker ?? existing.issueTracker,
+          groupId,
           updatedAt: new Date(),
         })
         .where(eq(projects.id, id)),
@@ -281,6 +289,96 @@ export class Store {
     const project = await this.getProject(id);
     if (!project) throw new Error("Project update failed");
     return project;
+  }
+
+  async listProjectGroups(organizationId: string): Promise<ProjectGroup[]> {
+    const { projectGroups } = this.t();
+    const rows = await many<typeof projectGroups.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(projectGroups)
+        .where(eq(projectGroups.organizationId, organizationId))
+        .orderBy(asc(projectGroups.position), asc(projectGroups.createdAt)),
+    );
+    return rows.map((row) => this.toProjectGroup(row));
+  }
+
+  async getProjectGroup(id: string | null | undefined): Promise<ProjectGroup | null> {
+    if (!id) return null;
+    const { projectGroups } = this.t();
+    const row = await one<typeof projectGroups.$inferSelect>(
+      this.dialect,
+      this.db.select().from(projectGroups).where(eq(projectGroups.id, id)),
+    );
+    return row ? this.toProjectGroup(row) : null;
+  }
+
+  async createProjectGroup(organizationId: string, input: CreateProjectGroupInput): Promise<ProjectGroup> {
+    const { projectGroups } = this.t();
+    const existing = await this.listProjectGroups(organizationId);
+    const now = new Date();
+    const id = createId("pgr");
+    const position = existing.reduce((max, group) => Math.max(max, group.position), -1) + 1;
+    try {
+      await run(
+        this.dialect,
+        this.db.insert(projectGroups).values({
+          id,
+          organizationId,
+          name: input.name,
+          position,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new StoreError(409, "conflict", "A group with that name already exists.");
+      throw error;
+    }
+    const group = await this.getProjectGroup(id);
+    if (!group) throw new Error("Project group insert failed");
+    return group;
+  }
+
+  async updateProjectGroup(id: string, patch: UpdateProjectGroupInput): Promise<ProjectGroup> {
+    const existing = await this.getProjectGroup(id);
+    if (!existing) throw new StoreError(404, "not_found", "Group not found.");
+    const { projectGroups } = this.t();
+    try {
+      await run(
+        this.dialect,
+        this.db
+          .update(projectGroups)
+          .set({
+            name: patch.name ?? existing.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(projectGroups.id, id)),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new StoreError(409, "conflict", "A group with that name already exists.");
+      throw error;
+    }
+    const group = await this.getProjectGroup(id);
+    if (!group) throw new Error("Project group update failed");
+    return group;
+  }
+
+  async deleteProjectGroup(id: string): Promise<void> {
+    const existing = await this.getProjectGroup(id);
+    if (!existing) throw new StoreError(404, "not_found", "Group not found.");
+    const { projectGroups, projects } = this.t();
+    await run(this.dialect, this.db.update(projects).set({ groupId: null, updatedAt: new Date() }).where(eq(projects.groupId, id)));
+    await run(this.dialect, this.db.delete(projectGroups).where(eq(projectGroups.id, id)));
+  }
+
+  private async resolveProjectGroupId(organizationId: string | null, groupId: string | null | undefined): Promise<string | null> {
+    if (groupId === undefined || groupId === null) return null;
+    if (!organizationId) throw new StoreError(400, "invalid", "This project cannot join a group.");
+    const group = await this.getProjectGroup(groupId);
+    if (!group || group.organizationId !== organizationId) throw new StoreError(404, "not_found", "Group not found.");
+    return group.id;
   }
 
   async listCards(projectId: string): Promise<Card[]> {
@@ -2676,6 +2774,18 @@ export class Store {
       gitProvider: asGitProvider(row.gitProvider),
       gitRemote: row.gitRemote,
       issueTracker: asTracker(row.issueTracker),
+      groupId: row.groupId ?? null,
+      createdAt: iso(row.createdAt),
+      updatedAt: iso(row.updatedAt),
+    };
+  }
+
+  private toProjectGroup(row: Tables["projectGroups"]["$inferSelect"]): ProjectGroup {
+    return {
+      id: row.id,
+      organizationId: row.organizationId,
+      name: row.name,
+      position: row.position,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };

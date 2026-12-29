@@ -919,6 +919,25 @@ function convertLegacySqliteDms(sqlite: Database.Database): void {
   }
 }
 
+function migrateProjectGroups(sqlite: Database.Database): void {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS project_groups (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  ensureColumn(sqlite, "projects", "group_id", "ALTER TABLE projects ADD COLUMN group_id TEXT");
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS project_groups_org ON project_groups(organization_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS project_groups_org_name ON project_groups(organization_id, name);
+    CREATE INDEX IF NOT EXISTS projects_group ON projects(group_id);
+  `);
+}
+
 function ensureOrgAdmins(sqlite: Database.Database): void {
   const orgs = sqlite.prepare(`SELECT id, created_by_user_id FROM organizations`).all() as Array<{
     id: string;
@@ -956,7 +975,8 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "006_repair_memberships") repairMemberships(sqlite);
   else if (id === "007_user_local_paths") migrateUserLocalPaths(sqlite);
   else if (id === "008_private_dms") migratePrivateDms(sqlite);
-  else ensureOrgAdmins(sqlite);
+  else if (id === "009_org_admins") ensureOrgAdmins(sqlite);
+  else migrateProjectGroups(sqlite);
 }
 
 export function migrate(sqlite: Database.Database): void {
