@@ -24,8 +24,8 @@ export function AgentsView({ project, canManage = false }: { project: Project | 
   }, [project?.id]);
 
   return (
-    <section className="grid h-full min-h-0 grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)]">
-      <aside className="border-b border-line bg-panel lg:border-r lg:border-b-0">
+    <section className="agents-view grid h-full min-h-0 grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <aside className="agents-list border-b border-line bg-panel lg:border-r lg:border-b-0">
         <div className="pagehead" style={{ padding: "13px 16px" }}>
           <div className="crumbs">Workspace</div>
           <h1 style={{ fontSize: 18 }}>Agents</h1>
@@ -58,7 +58,7 @@ export function AgentsView({ project, canManage = false }: { project: Project | 
           <p className="border-t border-line px-3 py-3 text-xs text-muted">Members can view and use agents. Admins create and edit them.</p>
         )}
       </aside>
-      <div className="min-h-0 overflow-auto p-4">
+      <div className="agents-detail min-h-0 overflow-auto p-4">
         {error ? <p className="text-sm text-deny">{error}</p> : null}
         {selected ? (
           <AgentEditor
@@ -317,7 +317,7 @@ function AgentEditor({
               ))}
             </ul>
             <form
-              className="mt-2 flex gap-2"
+              className="mt-2 flex flex-wrap gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 void api(`/api/agent-profiles/${agent.id}/env`, {
@@ -330,8 +330,8 @@ function AgentEditor({
                 });
               }}
             >
-              <input value={envKey} onChange={(event) => setEnvKey(event.target.value)} placeholder="BITBUCKET_TOKEN" className="rounded border border-line bg-ink px-2 py-1 text-sm" />
-              <input value={envValue} onChange={(event) => setEnvValue(event.target.value)} placeholder="value" type="password" className="rounded border border-line bg-ink px-2 py-1 text-sm" />
+              <input value={envKey} onChange={(event) => setEnvKey(event.target.value)} placeholder="BITBUCKET_TOKEN" className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-sm" />
+              <input value={envValue} onChange={(event) => setEnvValue(event.target.value)} placeholder="value" type="password" className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-sm" />
               <button type="submit" className="rounded border border-signal px-2 py-1 text-sm text-signal">
                 Add
               </button>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   api,
   type ActiveAgentRun,
@@ -84,6 +84,23 @@ export function Board({
   const [columns, setColumns] = useState<WorkflowColumn[]>([]);
   const [baseBranch, setBaseBranch] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const [workflowMenuOpen, setWorkflowMenuOpen] = useState(false);
+  const [moveCard, setMoveCard] = useState<Card | null>(null);
+  const [dropColumn, setDropColumn] = useState<string | null>(null);
+  const overflowRef = useRef<HTMLDivElement | null>(null);
+  const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dragRef = useRef<{
+    card: Card;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    active: boolean;
+    swiping: boolean;
+    timer: number | null;
+  } | null>(null);
+  const suppressOpenRef = useRef(false);
   const filterRef = useRef(filter);
   const boardRef = useRef(board);
   filterRef.current = filter;
@@ -151,6 +168,41 @@ export function Board({
     if (createCardTick > 0) setCardFormOpen(true);
   }, [createCardTick]);
 
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setOverflowOpen(false);
+      setWorkflowMenuOpen(false);
+      setMoveCard(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!overflowOpen) return;
+    const menu = overflowRef.current;
+    const button = overflowBtnRef.current;
+    if (!menu || !button) return;
+    const place = () => {
+      const rect = button.getBoundingClientRect();
+      const width = Math.min(280, window.innerWidth - 16);
+      const left = Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8);
+      const top = Math.min(rect.bottom + 6, window.innerHeight - 16);
+      menu.style.width = `${width}px`;
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+      menu.style.maxHeight = `${Math.max(160, window.innerHeight - top - 12)}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("resize", place);
+    };
+  }, [overflowOpen, workflowMenuOpen]);
+
   async function createCard() {
     if (!project) return;
     const next = title.trim();
@@ -183,6 +235,130 @@ export function Board({
         }),
       };
     });
+  }
+
+  async function moveCardTo(card: Card, status: string) {
+    if (card.status === status) {
+      setMoveCard(null);
+      return;
+    }
+    try {
+      await api<Card>(`/api/cards/${card.id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      await load({ preserveLoaded: true });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not move the card");
+    } finally {
+      setMoveCard(null);
+      setDropColumn(null);
+    }
+  }
+
+  function columnFromPoint(x: number, y: number): string | null {
+    const node = document.elementFromPoint(x, y);
+    const column = node instanceof Element ? node.closest("[data-column-id]") : null;
+    return column?.getAttribute("data-column-id") ?? null;
+  }
+
+  function snapBoard(board: HTMLElement) {
+    board.style.scrollSnapType = "";
+    const columns = [...board.querySelectorAll<HTMLElement>(".col")];
+    if (columns.length === 0) return;
+    const left = board.scrollLeft;
+    let nearest = columns[0]!;
+    let best = Number.POSITIVE_INFINITY;
+    for (const column of columns) {
+      const dist = Math.abs(column.offsetLeft - board.offsetLeft - left);
+      if (dist < best) {
+        best = dist;
+        nearest = column;
+      }
+    }
+    board.scrollTo({ left: nearest.offsetLeft - board.offsetLeft, behavior: "smooth" });
+  }
+
+  function clearDrag() {
+    const drag = dragRef.current;
+    if (drag?.timer) window.clearTimeout(drag.timer);
+    dragRef.current = null;
+    setDropColumn(null);
+  }
+
+  function onCardPointerDown(card: Card, event: ReactPointerEvent<HTMLElement>) {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest(".card-move")) return;
+    if (event.pointerType === "mouse") return;
+    const node = event.currentTarget;
+    const pointerId = event.pointerId;
+    dragRef.current = {
+      card,
+      pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      active: false,
+      swiping: false,
+      timer: window.setTimeout(() => {
+        const current = dragRef.current;
+        if (current?.card.id === card.id && !current.swiping) {
+          current.active = true;
+          node.setPointerCapture(pointerId);
+        }
+      }, 280),
+    };
+  }
+
+  function onCardPointerMove(event: ReactPointerEvent<HTMLElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    const board = event.currentTarget.closest(".board");
+    if (!drag.active) {
+      if (!drag.swiping && Math.abs(dy) > Math.abs(dx) && Math.hypot(dx, dy) > 10) {
+        clearDrag();
+        return;
+      }
+      if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) {
+        if (drag.timer) window.clearTimeout(drag.timer);
+        drag.timer = null;
+        drag.swiping = true;
+        if (board instanceof HTMLElement) {
+          board.style.scrollSnapType = "none";
+          board.scrollLeft += drag.lastX - event.clientX;
+        }
+        drag.lastX = event.clientX;
+        event.preventDefault();
+      }
+      return;
+    }
+    event.preventDefault();
+    if (board instanceof HTMLElement) {
+      const rect = board.getBoundingClientRect();
+      if (event.clientX > rect.right - 48) board.scrollLeft += 18;
+      else if (event.clientX < rect.left + 48) board.scrollLeft -= 18;
+    }
+    setDropColumn(columnFromPoint(event.clientX, event.clientY));
+  }
+
+  function onCardPointerUp(event: ReactPointerEvent<HTMLElement>) {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const status = drag.active ? columnFromPoint(event.clientX, event.clientY) : null;
+    const card = drag.card;
+    const moved = (drag.active || drag.swiping) && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 12;
+    const dragged = drag.active;
+    const swiping = drag.swiping;
+    const board = event.currentTarget.closest(".board");
+    clearDrag();
+    if (swiping && board instanceof HTMLElement) snapBoard(board);
+    if (moved) {
+      suppressOpenRef.current = true;
+      window.setTimeout(() => {
+        suppressOpenRef.current = false;
+      }, 400);
+      if (dragged && status) void moveCardTo(card, status);
+    }
   }
 
   async function loadMore(columnId: string) {
@@ -262,7 +438,7 @@ export function Board({
               </span>
             ) : null}
           </div>
-          <div className="actions">
+          <div className="actions board-actions-desktop">
             <div className="stack" style={{ marginRight: 7 }}>
               <AgentAvatar name={user.displayName} size={23} human />
               {agents.slice(0, 4).map((agent) => (
@@ -306,6 +482,127 @@ export function Board({
             <button type="button" className="btn" onClick={() => setCreating((value) => !value)}>
               New board
             </button>
+            {project ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  setCardStatus(null);
+                  setCardFormOpen(true);
+                }}
+              >
+                <Icon name="plus" />
+                New Card
+              </button>
+            ) : null}
+          </div>
+          <div className="actions board-actions-mobile">
+            <button type="button" className="btn" onClick={() => setFilterOpen((value) => !value)}>
+              <Icon name="filter" />
+              Filter
+            </button>
+            <div className="overflow-wrap">
+              <button
+                ref={overflowBtnRef}
+                type="button"
+                className="btn icon-only"
+                aria-label="More board actions"
+                aria-expanded={overflowOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setOverflowOpen((value) => !value);
+                  setWorkflowMenuOpen(false);
+                }}
+              >
+                <Icon name="more" />
+              </button>
+              {overflowOpen ? (
+                <>
+                  <button type="button" className="overflow-dismiss" aria-label="Close board actions" onClick={() => setOverflowOpen(false)} />
+                  <div ref={overflowRef} className="overflow-menu" role="menu" aria-label="Board actions">
+                    {project ? (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-expanded={workflowMenuOpen}
+                          onClick={() => setWorkflowMenuOpen((value) => !value)}
+                        >
+                          <Icon name="workflow" />
+                          Workflow
+                          <Icon name="down" size={11} />
+                        </button>
+                        {workflowMenuOpen ? (
+                          <div className="overflow-nested" role="menu" aria-label="Workflow">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setWorkflowOpen(true);
+                                setOverflowOpen(false);
+                                setWorkflowMenuOpen(false);
+                              }}
+                            >
+                              Edit workflow
+                            </button>
+                          </div>
+                        ) : null}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOverflowOpen(false);
+                            onOpenBoardSettings();
+                          }}
+                        >
+                          <Icon name="settings" />
+                          Board settings
+                        </button>
+                      </>
+                    ) : null}
+                    {project?.issueTracker === "jira" ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={syncing}
+                        onClick={() => {
+                          if (!project) return;
+                          setOverflowOpen(false);
+                          setSyncing(true);
+                          void api(`/api/projects/${project.id}/sync`, { method: "POST" })
+                            .then(() => load())
+                            .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not sync Jira"))
+                            .finally(() => setSyncing(false));
+                        }}
+                      >
+                        {syncing ? "Syncing" : "Sync Now"}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreating(true);
+                        setOverflowOpen(false);
+                      }}
+                    >
+                      New board
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOverflowOpen(false);
+                        onOpenCollective();
+                      }}
+                    >
+                      <Icon name="layers" />
+                      Collective Consciousness
+                    </button>
+                  </div>
+                </>
+              ) : null}
+            </div>
             {project ? (
               <button
                 type="button"
@@ -475,6 +772,25 @@ export function Board({
           </form>
         </div>
       ) : null}
+      {moveCard ? (
+        <div className="overlay" onClick={() => setMoveCard(null)}>
+          <div className="palette" role="dialog" aria-label={`Move ${moveCard.title}`} onClick={(event) => event.stopPropagation()}>
+            <p className="muted" style={{ padding: "12px 14px 6px" }}>
+              Move card
+            </p>
+            {visibleColumns.map((column) => (
+              <button
+                key={column.id}
+                type="button"
+                className={moveCard.status === column.id ? "active" : ""}
+                onClick={() => void moveCardTo(moveCard, column.id)}
+              >
+                {column.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
       {!project ? <p className="px-5 py-4 text-sm text-muted">No board in this workspace yet. Create one to get started.</p> : null}
       {projects.length > 1 ? (
@@ -492,7 +808,7 @@ export function Board({
         {visibleColumns.map((column) => {
           const accent = COLUMN_ICON[column.color ?? column.id] ?? { icon: "circle", color: "#91988f" };
           return (
-            <div key={column.id} className="col">
+            <div key={column.id} className={`col ${dropColumn === column.id ? "drop-target" : ""}`} data-column-id={column.id}>
               <div className="colhead">
                 <Icon name={accent.icon} style={{ color: accent.color }} />
                 <h2>{column.title}</h2>
@@ -512,7 +828,29 @@ export function Board({
               <div className="cards">
                 {column.cards.length === 0 ? <p className="muted" style={{ padding: "8px 4px", fontSize: 12 }}>Empty</p> : null}
                 {column.cards.map((card) => (
-                  <BoardCard key={card.id} card={card} featured={card.id === featuredId} columnTitle={column.title} onOpen={() => onOpenCard(card)} />
+                  <BoardCard
+                    key={card.id}
+                    card={card}
+                    featured={card.id === featuredId}
+                    columnTitle={column.title}
+                    onOpen={() => {
+                      if (suppressOpenRef.current) {
+                        suppressOpenRef.current = false;
+                        return;
+                      }
+                      onOpenCard(card);
+                    }}
+                    onMove={() => setMoveCard(card)}
+                    onPointerDown={(event) => onCardPointerDown(card, event)}
+                    onPointerMove={onCardPointerMove}
+                    onPointerUp={onCardPointerUp}
+                    onPointerCancel={(event) => {
+                      const board = event.currentTarget.closest(".board");
+                      const swiping = Boolean(dragRef.current?.swiping);
+                      clearDrag();
+                      if (swiping && board instanceof HTMLElement) snapBoard(board);
+                    }}
+                  />
                 ))}
                 {column.hasMore ? (
                   <button type="button" className="btn load-more" disabled={loadingMore === column.id} onClick={() => void loadMore(column.id)}>
@@ -525,22 +863,22 @@ export function Board({
         })}
       </div>
       <footer className="footer">
-        <span>
+        <span className="footer-brand">
           <i className="diamond" style={{ width: 6, height: 6 }} />
           Viocode
         </span>
         <span>
           {totalCards} {totalCards === 1 ? "card" : "cards"}
         </span>
-        <span>
+        <span className="footer-extra">
           <i className="dot" style={{ width: 5, height: 5 }} />
           All changes synced
         </span>
-        <button type="button" style={{ marginLeft: "auto" }} onClick={onOpenCollective}>
+        <button type="button" className="footer-extra" style={{ marginLeft: "auto" }} onClick={onOpenCollective}>
           <Icon name="layers" />
           Collective Consciousness
         </button>
-        <span>
+        <span className="footer-extra">
           {agents.length} {agents.length === 1 ? "agent" : "agents"} · 1 human
         </span>
       </footer>
@@ -548,11 +886,38 @@ export function Board({
   );
 }
 
-function BoardCard({ card, featured, columnTitle, onOpen }: { card: Card; featured: boolean; columnTitle: string; onOpen: () => void }) {
+function BoardCard({
+  card,
+  featured,
+  columnTitle,
+  onOpen,
+  onMove,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+}: {
+  card: Card;
+  featured: boolean;
+  columnTitle: string;
+  onOpen: () => void;
+  onMove: () => void;
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
+  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void;
+}) {
   const key = card.externalKey ?? shortCardKey(card.id);
   const description = card.body.trim() || card.spec.trim();
   const status = cardStatusChip(card, columnTitle);
   return (
+    <div
+      className="card-wrap"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+    >
     <button type="button" className={`card ${featured ? "featured" : ""}`} onClick={onOpen}>
       <div>
         <div className="cardtop">
@@ -602,6 +967,10 @@ function BoardCard({ card, featured, columnTitle, onOpen }: { card: Card; featur
         </div>
       </div>
     </button>
+    <button type="button" className="card-move" onClick={onMove}>
+      Move
+    </button>
+    </div>
   );
 }
 
