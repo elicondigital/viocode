@@ -21,6 +21,7 @@ import { ensureApprovalRequest } from "./factory.js";
 import { applyCardDirectives, parseCardDirectives, stripCardDirectives } from "./card-directives.js";
 import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
 import { tenantStorage } from "./tenant.js";
+import { MISSING_CARD_FOLDER, OUTDATED_RUNNER, resolveUserWorkingDir } from "./local-paths.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
 
@@ -144,12 +145,28 @@ async function runAdapter(
 
   const project = await options.store.getProject(options.room.projectId);
   const card = options.room.cardId ? await options.store.getCard(options.room.cardId) : null;
-  const effectiveRepo = options.room.workingDir || project?.repoRoot || null;
   const runnerUserId = options.hosted ? options.userId : undefined;
   const remoteRunner =
     isLocalCliAdapter(adapterId) && options.runners
-      ? options.runners.findMatch(adapterId, effectiveRepo, options.organizationId, runnerUserId)
+      ? options.runners.findMatch(adapterId, null, options.organizationId, runnerUserId)
       : null;
+  const runnerRepo = await resolveUserWorkingDir({
+    store: options.store,
+    userId: options.userId,
+    room: options.room,
+    project,
+    hosted: Boolean(options.hosted),
+    forRunner: true,
+  });
+  const localRepo = await resolveUserWorkingDir({
+    store: options.store,
+    userId: options.userId,
+    room: options.room,
+    project,
+    hosted: Boolean(options.hosted),
+    forRunner: false,
+  });
+  const effectiveRepo = remoteRunner ? runnerRepo : localRepo;
   if (options.hosted && isLocalCliAdapter(adapterId) && !remoteRunner) {
     const detail =
       "No runner is connected for this account. Start viocode-runner on your machine and connect it to this workspace. Hosted mode does not run CLI agents on the server.";
@@ -175,6 +192,14 @@ async function runAdapter(
     });
     return;
   }
+  if (remoteRunner && card && !effectiveRepo) {
+    await failRun(options, run.id, target, adapter, MISSING_CARD_FOLDER);
+    return;
+  }
+  if (remoteRunner && options.runners && !options.runners.legacyRunnerAllowsPath(remoteRunner, effectiveRepo)) {
+    await failRun(options, run.id, target, adapter, OUTDATED_RUNNER);
+    return;
+  }
   let cwd: string | undefined = !options.hosted && !remoteRunner && effectiveRepo ? effectiveRepo : undefined;
   if (!options.hosted && !remoteRunner && options.materializeWorktrees && effectiveRepo && card) {
     try {
@@ -195,7 +220,6 @@ async function runAdapter(
       options.hub.publish(options.room.id, { type: "message", message });
     }
   }
-
   const composed = await composeAgentInstructions({
     store: options.store,
     memory: options.memory,
@@ -225,7 +249,7 @@ async function runAdapter(
           runId: run.id,
           room: options.room,
           card,
-          projectRepo: repoPathForRunner(effectiveRepo, remoteRunner.repos),
+          projectRepo: effectiveRepo,
           prompt: conversation.prompt,
           instructions: composed.instructions,
           memories: composed.memories,
@@ -491,10 +515,38 @@ async function delegateMentions(
   });
 }
 
-export function repoPathForRunner(projectRepo: string | null | undefined, runnerRepos: string[]): string | null {
-  if (projectRepo && runnerRepos.includes(projectRepo)) return projectRepo;
-  if (runnerRepos[0]) return runnerRepos[0];
-  return projectRepo ?? null;
+async function failRun(
+  options: {
+    store: Store;
+    hub: RoomHub;
+    room: Room;
+    parentMessageId?: string | null;
+  },
+  runId: string,
+  target: RunTarget,
+  adapter: { id: string; label: string },
+  detail: string,
+): Promise<void> {
+  await options.store.updateAgentRun(runId, { status: "failed", output: detail });
+  const message = await options.store.addMessage({
+    roomId: options.room.id,
+    authorType: "system",
+    authorId: "viocode",
+    authorName: "Viocode",
+    body: detail,
+    agentRunId: runId,
+    parentMessageId: options.parentMessageId ?? null,
+  });
+  options.hub.publish(options.room.id, { type: "message", message });
+  options.hub.publish(options.room.id, {
+    type: "agent",
+    runId,
+    adapterId: target.adapterId,
+    handle: target.handle,
+    name: target.agent?.name ?? adapter.label,
+    parentMessageId: options.parentMessageId ?? null,
+    event: { type: "error", message: detail },
+  });
 }
 
 async function dispatchToRunner(options: {

@@ -130,7 +130,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.production --profile b
 After sign-in, Settings shows an install command like:
 
 ```bash
-curl -fsSL https://app.viocode.dev/runner/install.sh | sh -s -- --server https://app.viocode.dev --token <token> --repo /path/to/repo
+curl -fsSL https://app.viocode.dev/runner/install.sh | sh -s -- --server https://app.viocode.dev --token <token> --allow ~/Projects
 ```
 
 The runner uses `wss://` when the server URL is `https://`.

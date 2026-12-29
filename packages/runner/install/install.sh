@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install viocode-runner as a per-user background service.
 # Usage:
-#   curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> --token <token> [--repo <path>] [--name <label>]
+#   curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> --token <token> [--allow <folder>] [--name <label>]
 
 set -eu
 
@@ -13,9 +13,11 @@ usage() {
 Install viocode-runner as a per-user background service.
 
 Usage:
-  curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> [--token <token>] [--repo <path>] [--name <label>]
+  curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> [--token <token>] [--allow <folder>] [--name <label>]
 
 Requires Node.js 22 or newer. Does not need a Viocode git checkout or sudo.
+Allowed folders default to ~/Projects. Repeat --allow to permit more than one folder.
+--repo is accepted only as a legacy alias that adds that folder to the allowlist.
 EOF
 }
 
@@ -125,6 +127,7 @@ SERVER="${DEFAULT_SERVER}"
 TOKEN=""
 REPO=""
 NAME=""
+ALLOW_ARGS=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -145,6 +148,16 @@ while [ "$#" -gt 0 ]; do
     --repo)
       [ "$#" -ge 2 ] || die "--repo requires a path."
       REPO="$2"
+      shift 2
+      ;;
+    --allow)
+      [ "$#" -ge 2 ] || die "--allow requires a folder."
+      if [ -n "$ALLOW_ARGS" ]; then
+        ALLOW_ARGS="$ALLOW_ARGS
+$2"
+      else
+        ALLOW_ARGS="$2"
+      fi
       shift 2
       ;;
     --name)
@@ -187,13 +200,19 @@ NODE_BIN="$(stable_node_path "$(node -p "process.execPath")")"
 [ -x "$NODE_BIN" ] || die "Could not resolve the Node.js executable."
 build_service_path
 
-if [ -n "$REPO" ]; then
-  REPO="$(expand_user_path "$REPO")"
-  case "$REPO" in
+resolve_allow_dir() {
+  dir="$(expand_user_path "$1")"
+  case "$dir" in
     /*) ;;
-    *) REPO="$(pwd)/$REPO" ;;
+    *) dir="$(pwd)/$dir" ;;
   esac
-  [ -d "$REPO" ] || die "Repository path does not exist: $REPO"
+  printf '%s\n' "$dir"
+}
+
+if [ -n "$REPO" ]; then
+  REPO="$(resolve_allow_dir "$REPO")"
+  [ -d "$REPO" ] || die "Legacy --repo path does not exist: $REPO"
+  printf '%s\n' "Note: --repo no longer pins the runner to one repository. It was added to the allowed folders."
 fi
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -293,17 +312,90 @@ cp "$TMPDIR_INSTALL/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
 chmod 644 "$INSTALL_DIR/viocode-runner.mjs"
 chmod 700 "$INSTALL_DIR/uninstall.sh"
 
+EXISTING_ALLOW=""
+if [ -f "$CONFIG_DIR/config.json" ]; then
+  EXISTING_ALLOW="$(node -e '
+    const fs = require("fs");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const allow = Array.isArray(parsed.allow) ? parsed.allow.filter((item) => typeof item === "string") : [];
+      if (allow.length === 0 && typeof parsed.repo === "string" && parsed.repo.trim()) allow.push(parsed.repo.trim());
+      process.stdout.write(allow.join("\n"));
+    } catch {}
+  ' "$CONFIG_DIR/config.json")"
+fi
+
+ALLOW_LIST=""
+append_allow() {
+  candidate="$1"
+  [ -n "$candidate" ] || return 0
+  resolved="$(resolve_allow_dir "$candidate")"
+  if [ ! -d "$resolved" ]; then
+    mkdir -p "$resolved" || die "Could not create allowed folder: $resolved"
+  fi
+  [ -d "$resolved" ] || die "Allowed folder is not a directory: $resolved"
+  case "
+$ALLOW_LIST
+" in
+    *"
+$resolved
+"*) return 0 ;;
+  esac
+  if [ -n "$ALLOW_LIST" ]; then
+    ALLOW_LIST="$ALLOW_LIST
+$resolved"
+  else
+    ALLOW_LIST="$resolved"
+  fi
+}
+
+if [ -n "$EXISTING_ALLOW" ]; then
+  OLDIFS="$IFS"
+  IFS='
+'
+  for item in $EXISTING_ALLOW; do
+    append_allow "$item"
+  done
+  IFS="$OLDIFS"
+fi
+if [ -n "$ALLOW_ARGS" ]; then
+  OLDIFS="$IFS"
+  IFS='
+'
+  for item in $ALLOW_ARGS; do
+    append_allow "$item"
+  done
+  IFS="$OLDIFS"
+fi
+if [ -n "$REPO" ]; then
+  append_allow "$REPO"
+fi
+if [ -z "$ALLOW_LIST" ]; then
+  append_allow "$HOME/Projects"
+fi
+
 # Config is owner-only. The token is stored separately from the service definition.
 {
   printf '{\n'
   printf '  "server": %s' "$(node -p "JSON.stringify(process.argv[1])" "$SERVER")"
-  if [ -n "$REPO" ]; then
-    printf ',\n  "repo": %s' "$(node -p "JSON.stringify(process.argv[1])" "$REPO")"
-  fi
   if [ -n "$NAME" ]; then
     printf ',\n  "name": %s' "$(node -p "JSON.stringify(process.argv[1])" "$NAME")"
   fi
-  printf '\n}\n'
+  printf ',\n  "allow": ['
+  first=1
+  OLDIFS="$IFS"
+  IFS='
+'
+  for item in $ALLOW_LIST; do
+    if [ "$first" -eq 1 ]; then
+      first=0
+    else
+      printf ','
+    fi
+    printf '%s' "$(node -p "JSON.stringify(process.argv[1])" "$item")"
+  done
+  IFS="$OLDIFS"
+  printf ']\n}\n'
 } > "$CONFIG_DIR/config.json"
 chmod 600 "$CONFIG_DIR/config.json"
 
@@ -420,6 +512,15 @@ start_service
 printf '%s\n' "viocode-runner is installed in $INSTALL_DIR"
 printf '%s\n' "Config: $CONFIG_DIR"
 printf '%s\n' "Logs: $LOG_DIR/runner.log"
+printf '%s\n' "Allowed folders:"
+OLDIFS="$IFS"
+IFS='
+'
+for item in $ALLOW_LIST; do
+  printf '  %s\n' "$item"
+done
+IFS="$OLDIFS"
+printf '%s\n' "Add another folder later with: viocode-runner allow /path/to/folder"
 printf '%s\n' "The service starts on login and restarts after crashes."
 printf '%s\n' "To uninstall later, even if the control plane is offline:"
 printf '%s\n' "  sh $INSTALL_DIR/uninstall.sh"

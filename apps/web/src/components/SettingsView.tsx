@@ -38,7 +38,10 @@ export function SettingsView({
   const [controlPlaneUrl, setControlPlaneUrl] = useState(
     localStorage.getItem("viocode.controlPlaneUrl") ?? pageControlPlaneUrl(),
   );
-  const [repoPath, setRepoPath] = useState(project?.repoRoot ?? "");
+  const [repoPath, setRepoPath] = useState(project?.localPath ?? project?.repoRoot ?? "");
+  const [allowFolder, setAllowFolder] = useState("~/Projects");
+  const [runnerRepos, setRunnerRepos] = useState<string[]>([]);
+  const [allowedFolders, setAllowedFolders] = useState<string[]>([]);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -86,6 +89,14 @@ export function SettingsView({
     setProviders(nextProviders);
     setDetected(nextDetected);
     setRunners(nextRunners);
+    setRepoPath(project?.localPath ?? project?.repoRoot ?? "");
+    if (nextRunners[0]) {
+      setRunnerRepos(nextRunners[0].repos ?? []);
+      setAllowedFolders(nextRunners[0].allowedFolders ?? []);
+    } else {
+      setRunnerRepos([]);
+      setAllowedFolders([]);
+    }
     sessionStorage.setItem("viocode.runnerToken", tokenResponse.token);
     setRunnerToken(tokenResponse.token);
     if (nextSettings.controlPlaneUrl) {
@@ -150,7 +161,7 @@ export function SettingsView({
     `curl -fsSL ${shellQuote(`${runnerServer}/runner/install.sh`)} | sh -s --`,
     `--server ${shellQuote(runnerServer)}`,
     runnerToken ? `--token ${shellQuote(runnerToken)}` : null,
-    repoPath.trim() ? `--repo ${shellQuote(repoPath.trim())}` : null,
+    allowFolder.trim() ? `--allow ${shellQuote(allowFolder.trim())}` : `--allow ${shellQuote("~/Projects")}`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -159,7 +170,7 @@ export function SettingsView({
     "npm run runner -- connect",
     `--server ${runnerServer}`,
     runnerToken ? `--token ${runnerToken}` : null,
-    repoPath ? `--repo ${repoPath}` : null,
+    allowFolder.trim() ? `--allow ${allowFolder.trim()}` : "--allow ~/Projects",
   ]
     .filter(Boolean)
     .join(" ");
@@ -177,6 +188,8 @@ export function SettingsView({
     ]);
     setRunners(nextRunners);
     setDetected(nextDetected);
+    setRunnerRepos(nextRunners[0]?.repos ?? []);
+    setAllowedFolders(nextRunners[0]?.allowedFolders ?? []);
   }
 
   async function saveProvider(kind: ProviderConfig["kind"]) {
@@ -200,12 +213,22 @@ export function SettingsView({
     if (!project) return;
     const picked = repoPath.trim();
     if (!picked) return;
+    if (runners[0]) {
+      const inspected = await api<{ ok: boolean; inspection?: { message?: string | null }; message?: string }>(
+        "/api/runners/inspect-path",
+        { method: "POST", body: JSON.stringify({ path: picked }) },
+      );
+      if (!inspected.ok) {
+        throw new Error(inspected.inspection?.message ?? inspected.message ?? "The connected runner cannot use that folder.");
+      }
+    }
     const updated = await api<Project>(`/api/projects/${project.id}/attach-repo`, {
       method: "POST",
       body: JSON.stringify({ repoPath: picked }),
     });
     onProject(updated);
-    setNotice("Local git repository attached.");
+    setRepoPath(updated.localPath ?? updated.repoRoot ?? picked);
+    setNotice("Saved your folder on this computer for the current project.");
   }
 
   return (
@@ -241,23 +264,46 @@ export function SettingsView({
         )}
 
         <section className="rounded border border-line bg-panel p-4">
-          <h2 className="text-sm font-medium">{hosted ? "Runner git repository" : "Local git repository"}</h2>
+          <h2 className="text-sm font-medium">Your folder on this computer</h2>
           <p className="mt-1 text-xs text-muted">
-            {hosted
-              ? "Type the git checkout path on the machine where your runner is connected. The hosted control plane never reads the server filesystem."
-              : "Type a local git checkout path. Each card gets an isolated worktree under this repository, either on the control plane host or on a connected runner."}
+            This is a folder on your own computer, not a path on the Viocode server. Each person in the project sets their own checkout, because teammates keep code in different places. Card work uses this folder. If it is missing, the room shows an error instead of running somewhere else.
           </p>
+          {runners[0]?.needsUpgrade ? (
+            <p className="mt-2 text-xs text-hold">
+              This runner is outdated and still pins one repository. Copy the new install command below and rerun it on your computer.
+            </p>
+          ) : null}
           <div className="mt-3 flex gap-2">
             <input
               value={repoPath}
               onChange={(event) => setRepoPath(event.target.value)}
               className="min-w-0 flex-1 rounded border border-line bg-ink px-3 py-2 text-sm"
-              aria-label="Repository path"
+              aria-label="Your folder on this computer"
+              placeholder="~/Projects/my-app"
             />
-            <button type="button" onClick={() => void attachRepo().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not attach repo"))} className="rounded border border-signal px-3 py-2 text-sm text-signal">
-              Attach repo
+            <button type="button" onClick={() => void attachRepo().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save folder"))} className="rounded border border-signal px-3 py-2 text-sm text-signal">
+              Save folder
             </button>
           </div>
+          {runnerRepos.length > 0 ? (
+            <label className="mt-3 block text-xs text-muted">
+              Repos the runner found in allowed folders
+              <select
+                className="mt-1 w-full rounded border border-line bg-ink px-3 py-2 text-sm text-paper"
+                value=""
+                onChange={(event) => {
+                  if (event.target.value) setRepoPath(event.target.value);
+                }}
+              >
+                <option value="">Pick a folder on this computer</option>
+                {runnerRepos.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
         </section>
 
         <section className="rounded border border-line bg-panel p-4">
@@ -268,7 +314,7 @@ export function SettingsView({
             </button>
           </div>
           <p className="mt-1 text-xs text-muted">
-            Install `viocode-runner` on the machine that has your Claude Code, Codex, or OpenCode subscription. The installer needs Node.js 22 or newer, starts a per-user background service, and does not need a git checkout or sudo. The runner opens an outbound WebSocket, so you do not need port forwarding. Subscription tokens stay on that machine.
+            Install `viocode-runner` on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to ~/Projects. The server cannot make the runner work outside those folders. Add more later with `viocode-runner allow /path/to/folder`, then restart the runner.
           </p>
           {runners.length === 0 ? (
             <p className="mt-3 text-sm text-muted">
@@ -290,8 +336,11 @@ export function SettingsView({
                     CLIs: {(["claude", "codex", "opencode", "git"] as const).filter((name) => runner.clis[name]).join(", ") || "none"}
                   </div>
                   <div className="mt-1 font-mono text-xs text-muted">
-                    Repos: {runner.repos.length > 0 ? runner.repos.join(", ") : "none attached"}
+                    Allowed folders: {(runner.allowedFolders ?? []).length > 0 ? runner.allowedFolders.join(", ") : "none reported"}
                   </div>
+                  {runner.needsUpgrade ? (
+                    <div className="mt-1 text-xs text-hold">Rerun the installer from this page to enable per-project folders.</div>
+                  ) : null}
                   <div className="mt-1 font-mono text-xs text-muted">Last seen {new Date(runner.lastSeen).toLocaleString()}</div>
                 </li>
               ))}
@@ -302,6 +351,18 @@ export function SettingsView({
             <p className="mt-1 text-xs text-muted">
               Run this on your Mac or Linux machine. It installs the runner, stores the token with owner-only permissions, and starts it in the background. Re-running the command updates the existing install.
             </p>
+            <label className="mt-2 block text-xs text-muted">
+              Allowed folder on your computer
+              <input
+                value={allowFolder}
+                onChange={(event) => setAllowFolder(event.target.value)}
+                className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-sm text-paper"
+                aria-label="Allowed folder on your computer"
+              />
+            </label>
+            {allowedFolders.length > 0 ? (
+              <p className="mt-2 text-xs text-muted">Connected runner allows: {allowedFolders.join(", ")}</p>
+            ) : null}
             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{installCommand}</pre>
             <button
               type="button"

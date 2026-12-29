@@ -28,4 +28,12 @@ describe("runner config files", () => {
       token: "secret-token",
     });
   });
+
+  it("loads allowed folders from config", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "viocode-runner-config-"));
+    tempDirs.push(dir);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:8787", allow: ["/tmp/Projects"] }));
+    expect(loadRunnerConfig(dir).allow).toEqual(["/tmp/Projects"]);
+  });
 });

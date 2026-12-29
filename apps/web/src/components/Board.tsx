@@ -166,7 +166,7 @@ export function Board({
             ) : project ? (
               <button type="button" className="pill repo" onClick={() => setEditingRepo(true)}>
                 <Icon name="folder" />
-                {hosted ? "Set runner repository path" : "Set working directory"}
+                Set your folder on this computer
               </button>
             ) : null}
             {baseBranch ? (
@@ -278,7 +278,7 @@ export function Board({
         >
           <input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Board name" aria-label="Board name" style={fieldStyle} />
           {hosted ? null : (
-            <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Working directory" aria-label="Board working directory" style={{ ...fieldStyle, flex: 1 }} />
+            <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Your folder on this computer" aria-label="Your folder on this computer" style={{ ...fieldStyle, flex: 1 }} />
           )}
           <button type="submit" className="btn primary">
             Create board
@@ -298,10 +298,10 @@ export function Board({
                 onProject(next);
                 setEditingRepo(false);
               })
-              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not update the working directory"));
+              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save your folder on this computer"));
           }}
         >
-          <input value={repoRoot} onChange={(event) => setRepoRoot(event.target.value)} placeholder={hosted ? "Runner repository path" : "Project repository path"} aria-label="Project working directory" style={{ ...fieldStyle, flex: 1 }} />
+          <input value={repoRoot} onChange={(event) => setRepoRoot(event.target.value)} placeholder="Your folder on this computer" aria-label="Your folder on this computer" style={{ ...fieldStyle, flex: 1 }} />
           <button type="submit" className="btn">
             Save
           </button>

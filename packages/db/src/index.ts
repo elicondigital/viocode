@@ -30,4 +30,6 @@ export {
   messageReactions,
   savedMessages,
   messageAttachments,
+  userProjectPaths,
+  userRoomPaths,
 } from "./schema.js";

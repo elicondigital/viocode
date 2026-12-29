@@ -83,6 +83,7 @@ import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, typ
 import { avatarFileResponse, isAllowedAvatarUrl, publicAvatarPath, storeAvatarFile } from "./avatars.js";
 import { fileResponse, MAX_UPLOAD_BYTES, storeUpload } from "./uploads.js";
 import { attachLocalRepo, WorktreeManager } from "./worktree-manager.js";
+import { presentProject, presentProjects, presentRoom, presentRooms } from "./local-paths.js";
 import { clientIp, loadHostedRuntime, originAllowed, requestIsHttps, type HostedRuntime } from "./hosted.js";
 import { createAuthRateLimiters } from "./rate-limit.js";
 import { applySecurityHeaders } from "./security-headers.js";
@@ -367,6 +368,60 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/runners", (c) =>
     c.json(runners.list(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined)),
   );
+
+  app.get("/api/runners/folders", async (c) => {
+    const inspected = await runners.inspect({
+      organizationId: c.get("tenant").organization.id,
+      userId: hosted ? c.get("user").id : undefined,
+    });
+    if (!inspected) {
+      return c.json({ error: { code: "not_configured", message: "Connect a runner on your computer to list folders." } }, 409);
+    }
+    return c.json({
+      allowedFolders: inspected.allowedFolders,
+      repos: inspected.repos,
+      needsUpgrade: Boolean(runners.findOnline(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined)?.protocolVersion === 1),
+    });
+  });
+
+  app.post("/api/runners/inspect-path", async (c) => {
+    const body = (await readJson(c)) as { path?: unknown };
+    const requested = typeof body.path === "string" ? body.path.trim() : "";
+    if (!requested) return c.json({ error: { code: "invalid", message: "path is required." } }, 400);
+    try {
+      const inspected = await runners.inspect({
+        organizationId: c.get("tenant").organization.id,
+        userId: hosted ? c.get("user").id : undefined,
+        path: requested,
+      });
+      if (!inspected) {
+        if (!hosted && existsSync(path.resolve(requested))) {
+          return c.json({
+            ok: true,
+            inspection: {
+              path: requested,
+              resolvedPath: path.resolve(requested),
+              exists: true,
+              isDirectory: true,
+              isGitRepo: existsSync(path.join(path.resolve(requested), ".git")),
+              allowed: true,
+              message: null,
+            },
+          });
+        }
+        return c.json(
+          { error: { code: "not_configured", message: "Connect a runner on your computer to validate this folder." } },
+          409,
+        );
+      }
+      return c.json(inspected);
+    } catch (error) {
+      return c.json(
+        { error: { code: "invalid", message: error instanceof Error ? error.message : "Could not validate that folder." } },
+        400,
+      );
+    }
+  });
 
   app.get("/api/organizations", async (c) => {
     return c.json(await store.listOrganizationsForUser(c.get("user").id));
@@ -741,23 +796,37 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json({ ok: true });
   });
 
-  app.get("/api/projects", async (c) => c.json(await store.listProjects(c.get("tenant").organization.id)));
+  app.get("/api/projects", async (c) =>
+    c.json(await presentProjects(store, await store.listProjects(c.get("tenant").organization.id), c.get("user").id, hosted)),
+  );
 
   app.post("/api/projects", async (c) => {
     const parsed = createProjectSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    if (hosted && parsed.data.repoRoot && !runnerHasRepo(runners, parsed.data.repoRoot, c.get("tenant").organization.id, c.get("user").id)) {
-      return c.json({ error: { code: "invalid", message: "Hosted mode only accepts a repository path from a runner connected to your account." } }, 400);
+    if (parsed.data.repoRoot) {
+      const checked = await validateUserFolder({
+        runners,
+        hosted,
+        organizationId: c.get("tenant").organization.id,
+        userId: c.get("user").id,
+        folder: parsed.data.repoRoot,
+        requireGit: false,
+      });
+      if (!checked.ok) return c.json({ error: { code: "invalid", message: checked.message } }, 400);
     }
-    const project = await store.createProject(parsed.data, c.get("tenant").organization.id);
+    const project = await store.createProject(
+      hosted ? { ...parsed.data, repoRoot: null } : parsed.data,
+      c.get("tenant").organization.id,
+    );
     await store.addProjectMember(project.id, c.get("user").id, "owner");
-    return c.json(project, 201);
+    if (parsed.data.repoRoot) await store.setUserProjectPath(c.get("user").id, project.id, parsed.data.repoRoot);
+    return c.json(await presentProject(store, (await store.getProject(project.id)) ?? project, c.get("user").id, hosted), 201);
   });
 
   app.get("/api/projects/:projectId", async (c) => {
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
-    return c.json(project);
+    return c.json(await presentProject(store, project, c.get("user").id, hosted));
   });
 
   app.patch("/api/projects/:projectId", async (c) => {
@@ -765,10 +834,23 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
-    if (hosted && parsed.data.repoRoot && !runnerHasRepo(runners, parsed.data.repoRoot, c.get("tenant").organization.id, c.get("user").id)) {
-      return c.json({ error: { code: "invalid", message: "Hosted mode only accepts a repository path from a runner connected to your account." } }, 400);
+    if (parsed.data.repoRoot) {
+      const checked = await validateUserFolder({
+        runners,
+        hosted,
+        organizationId: c.get("tenant").organization.id,
+        userId: c.get("user").id,
+        folder: parsed.data.repoRoot,
+        requireGit: false,
+      });
+      if (!checked.ok) return c.json({ error: { code: "invalid", message: checked.message } }, 400);
     }
-    return c.json(await store.updateProject(project.id, parsed.data));
+    if (parsed.data.repoRoot !== undefined) {
+      await store.setUserProjectPath(c.get("user").id, project.id, parsed.data.repoRoot);
+    }
+    const patch = hosted ? { ...parsed.data, repoRoot: undefined } : parsed.data;
+    const updated = Object.keys(patch).length > 0 ? await store.updateProject(project.id, patch) : project;
+    return c.json(await presentProject(store, updated, c.get("user").id, hosted));
   });
 
   app.post("/api/projects/:projectId/attach-repo", async (c) => {
@@ -776,33 +858,32 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!project) return missing(c, "Project not found.");
     const parsed = attachRepoSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    if (hosted) {
-      const requested = parsed.data.repoPath;
-      if (!runnerHasRepo(runners, requested, c.get("tenant").organization.id, c.get("user").id)) {
-        return c.json(
-          {
-            error: {
-              code: "invalid",
-              message: "Hosted mode does not read the server filesystem. Connect your runner and attach a repository path from that machine.",
-            },
-          },
-          400,
-        );
+    const requested = parsed.data.repoPath;
+    const checked = await validateUserFolder({
+      runners,
+      hosted,
+      organizationId: c.get("tenant").organization.id,
+      userId: c.get("user").id,
+      folder: requested,
+      requireGit: true,
+    });
+    if (!checked.ok) return c.json({ error: { code: "invalid", message: checked.message } }, 400);
+    const savedPath = checked.resolvedPath ?? requested;
+    await store.setUserProjectPath(c.get("user").id, project.id, savedPath);
+    if (!hosted) {
+      try {
+        const repoRootPath = existsSync(path.resolve(requested)) ? await attachLocalRepo(requested) : savedPath;
+        const updated = await store.updateProject(project.id, { repoRoot: repoRootPath });
+        return c.json(await presentProject(store, updated, c.get("user").id, hosted));
+      } catch (error) {
+        if (checked.viaRunner) {
+          return c.json(await presentProject(store, project, c.get("user").id, hosted));
+        }
+        const message = error instanceof Error ? error.message : "Could not attach the repository.";
+        return c.json({ error: { code: "invalid", message } }, 400);
       }
-      return c.json(await store.updateProject(project.id, { repoRoot: requested }));
     }
-    try {
-      const repoRootPath = await attachLocalRepo(parsed.data.repoPath);
-      return c.json(await store.updateProject(project.id, { repoRoot: repoRootPath }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not attach the repository.";
-      const requested = parsed.data.repoPath;
-      const missingLocally = !existsSync(path.resolve(requested));
-      if (missingLocally && canAttachRunnerRepo(runners, requested, c.get("tenant").organization.id)) {
-        return c.json(await store.updateProject(project.id, { repoRoot: requested }));
-      }
-      return c.json({ error: { code: "invalid", message } }, 400);
-    }
+    return c.json(await presentProject(store, project, c.get("user").id, hosted));
   });
 
   app.get("/api/projects/:projectId/agent-roles", async (c) => {
@@ -1080,7 +1161,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         fetchImpl,
         runners,
         organizationId: c.get("tenant").organization.id,
-        userId: hosted ? c.get("user").id : undefined,
+        userId: c.get("user").id,
         hosted,
         allowEnvFallback: !hosted,
       }),
@@ -1127,7 +1208,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (kind && kind !== "card" && kind !== "channel" && kind !== "dm") {
       return c.json({ error: { code: "invalid", message: "Unknown room kind." } }, 400);
     }
-    return c.json(await store.listRooms(projectId, kind as RoomKind | undefined));
+    return c.json(
+      await presentRooms(store, await store.listRooms(projectId, kind as RoomKind | undefined), c.get("user").id, hosted),
+    );
   });
 
   app.post("/api/rooms", async (c) => {
@@ -1135,14 +1218,26 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const project = await requireProject(store, c.get("tenant").organization.id, parsed.data.projectId);
     if (!project) return missing(c, "Project not found.");
-    const room = await store.createRoom(parsed.data);
-    return c.json(room, 201);
+    if (parsed.data.workingDir) {
+      const checked = await validateUserFolder({
+        runners,
+        hosted,
+        organizationId: c.get("tenant").organization.id,
+        userId: c.get("user").id,
+        folder: parsed.data.workingDir,
+        requireGit: false,
+      });
+      if (!checked.ok) return c.json({ error: { code: "invalid", message: checked.message } }, 400);
+    }
+    const room = await store.createRoom(hosted ? { ...parsed.data, workingDir: null } : parsed.data);
+    if (parsed.data.workingDir) await store.setUserRoomPath(c.get("user").id, room.id, parsed.data.workingDir);
+    return c.json(await presentRoom(store, (await store.getRoom(room.id)) ?? room, c.get("user").id, hosted), 201);
   });
 
   app.get("/api/rooms/:roomId", async (c) => {
     const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
     if (!room) return missing(c, "Room not found.");
-    return c.json(room);
+    return c.json(await presentRoom(store, room, c.get("user").id, hosted));
   });
 
   app.patch("/api/rooms/:roomId", async (c) => {
@@ -1150,7 +1245,22 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
     if (!room) return missing(c, "Room not found.");
-    return c.json(await store.updateRoom(room.id, parsed.data));
+    if (parsed.data.workingDir) {
+      const checked = await validateUserFolder({
+        runners,
+        hosted,
+        organizationId: c.get("tenant").organization.id,
+        userId: c.get("user").id,
+        folder: parsed.data.workingDir,
+        requireGit: false,
+      });
+      if (!checked.ok) return c.json({ error: { code: "invalid", message: checked.message } }, 400);
+    }
+    if (parsed.data.workingDir !== undefined) {
+      await store.setUserRoomPath(c.get("user").id, room.id, parsed.data.workingDir);
+    }
+    const updated = await store.updateRoom(room.id, hosted ? { ...parsed.data, workingDir: undefined } : parsed.data);
+    return c.json(await presentRoom(store, updated, c.get("user").id, hosted));
   });
 
   app.delete("/api/rooms/:roomId", async (c) => {
@@ -1616,22 +1726,56 @@ function resolveSocketUser(
   });
 }
 
-function looksLikeAbsolutePath(repoPath: string): boolean {
-  return path.isAbsolute(repoPath) || repoPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(repoPath);
-}
-
-function canAttachRunnerRepo(runners: RunnerRegistry, repoPath: string, organizationId: string): boolean {
-  const online = runners.list(organizationId);
-  if (online.length === 0) return false;
-  const resolved = path.resolve(repoPath);
-  if (online.some((runner) => runner.repos.includes(repoPath) || runner.repos.includes(resolved))) return true;
-  return looksLikeAbsolutePath(repoPath);
-}
-
-function runnerHasRepo(runners: RunnerRegistry, repoPath: string, organizationId: string, userId: string): boolean {
-  const online = runners.list(organizationId, userId);
-  if (online.length === 0) return false;
-  return online.some((runner) => runner.repos.includes(repoPath) || runner.repos.length === 0);
+async function validateUserFolder(options: {
+  runners: RunnerRegistry;
+  hosted: boolean;
+  organizationId: string;
+  userId: string;
+  folder: string;
+  requireGit: boolean;
+}): Promise<{ ok: true; resolvedPath: string | null; viaRunner: boolean } | { ok: false; message: string }> {
+  const folder = options.folder.trim();
+  if (!folder) return { ok: false, message: "Enter a folder path on your computer." };
+  const userId = options.hosted ? options.userId : undefined;
+  const online = options.runners.findOnline(options.organizationId, userId);
+  if (online) {
+    try {
+      const inspected = await options.runners.inspect({
+        organizationId: options.organizationId,
+        userId,
+        path: folder,
+      });
+      if (!inspected) return { ok: false, message: "Connect a runner on your computer to validate this folder." };
+      const inspection = inspected.inspection;
+      if (!inspected.ok || !inspection?.allowed || !inspection.exists || !inspection.isDirectory) {
+        return {
+          ok: false,
+          message: inspection?.message ?? inspected.message ?? "The connected runner cannot use that folder.",
+        };
+      }
+      if (options.requireGit && inspection.isGitRepo === false && online.protocolVersion >= 2) {
+        return { ok: false, message: "That folder is not a git repository on your computer." };
+      }
+      return { ok: true, resolvedPath: inspection.resolvedPath, viaRunner: true };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "Could not validate that folder." };
+    }
+  }
+  if (options.hosted) {
+    return {
+      ok: false,
+      message: "Hosted mode does not read the server filesystem. Connect your runner and set a folder on your computer.",
+    };
+  }
+  if (options.requireGit) {
+    try {
+      const resolved = await attachLocalRepo(folder);
+      return { ok: true, resolvedPath: resolved, viaRunner: false };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : "Could not attach the repository." };
+    }
+  }
+  return { ok: true, resolvedPath: folder, viaRunner: false };
 }
 
 function loadPolicy(repoRoot: string): GuardrailPolicy {

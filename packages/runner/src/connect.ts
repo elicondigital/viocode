@@ -1,20 +1,23 @@
 import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
-import path from "node:path";
 import { WebSocket } from "ws";
-import type { RunnerClientMessage, RunnerServerMessage } from "@viocode/core";
+import { RUNNER_PROTOCOL_VERSION, type RunnerClientMessage, type RunnerServerMessage } from "@viocode/core";
 import { detectClis } from "./detect.js";
-import { executeDiff, executeJob } from "./execute.js";
+import { discoverGitRepos } from "./discover.js";
+import { executeDiff, executeInspect, executeJob } from "./execute.js";
+import { createRunnerRuntime, type RunnerRuntime } from "./runtime.js";
 import { runnerSocketUrl } from "./url.js";
 
 export interface ConnectOptions {
   server: string;
   token?: string;
   repos?: string[];
+  allowedFolders?: string[];
   name?: string;
   runnerId?: string;
   heartbeatMs?: number;
   reconnect?: boolean;
+  dataDir?: string;
   log?: (line: string) => void;
   onAuthRejected?: (reason: string) => void;
 }
@@ -39,7 +42,8 @@ export interface RunnerConnection {
 
 export function startRunnerConnection(options: ConnectOptions): RunnerConnection {
   const runnerId = options.runnerId ?? `rnr_${randomBytes(8).toString("hex")}`;
-  const repos = (options.repos ?? []).map((item) => path.resolve(item));
+  const allowedFolders = [...(options.allowedFolders ?? []), ...(options.repos ?? [])];
+  const runtime = createRunnerRuntime({ allowedFolders, dataDir: options.dataDir });
   const name = options.name?.trim() || hostname();
   const heartbeatMs = options.heartbeatMs ?? 15_000;
   const reconnect = options.reconnect ?? true;
@@ -70,7 +74,9 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
           name,
           hostname: hostname(),
           clis,
-          repos,
+          repos: discoverGitRepos(runtime.allowedFolders),
+          protocolVersion: RUNNER_PROTOCOL_VERSION,
+          allowedFolders: runtime.allowedFolders,
         });
       });
       heartbeat = setInterval(() => {
@@ -79,7 +85,7 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
       heartbeat.unref?.();
     });
     socket.on("message", (data) => {
-      void handleMessage(String(data), repos, send, runnerId);
+      void handleMessage(String(data), runtime, send, runnerId);
     });
     socket.on("close", (code, reason) => {
       if (heartbeat) clearInterval(heartbeat);
@@ -120,7 +126,7 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
 
 async function handleMessage(
   raw: string,
-  repos: string[],
+  runtime: RunnerRuntime,
   send: (message: RunnerClientMessage) => void,
   runnerId: string,
 ): Promise<void> {
@@ -136,10 +142,14 @@ async function handleMessage(
     return;
   }
   if (parsed.type === "runner:execute") {
-    await executeJob(parsed, repos, send);
+    await executeJob(parsed, runtime, send);
     return;
   }
   if (parsed.type === "runner:diff") {
-    await executeDiff(parsed, repos, send);
+    await executeDiff(parsed, runtime, send);
+    return;
+  }
+  if (parsed.type === "runner:inspect") {
+    executeInspect(parsed, runtime, send);
   }
 }

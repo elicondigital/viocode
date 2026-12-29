@@ -12,6 +12,7 @@ import { resolveGitProvider } from "./git-resolve.js";
 import type { Store } from "./store.js";
 import type { RunnerRegistry } from "./runner-registry.js";
 import type { WorktreeManager } from "./worktree-manager.js";
+import { resolveUserWorkingDir } from "./local-paths.js";
 
 export async function buildReview(options: {
   store: Store;
@@ -41,9 +42,30 @@ export async function buildReview(options: {
     events,
   };
   const extras = { comments, checks: [] as ReviewPayload["checks"], approval, canPush, guardrails: base };
+  const room = card.roomId ? await options.store.getRoom(card.roomId) : null;
+  const localRepo = room
+    ? await resolveUserWorkingDir({
+        store: options.store,
+        userId: options.userId,
+        room,
+        project: options.project,
+        hosted: Boolean(options.hosted),
+        forRunner: false,
+      })
+    : options.project.repoRoot;
+  const runnerRepo = room
+    ? await resolveUserWorkingDir({
+        store: options.store,
+        userId: options.userId,
+        room,
+        project: options.project,
+        hosted: Boolean(options.hosted),
+        forRunner: true,
+      })
+    : options.project.repoRoot;
 
-  if (!options.hosted && options.worktrees && options.project.repoRoot) {
-    const worktreePath = options.worktrees.resolveWorktreePath(options.project.repoRoot, card);
+  if (!options.hosted && options.worktrees && localRepo) {
+    const worktreePath = options.worktrees.resolveWorktreePath(localRepo, card);
     if (existsSync(worktreePath)) {
       try {
         const diff = await options.worktrees.diff(worktreePath);
@@ -69,11 +91,11 @@ export async function buildReview(options: {
     }
   }
 
-  if (options.runners && options.project.repoRoot) {
+  if (options.runners && runnerRepo) {
     try {
       const remote = await options.runners.requestDiff({
         cardId: card.id,
-        repoPath: options.project.repoRoot,
+        repoPath: runnerRepo,
         branchName: card.branchName,
         worktreePath: card.worktreePath,
         organizationId: options.organizationId ?? options.project.organizationId ?? undefined,

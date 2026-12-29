@@ -3,11 +3,13 @@ import type { WebSocket } from "ws";
 import {
   cliCommandForAdapter,
   parseUnifiedDiff,
+  RUNNER_PROTOCOL_VERSION,
   type ConnectedRunnerInfo,
   type ReviewFile,
   type RunnerClientMessage,
   type RunnerCliDetection,
   type RunnerJobCommand,
+  type RunnerPathInspection,
   type RunnerServerMessage,
 } from "@viocode/core";
 
@@ -39,12 +41,27 @@ interface PendingDiff {
   reject: (error: Error) => void;
 }
 
+export interface RunnerInspectResult {
+  ok: boolean;
+  allowedFolders: string[];
+  repos: string[];
+  inspection?: RunnerPathInspection;
+  message?: string;
+}
+
+interface PendingInspect {
+  resolve: (result: RunnerInspectResult) => void;
+  reject: (error: Error) => void;
+}
+
 interface RunnerSession {
   id: string;
   name: string;
   hostname: string;
   clis: RunnerCliDetection;
   repos: string[];
+  allowedFolders: string[];
+  protocolVersion: number;
   lastSeen: number;
   socket: WebSocket;
   userId: string;
@@ -55,6 +72,7 @@ export class RunnerRegistry {
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly jobs = new Map<string, PendingJob>();
   private readonly diffs = new Map<string, PendingDiff>();
+  private readonly inspects = new Map<string, PendingInspect>();
   private readonly cachedDiffs = new Map<string, RunnerDiffResult>();
   private pingTimer: NodeJS.Timeout | null = null;
 
@@ -76,6 +94,8 @@ export class RunnerRegistry {
           hostname: message.hostname,
           clis: message.clis,
           repos: message.repos,
+          allowedFolders: message.allowedFolders ?? [],
+          protocolVersion: message.protocolVersion ?? 1,
           lastSeen: Date.now(),
           socket,
           userId,
@@ -127,6 +147,19 @@ export class RunnerRegistry {
           changedFiles: message.changedFiles ?? [],
           worktreePath: message.worktreePath ?? null,
         });
+        return;
+      }
+      if (message.type === "runner:inspect-result") {
+        const pending = this.inspects.get(message.requestId);
+        if (!pending) return;
+        this.inspects.delete(message.requestId);
+        pending.resolve({
+          ok: message.ok,
+          allowedFolders: message.allowedFolders ?? [],
+          repos: message.repos ?? [],
+          inspection: message.inspection,
+          message: message.message,
+        });
       }
     });
     socket.on("close", () => {
@@ -146,6 +179,9 @@ export class RunnerRegistry {
         status: "online" as const,
         clis: session.clis,
         repos: session.repos,
+        allowedFolders: session.allowedFolders,
+        protocolVersion: session.protocolVersion,
+        needsUpgrade: session.protocolVersion < RUNNER_PROTOCOL_VERSION,
         lastSeen: new Date(session.lastSeen).toISOString(),
       }));
   }
@@ -160,11 +196,7 @@ export class RunnerRegistry {
         (!organizationId || session.organizationId === organizationId) &&
         (!userId || session.userId === userId),
     );
-    if (online.length === 0) return null;
-    if (repoPath) {
-      const matched = online.find((session) => session.repos.length === 0 || session.repos.includes(repoPath));
-      if (matched) return matched;
-    }
+    void repoPath;
     return online[0] ?? null;
   }
 
@@ -173,12 +205,84 @@ export class RunnerRegistry {
     const online = [...this.sessions.values()].filter(
       (session) => (!organizationId || session.organizationId === organizationId) && (!userId || session.userId === userId),
     );
-    if (online.length === 0) return null;
-    if (repoPath) {
-      const matched = online.find((session) => session.repos.length === 0 || session.repos.includes(repoPath));
-      if (matched) return matched;
-    }
+    void repoPath;
     return online[0] ?? null;
+  }
+
+  findOnline(organizationId?: string, userId?: string): RunnerSession | null {
+    this.dropStale();
+    return (
+      [...this.sessions.values()].find(
+        (session) => (!organizationId || session.organizationId === organizationId) && (!userId || session.userId === userId),
+      ) ?? null
+    );
+  }
+
+  runnerSupportsAllowlist(session: { protocolVersion: number }): boolean {
+    return session.protocolVersion >= RUNNER_PROTOCOL_VERSION;
+  }
+
+  legacyRunnerAllowsPath(session: { protocolVersion: number; repos: string[] }, repoPath: string | null): boolean {
+    if (session.protocolVersion >= RUNNER_PROTOCOL_VERSION) return true;
+    if (!repoPath) return false;
+    return session.repos.includes(repoPath);
+  }
+
+  async inspect(options: {
+    organizationId?: string;
+    userId?: string;
+    path?: string | null;
+  }): Promise<RunnerInspectResult | null> {
+    const session = this.findOnline(options.organizationId, options.userId);
+    if (!session) return null;
+    if (session.protocolVersion < RUNNER_PROTOCOL_VERSION) {
+      const requested = options.path?.trim() || "";
+      const allowed = !requested || session.repos.includes(requested);
+      return {
+        ok: allowed,
+        allowedFolders: session.repos,
+        repos: session.repos,
+        inspection: requested
+          ? {
+              path: requested,
+              resolvedPath: allowed ? requested : null,
+              exists: allowed,
+              isDirectory: allowed,
+              isGitRepo: allowed,
+              allowed,
+              message: allowed
+                ? null
+                : "This runner is outdated and still pins a single repository. Copy the install command in Settings and rerun it on your computer.",
+            }
+          : undefined,
+        message: allowed
+          ? undefined
+          : "This runner is outdated and still pins a single repository. Copy the install command in Settings and rerun it on your computer.",
+      };
+    }
+    const requestId = `ins_${randomBytes(8).toString("hex")}`;
+    return await new Promise<RunnerInspectResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.inspects.delete(requestId);
+        reject(new Error("Runner folder inspection timed out."));
+      }, 8_000);
+      timer.unref?.();
+      this.inspects.set(requestId, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.send(session.socket, {
+        type: "runner:inspect",
+        requestId,
+        path: options.path ?? null,
+      });
+    });
   }
 
   detectedClis(organizationId?: string, userId?: string): RunnerCliDetection {

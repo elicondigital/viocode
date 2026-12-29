@@ -317,6 +317,24 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   storage_path TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_project_paths (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  local_path TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_room_paths (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  local_path TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
 `;
 
 const ADD_COLUMNS_SQL = `
@@ -529,6 +547,12 @@ CREATE INDEX IF NOT EXISTS saved_messages_user_org ON saved_messages(user_id, or
 CREATE UNIQUE INDEX IF NOT EXISTS saved_messages_user_message ON saved_messages(user_id, message_id);
 CREATE INDEX IF NOT EXISTS message_attachments_room ON message_attachments(room_id);
 CREATE INDEX IF NOT EXISTS message_attachments_message ON message_attachments(message_id);
+CREATE INDEX IF NOT EXISTS user_project_paths_user ON user_project_paths(user_id);
+CREATE INDEX IF NOT EXISTS user_project_paths_project ON user_project_paths(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS user_project_paths_user_project ON user_project_paths(user_id, project_id);
+CREATE INDEX IF NOT EXISTS user_room_paths_user ON user_room_paths(user_id);
+CREATE INDEX IF NOT EXISTS user_room_paths_room ON user_room_paths(room_id);
+CREATE UNIQUE INDEX IF NOT EXISTS user_room_paths_user_room ON user_room_paths(user_id, room_id);
 CREATE UNIQUE INDEX IF NOT EXISTS projects_org_slug ON projects(organization_id, slug);
 CREATE UNIQUE INDEX IF NOT EXISTS agents_org_handle ON agents(organization_id, handle);
 CREATE UNIQUE INDEX IF NOT EXISTS provider_configs_org_kind ON provider_configs(organization_id, kind);
@@ -625,6 +649,81 @@ WHERE sessions.user_id = users.id
   AND users.active_organization_id IS NOT NULL;
 `;
 
+const USER_LOCAL_PATHS_SQL = `
+CREATE TABLE IF NOT EXISTS user_project_paths (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  local_path TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_room_paths (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  room_id TEXT NOT NULL REFERENCES rooms(id),
+  local_path TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS user_project_paths_user ON user_project_paths(user_id);
+CREATE INDEX IF NOT EXISTS user_project_paths_project ON user_project_paths(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS user_project_paths_user_project ON user_project_paths(user_id, project_id);
+CREATE INDEX IF NOT EXISTS user_room_paths_user ON user_room_paths(user_id);
+CREATE INDEX IF NOT EXISTS user_room_paths_room ON user_room_paths(room_id);
+CREATE UNIQUE INDEX IF NOT EXISTS user_room_paths_user_room ON user_room_paths(user_id, room_id);
+
+INSERT INTO user_project_paths (id, user_id, project_id, local_path, created_at, updated_at)
+SELECT
+  'upp_migrated_' || substr(md5(owner.user_id || projects.id), 1, 16),
+  owner.user_id,
+  projects.id,
+  btrim(projects.repo_root),
+  NOW(),
+  NOW()
+FROM projects
+JOIN LATERAL (
+  SELECT user_id
+  FROM project_members
+  WHERE project_members.project_id = projects.id
+  ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC
+  LIMIT 1
+) owner ON TRUE
+WHERE projects.repo_root IS NOT NULL
+  AND btrim(projects.repo_root) <> ''
+  AND NOT EXISTS (
+    SELECT 1 FROM user_project_paths
+    WHERE user_project_paths.user_id = owner.user_id
+      AND user_project_paths.project_id = projects.id
+  );
+
+INSERT INTO user_room_paths (id, user_id, room_id, local_path, created_at, updated_at)
+SELECT
+  'urp_migrated_' || substr(md5(owner.user_id || rooms.id), 1, 16),
+  owner.user_id,
+  rooms.id,
+  btrim(rooms.working_dir),
+  NOW(),
+  NOW()
+FROM rooms
+JOIN LATERAL (
+  SELECT user_id
+  FROM project_members
+  WHERE project_members.project_id = rooms.project_id
+  ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, created_at ASC
+  LIMIT 1
+) owner ON TRUE
+WHERE rooms.working_dir IS NOT NULL
+  AND btrim(rooms.working_dir) <> ''
+  AND NOT EXISTS (
+    SELECT 1 FROM user_room_paths
+    WHERE user_room_paths.user_id = owner.user_id
+      AND user_room_paths.room_id = rooms.id
+  );
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -632,6 +731,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "004_indexes_and_constraints": INDEXES_AND_CONSTRAINTS_SQL,
   "005_session_organization": SESSION_ORGANIZATION_SQL,
   "006_repair_memberships": REPAIR_MEMBERSHIPS_SQL,
+  "007_user_local_paths": USER_LOCAL_PATHS_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

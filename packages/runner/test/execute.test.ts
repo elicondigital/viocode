@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RunnerClientMessage, RunnerServerMessage } from "@viocode/core";
 import { executeDiff, executeJob } from "../src/execute.js";
+import { createRunnerRuntime } from "../src/runtime.js";
 
 const exec = promisify(execFile);
 const tempDirs: string[] = [];
@@ -62,55 +63,120 @@ function executeMessage(overrides: Partial<ExecuteJobMessage> = {}): ExecuteJobM
   };
 }
 
-describe("runner execute cwd fallback", () => {
-  it("falls back to attachedRepos[0] when job.repoPath does not exist", async () => {
+async function runtimeFor(allowed: string[]) {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "viocode-runner-data-"));
+  tempDirs.push(dataDir);
+  return createRunnerRuntime({ allowedFolders: allowed, dataDir });
+}
+
+describe("runner execute path safety", () => {
+  it("fails instead of falling back when job.repoPath does not exist", async () => {
     const previousPath = process.env.PATH ?? "";
     const bin = await installFakeClaude();
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const gitRoot = await initRepo();
     const messages: RunnerClientMessage[] = [];
     try {
-      await executeJob(executeMessage({ repoPath: "/app" }), [gitRoot], (message) => messages.push(message));
+      await executeJob(executeMessage({ repoPath: "/app" }), await runtimeFor([gitRoot]), (message) => messages.push(message));
       const complete = messages.find((message) => message.type === "runner:complete");
       const error = messages.find((message) => message.type === "runner:error");
-      expect(error).toBeUndefined();
-      expect(complete?.type).toBe("runner:complete");
-      if (complete?.type === "runner:complete") {
-        expect(complete.status).toBe("succeeded");
-        expect(complete.output).toContain(`cwd:${gitRoot}`);
-        expect(complete.worktreePath).toBe(gitRoot);
-        expect(complete.output).not.toContain("ENOENT");
+      expect(complete).toBeUndefined();
+      expect(error?.type).toBe("runner:error");
+      if (error?.type === "runner:error") {
+        expect(error.message).toMatch(/does not exist|cannot use|outside/i);
       }
     } finally {
       process.env.PATH = previousPath;
     }
   });
 
-  it("runs without a cwd when job.repoPath is missing and no attached repo exists", async () => {
+  it("uses a runner scratch directory when no folder is configured", async () => {
     const previousPath = process.env.PATH ?? "";
     const bin = await installFakeClaude();
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const messages: RunnerClientMessage[] = [];
+    const runtime = await runtimeFor([]);
     try {
-      await executeJob(executeMessage({ repoPath: "/app" }), [], (message) => messages.push(message));
+      await executeJob(executeMessage({ repoPath: null, cardId: null }), runtime, (message) => messages.push(message));
       const complete = messages.find((message) => message.type === "runner:complete");
       const error = messages.find((message) => message.type === "runner:error");
       expect(error).toBeUndefined();
       expect(complete?.type).toBe("runner:complete");
       if (complete?.type === "runner:complete") {
         expect(complete.status).toBe("succeeded");
-        expect(complete.worktreePath).toBeNull();
-        expect(complete.output).toContain(`cwd:${process.cwd()}`);
-        expect(complete.output).not.toContain("ENOENT");
+        expect(complete.worktreePath).toContain(path.join(runtime.dataDir, "scratch"));
+        expect(complete.output).toContain(`cwd:${complete.worktreePath}`);
+        expect(complete.output).not.toContain(`cwd:${process.cwd()}`);
       }
     } finally {
       process.env.PATH = previousPath;
     }
   });
 
-  it("reads a worktree diff from attachedRepos when job.repoPath does not exist", async () => {
+  it("fails card work when no folder is configured", async () => {
+    const messages: RunnerClientMessage[] = [];
+    await executeJob(executeMessage({ repoPath: null, cardId: "crd_1", branchName: "viocode/card-crd_1" }), await runtimeFor([]), (message) =>
+      messages.push(message),
+    );
+    const error = messages.find((message) => message.type === "runner:error");
+    expect(error?.type).toBe("runner:error");
+    if (error?.type === "runner:error") {
+      expect(error.message).toMatch(/folder on your computer/i);
+    }
+  });
+
+  it("refuses a folder outside the allowlist even if it exists", async () => {
+    const allowed = await initRepo();
+    const outside = await initRepo();
+    const messages: RunnerClientMessage[] = [];
+    await executeJob(executeMessage({ repoPath: outside }), await runtimeFor([allowed]), (message) => messages.push(message));
+    const error = messages.find((message) => message.type === "runner:error");
+    expect(error?.type).toBe("runner:error");
+    if (error?.type === "runner:error") {
+      expect(error.message).toMatch(/outside the directories/i);
+    }
+  });
+
+  it("resolves symlinks before checking the allowlist", async () => {
+    const allowed = await mkdtemp(path.join(tmpdir(), "viocode-allow-"));
+    tempDirs.push(allowed);
+    const outside = await initRepo();
+    const link = path.join(allowed, "escape");
+    await symlink(outside, link);
+    const messages: RunnerClientMessage[] = [];
+    await executeJob(executeMessage({ repoPath: link }), await runtimeFor([allowed]), (message) => messages.push(message));
+    const error = messages.find((message) => message.type === "runner:error");
+    expect(error?.type).toBe("runner:error");
+    if (error?.type === "runner:error") {
+      expect(error.message).toMatch(/outside the directories/i);
+    }
+  });
+
+  it("reads a worktree diff only from the requested allowed repo", async () => {
     const gitRoot = await initRepo();
     await writeFile(path.join(gitRoot, "README.md"), "hello\nchanged\n");
+    const messages: RunnerClientMessage[] = [];
+    const job: DiffJobMessage = {
+      type: "runner:diff",
+      requestId: "dif_test",
+      cardId: "card_test",
+      repoPath: gitRoot,
+      branchName: "viocode/card-card_test",
+      worktreePath: gitRoot,
+    };
+    await executeDiff(job, await runtimeFor([gitRoot]), (message) => messages.push(message));
+    const result = messages.find((message) => message.type === "runner:diff-result");
+    expect(result?.type).toBe("runner:diff-result");
+    if (result?.type === "runner:diff-result") {
+      expect(result.ok).toBe(true);
+      expect(result.changedFiles).toContain("README.md");
+      expect(result.unifiedDiff).toContain("changed");
+    }
+    expect(existsSync("/app")).toBe(false);
+  });
+
+  it("does not read a diff from a fallback repo", async () => {
+    const gitRoot = await initRepo();
     const messages: RunnerClientMessage[] = [];
     const job: DiffJobMessage = {
       type: "runner:diff",
@@ -120,15 +186,11 @@ describe("runner execute cwd fallback", () => {
       branchName: "viocode/card-card_test",
       worktreePath: gitRoot,
     };
-    await executeDiff(job, [gitRoot], (message) => messages.push(message));
+    await executeDiff(job, await runtimeFor([gitRoot]), (message) => messages.push(message));
     const result = messages.find((message) => message.type === "runner:diff-result");
     expect(result?.type).toBe("runner:diff-result");
     if (result?.type === "runner:diff-result") {
-      expect(result.ok).toBe(true);
-      expect(result.worktreePath).toBe(gitRoot);
-      expect(result.changedFiles).toContain("README.md");
-      expect(result.unifiedDiff).toContain("changed");
+      expect(result.ok).toBe(false);
     }
-    expect(existsSync("/app")).toBe(false);
   });
 });

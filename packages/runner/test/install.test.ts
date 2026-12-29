@@ -127,8 +127,10 @@ describe("runner install scripts", () => {
     expect(await readFile(tokenFile, "utf8")).toBe("first-token");
     expect((await stat(tokenFile)).mode & 0o777).toBe(0o600);
     expect((await stat(path.join(home, ".config/viocode-runner"))).mode & 0o777).toBe(0o700);
-    const config = JSON.parse(await readFile(configFile, "utf8")) as { server: string; repo: string; name: string };
-    expect(config).toEqual({ server: server.url, repo, name: "test-laptop" });
+    const config = JSON.parse(await readFile(configFile, "utf8")) as { server: string; allow: string[]; name: string };
+    expect(config.server).toBe(server.url);
+    expect(config.name).toBe("test-laptop");
+    expect(config.allow).toEqual([repo]);
     expect(await readFile(configFile, "utf8")).not.toContain("first-token");
 
     const runner = path.join(home, ".local/share/viocode-runner/viocode-runner.mjs");

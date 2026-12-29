@@ -451,6 +451,44 @@ export const savedMessages = sqliteTable(
   ],
 );
 
+export const userProjectPaths = sqliteTable(
+  "user_project_paths",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    localPath: text("local_path").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("user_project_paths_user").on(table.userId),
+    index("user_project_paths_project").on(table.projectId),
+    uniqueIndex("user_project_paths_user_project").on(table.userId, table.projectId),
+  ],
+);
+
+export const userRoomPaths = sqliteTable(
+  "user_room_paths",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    localPath: text("local_path").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("user_room_paths_user").on(table.userId),
+    index("user_room_paths_room").on(table.roomId),
+    uniqueIndex("user_room_paths_user_room").on(table.userId, table.roomId),
+  ],
+);
+
 export const messageAttachments = sqliteTable(
   "message_attachments",
   {
@@ -495,4 +533,6 @@ export const sqliteSchema = {
   messageReactions,
   savedMessages,
   messageAttachments,
+  userProjectPaths,
+  userRoomPaths,
 };

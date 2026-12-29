@@ -461,6 +461,44 @@ export const savedMessages = pgTable(
   ],
 );
 
+export const userProjectPaths = pgTable(
+  "user_project_paths",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id),
+    localPath: text("local_path").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("user_project_paths_user").on(table.userId),
+    index("user_project_paths_project").on(table.projectId),
+    uniqueIndex("user_project_paths_user_project").on(table.userId, table.projectId),
+  ],
+);
+
+export const userRoomPaths = pgTable(
+  "user_room_paths",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id),
+    localPath: text("local_path").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("user_room_paths_user").on(table.userId),
+    index("user_room_paths_room").on(table.roomId),
+    uniqueIndex("user_room_paths_user_room").on(table.userId, table.roomId),
+  ],
+);
+
 export const messageAttachments = pgTable(
   "message_attachments",
   {
@@ -505,4 +543,6 @@ export const postgresSchema = {
   messageReactions,
   savedMessages,
   messageAttachments,
+  userProjectPaths,
+  userRoomPaths,
 };

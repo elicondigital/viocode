@@ -102,8 +102,8 @@ export function RoomView({
           <input
             value={workingDir}
             onChange={(event) => setWorkingDir(event.target.value)}
-            placeholder={project.repoRoot ?? "Working directory"}
-            aria-label="Room working directory"
+            placeholder={project.repoRoot ?? "Your folder on this computer"}
+            aria-label="Your room folder on this computer"
             className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-sm"
           />
           <button type="submit" className="rounded border border-line px-2 py-1 text-xs">

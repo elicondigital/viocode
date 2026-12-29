@@ -26,6 +26,7 @@ describe("runner CLI helpers", () => {
       repo: "/tmp/repo",
       name: "laptop",
       configDir: undefined,
+      allow: [],
     });
   });
 
@@ -34,6 +35,7 @@ describe("runner CLI helpers", () => {
       command: "connect",
       help: false,
       configDir: "/tmp/viocode-runner",
+      allow: [],
     });
   });
 

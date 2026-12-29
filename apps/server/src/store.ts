@@ -1719,6 +1719,98 @@ export class Store {
     );
   }
 
+  async getUserProjectPath(userId: string, projectId: string): Promise<string | null> {
+    const { userProjectPaths } = this.t();
+    const row = await one<typeof userProjectPaths.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(userProjectPaths)
+        .where(and(eq(userProjectPaths.userId, userId), eq(userProjectPaths.projectId, projectId))),
+    );
+    return row?.localPath ?? null;
+  }
+
+  async setUserProjectPath(userId: string, projectId: string, localPath: string | null): Promise<void> {
+    const { userProjectPaths } = this.t();
+    const existing = await one<typeof userProjectPaths.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(userProjectPaths)
+        .where(and(eq(userProjectPaths.userId, userId), eq(userProjectPaths.projectId, projectId))),
+    );
+    const trimmed = localPath?.trim() || null;
+    if (!trimmed) {
+      if (existing) {
+        await run(this.dialect, this.db.delete(userProjectPaths).where(eq(userProjectPaths.id, existing.id)));
+      }
+      return;
+    }
+    const now = new Date();
+    if (existing) {
+      await run(
+        this.dialect,
+        this.db.update(userProjectPaths).set({ localPath: trimmed, updatedAt: now }).where(eq(userProjectPaths.id, existing.id)),
+      );
+      return;
+    }
+    await run(
+      this.dialect,
+      this.db.insert(userProjectPaths).values({
+        id: createId("upp"),
+        userId,
+        projectId,
+        localPath: trimmed,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+  }
+
+  async getUserRoomPath(userId: string, roomId: string): Promise<string | null> {
+    const { userRoomPaths } = this.t();
+    const row = await one<typeof userRoomPaths.$inferSelect>(
+      this.dialect,
+      this.db.select().from(userRoomPaths).where(and(eq(userRoomPaths.userId, userId), eq(userRoomPaths.roomId, roomId))),
+    );
+    return row?.localPath ?? null;
+  }
+
+  async setUserRoomPath(userId: string, roomId: string, localPath: string | null): Promise<void> {
+    const { userRoomPaths } = this.t();
+    const existing = await one<typeof userRoomPaths.$inferSelect>(
+      this.dialect,
+      this.db.select().from(userRoomPaths).where(and(eq(userRoomPaths.userId, userId), eq(userRoomPaths.roomId, roomId))),
+    );
+    const trimmed = localPath?.trim() || null;
+    if (!trimmed) {
+      if (existing) {
+        await run(this.dialect, this.db.delete(userRoomPaths).where(eq(userRoomPaths.id, existing.id)));
+      }
+      return;
+    }
+    const now = new Date();
+    if (existing) {
+      await run(
+        this.dialect,
+        this.db.update(userRoomPaths).set({ localPath: trimmed, updatedAt: now }).where(eq(userRoomPaths.id, existing.id)),
+      );
+      return;
+    }
+    await run(
+      this.dialect,
+      this.db.insert(userRoomPaths).values({
+        id: createId("urp"),
+        userId,
+        roomId,
+        localPath: trimmed,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+  }
+
   async getProjectMember(projectId: string, userId: string): Promise<{ role: UserRole } | null> {
     const { projectMembers } = this.t();
     const row = await one<typeof projectMembers.$inferSelect>(

@@ -45,6 +45,7 @@ export interface Project {
   slug: string;
   description: string;
   repoRoot: string | null;
+  localPath?: string | null;
   gitProvider: GitProviderId | null;
   gitRemote: string | null;
   issueTracker: IssueTrackerId;
@@ -95,6 +96,7 @@ export interface Room {
   cardId: string | null;
   participantIds: string[];
   workingDir: string | null;
+  localPath?: string | null;
   createdAt: string;
   updatedAt: string;
 }
