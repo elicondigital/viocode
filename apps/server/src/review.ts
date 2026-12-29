@@ -262,8 +262,7 @@ function reviewExtras(options: {
     !canApprove &&
     options.needsApproval &&
     options.filesLength > 0 &&
-    options.source === "worktree" &&
-    !options.canPush;
+    options.source === "worktree";
   return {
     comments: options.comments,
     checks: [],

@@ -498,7 +498,9 @@ async function executeAdapterRun(
       result.status === "succeeded" &&
       status !== "failed" &&
       parseReviewReady(rawOutput) &&
-      !(await options.store.getActiveCardRun(options.room.cardId))
+      !(await options.store.getActiveCardRun(options.room.cardId)) &&
+      (realFiles.length > 0 || commitsAhead > 0) &&
+      (requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request"))
     ) {
       await markCardReady({ store: options.store, hub: options.hub, cardId: options.room.cardId });
     }

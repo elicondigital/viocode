@@ -284,14 +284,20 @@ describe("runner approval gated push", () => {
       expect(branch.stdout.trim()).toHaveLength(40);
 
       await writeFile(path.join(checkout, ".viocode", "worktrees", card.id, "src", "from-runner.ts"), "export const shipped = false;\n");
-      const reviewAgain = await json<{ approval: { status: string } | null }>(
-        await created.app.request(`/api/cards/${card.id}/review`),
-      );
-      expect(reviewAgain.approval?.status).toBe("pending");
+      const reviewAgain = await json<{
+        reviewReady: boolean;
+        canApprove: boolean;
+        canManualPush: boolean;
+        approval: { status: string } | null;
+      }>(await created.app.request(`/api/cards/${card.id}/review`));
+      expect(reviewAgain.reviewReady).toBe(false);
+      expect(reviewAgain.canApprove).toBe(false);
+      expect(reviewAgain.canManualPush).toBe(true);
+      expect(reviewAgain.approval?.status).toBe("approved");
       const approvedAgain = await created.app.request(`/api/cards/${card.id}/approval/approve`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ manual: true }),
       });
       expect(approvedAgain.status).toBe(200);
       expect(pulls.updated).toBe(1);

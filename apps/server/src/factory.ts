@@ -20,7 +20,7 @@ import { resolveShipGit } from "./git-resolve.js";
 import type { RoomHub } from "./hub.js";
 import { resolveUserWorkingDir } from "./local-paths.js";
 import type { RunnerRegistry } from "./runner-registry.js";
-import { assertCardIdleForPush, NOT_READY_MESSAGE } from "./review-ready.js";
+import { assertCardIdleForPush, clearCardReadinessAfterDecision, NOT_READY_MESSAGE, publishPresentedCard } from "./review-ready.js";
 import { StoreError, type Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 
@@ -289,7 +289,7 @@ export async function approvePushAndPullRequest(options: {
     }
   }
 
-  const updated = await options.store.updateCard(card.id, {
+  let updated = await options.store.updateCard(card.id, {
     pullRequestUrl: pullUrl,
     pullRequestNumber: pullNumber,
     pullRequestStatus: pullState,
@@ -300,6 +300,9 @@ export async function approvePushAndPullRequest(options: {
   if (pending && pullNumber && pullUrl) {
     const decided = await options.store.decideApproval(pending.id, "approved", options.user.id, `Approved by ${options.user.displayName}.`);
     approvalId = decided.id;
+    updated = (await clearCardReadinessAfterDecision({ store: options.store, hub: options.hub, cardId: card.id })) ?? updated;
+  } else {
+    await publishPresentedCard(options.store, options.hub, updated);
   }
 
   const runId = pending?.agentRunId ?? (await latestRunId(options.store, card.id));
@@ -324,7 +327,8 @@ export async function approvePushAndPullRequest(options: {
     body: `${options.user.displayName} approved the push.${prBit}${warnBit}`.trim(),
   });
   options.hub.publish(card.roomId, { type: "message", message });
-  return { card: updated, approvalId, warning };
+  const presented = (await options.store.getCard(card.id)) ?? updated;
+  return { card: presented, approvalId, warning };
 }
 
 export async function rejectPush(options: {
@@ -340,6 +344,7 @@ export async function rejectPush(options: {
   const pending = await options.store.getPendingApproval(card.id);
   if (!pending) throw new StoreError(409, "conflict", "There is no pending approval for this card.");
   await options.store.decideApproval(pending.id, "rejected", options.user.id, options.detail ?? `Rejected by ${options.user.displayName}.`);
+  await clearCardReadinessAfterDecision({ store: options.store, hub: options.hub, cardId: card.id });
   if (pending.agentRunId) {
     await options.store.addGuardrailEvent({
       agentRunId: pending.agentRunId,

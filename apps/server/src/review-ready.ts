@@ -51,6 +51,18 @@ export async function markCardReady(options: {
   return card;
 }
 
+export async function clearCardReadinessAfterDecision(options: {
+  store: Store;
+  hub: RoomHub;
+  cardId: string;
+}): Promise<Card | null> {
+  const existing = await options.store.getCard(options.cardId);
+  if (!existing) return null;
+  const card = existing.reviewReady ? await options.store.setCardReviewReady(existing.id, false) : existing;
+  await publishPresentedCard(options.store, options.hub, card);
+  return card;
+}
+
 export async function publishPresentedCard(store: Store, hub: RoomHub, card: Card): Promise<void> {
   const presented = await presentCard(store, card);
   hub.publish(presented.roomId, { type: "card", action: "updated", card: presented });

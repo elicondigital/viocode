@@ -38,11 +38,11 @@ export const CARD_DIRECTIVE_INSTRUCTIONS = [
   '{"action":"update","spec":"..."}',
   "```",
   "Omit cardId on UPDATE to target the current Card Room. Only cards in this workspace and project can be changed.",
-  "Use a card block only when asked to create or update a card. Keep the rest of your reply as normal chat.",
-  "When card work is finished and the diff is ready for a person to review, emit this block and stop editing:",
+  "Use a CARD:UPDATE or CARD:CREATE block only when asked to create or update a card. Keep the rest of your reply as normal chat.",
+  "When card work is finished and the diff is ready for a person to review, emit this block on your own initiative and stop editing:",
   "[[CARD:READY]]",
   "[[/CARD]]",
-  "Emit [[CARD:READY]] only after the work is complete. Do not emit it while you still need to keep editing. Do not treat moving the card to a Review column as a substitute. Viocode shows Approve Push and Open PR only after this ready signal.",
+  "Emit [[CARD:READY]] only after the work is complete. Do not wait to be asked. Do not emit it while you still need to keep editing. Do not treat moving the card to a Review column as a substitute. Viocode shows Approve Push and Open PR only after this ready signal.",
 ].join("\n");
 
 export function parseReviewReady(body: string): boolean {
