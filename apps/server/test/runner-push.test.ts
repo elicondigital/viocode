@@ -104,15 +104,29 @@ async function initFactoryRepo(): Promise<{ checkout: string; remote: string }> 
   return { checkout, remote };
 }
 
-async function installFakeClaude(): Promise<string> {
+function fakeClaudeGuard(checkout: string): string {
+  return `
+const { realpathSync } = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const probe = args.some((arg) => arg === "--help" || arg === "-h" || arg === "--version" || arg === "-v");
+if (probe || !args.includes("-p")) process.exit(0);
+const checkout = realpathSync(${JSON.stringify(checkout)});
+let cwd = process.cwd();
+try { cwd = realpathSync(cwd); } catch { process.exit(0); }
+if (cwd !== checkout && !cwd.startsWith(checkout + path.sep)) process.exit(0);
+`;
+}
+
+async function installFakeClaude(checkout: string): Promise<string> {
   const bin = await mkdtemp(path.join(tmpdir(), "viocode-ship-bin-"));
   tempDirs.push(bin);
   const script = path.join(bin, "claude");
   await writeFile(
     script,
     `#!/usr/bin/env node
+${fakeClaudeGuard(checkout)}
 const { mkdirSync, writeFileSync } = require("node:fs");
-const path = require("node:path");
 mkdirSync(path.join(process.cwd(), "src"), { recursive: true });
 writeFileSync(path.join(process.cwd(), "src", "from-runner.ts"), "export const shipped = true;\\n");
 process.stdout.write("card work ready. Approve the push on the card.\\n[[CARD:READY]]\\n[[/CARD]]\\n");
@@ -183,9 +197,9 @@ function githubMock(state: { created: number; updated: number }) {
 describe("runner approval gated push", () => {
   it("creates an approval after runner card work, pushes from the runner, and opens a pull request", async () => {
     const previousPath = process.env.PATH ?? "";
-    const bin = await installFakeClaude();
-    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const { checkout, remote } = await initFactoryRepo();
+    const bin = await installFakeClaude(checkout);
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const pulls = { created: 0, updated: 0 };
     const mockApi = await listenMock(githubMock(pulls));
     const created = createApp({
@@ -308,15 +322,16 @@ describe("runner approval gated push", () => {
 
   it("marks a dispatched runner job ready when the agent committed and changedFiles is empty", async () => {
     const previousPath = process.env.PATH ?? "";
+    const { checkout } = await initFactoryRepo();
     const bin = await mkdtemp(path.join(tmpdir(), "viocode-commit-bin-"));
     tempDirs.push(bin);
     const script = path.join(bin, "claude");
     await writeFile(
       script,
       `#!/usr/bin/env node
+${fakeClaudeGuard(checkout)}
 const { mkdirSync, writeFileSync } = require("node:fs");
 const { execFileSync } = require("node:child_process");
-const path = require("node:path");
 mkdirSync(path.join(process.cwd(), "src"), { recursive: true });
 writeFileSync(path.join(process.cwd(), "src", "committed.ts"), "export const committed = true;\\n");
 execFileSync("git", ["add", "src/committed.ts"]);
@@ -326,7 +341,6 @@ process.stdout.write("committed runner work. Approve the push on the card.\\n[[C
     );
     await chmod(script, 0o755);
     process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
-    const { checkout } = await initFactoryRepo();
     const created = createApp({
       repoRoot,
       syncAgents: true,
@@ -408,9 +422,9 @@ process.stdout.write("committed runner work. Approve the push on the card.\\n[[C
 
   it("uses the approving user's runner in hosted mode and reports a missing token for pull requests", async () => {
     const previousPath = process.env.PATH ?? "";
-    const bin = await installFakeClaude();
-    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const { checkout, remote } = await initFactoryRepo();
+    const bin = await installFakeClaude(checkout);
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const pulls = { created: 0, updated: 0 };
     const created = createApp({
       repoRoot,
@@ -565,9 +579,9 @@ process.stdout.write("committed runner work. Approve the push on the card.\\n[[C
 
   it("does not recreate a pending approval for the same rejected diff", async () => {
     const previousPath = process.env.PATH ?? "";
-    const bin = await installFakeClaude();
-    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const { checkout, remote } = await initFactoryRepo();
+    const bin = await installFakeClaude(checkout);
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const created = createApp({
       repoRoot,
       syncAgents: true,
