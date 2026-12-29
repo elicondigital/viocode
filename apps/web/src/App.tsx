@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   setHostedUi,
@@ -26,7 +26,7 @@ import { SavedView } from "./components/SavedView";
 import { BoardSettingsView } from "./components/BoardSettingsView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
-import { parseSettingsHash, settingsHash, type SettingsArea } from "./settings-nav";
+import { isOrgAdminRole, parseSettingsHash, settingsHash, type SettingsArea } from "./settings-nav";
 import { projectSearchHint } from "./project-groups";
 
 export function App() {
@@ -54,6 +54,8 @@ export function App() {
   const [boardCreateTick, setBoardCreateTick] = useState(0);
   const [cardCreateTick, setCardCreateTick] = useState(0);
   const [dmPickerOpen, setDmPickerOpen] = useState(false);
+  const projectIdRef = useRef<string | null>(null);
+  projectIdRef.current = project?.id ?? null;
 
   const refreshDms = useCallback(async () => {
     setDms(await api<Room[]>("/api/dms"));
@@ -132,16 +134,39 @@ export function App() {
     let cancelled = false;
     async function poll() {
       try {
-        const [runs, nextRunners, nextAgents] = await Promise.all([
+        const [runs, nextRunners, nextAgents, nextProjects] = await Promise.all([
           api<ActiveAgentRun[]>("/api/agent-runs/active"),
           api<ConnectedRunnerInfo[]>("/api/runners"),
           api<AgentProfile[]>("/api/agent-profiles"),
+          api<Project[]>("/api/projects"),
         ]);
         if (cancelled) return;
         setActiveRuns(runs);
         setAgentsRunning(runs.length);
         setRunners(nextRunners);
         setAgents(nextAgents);
+        setProjects(nextProjects);
+        const currentId = projectIdRef.current;
+        const updated = currentId ? nextProjects.find((item) => item.id === currentId) : null;
+        if (updated) {
+          setProject(updated);
+        } else if (currentId) {
+          const fallback = nextProjects[0] ?? null;
+          setProject(fallback);
+          setSelection({ type: "board" });
+          if (fallback) {
+            localStorage.setItem("viocode.projectId", fallback.id);
+            await refreshRooms(fallback.id);
+          } else {
+            localStorage.removeItem("viocode.projectId");
+            setChannels([]);
+            setCardRooms([]);
+          }
+        } else if (!currentId && nextProjects[0]) {
+          setProject(nextProjects[0]);
+          localStorage.setItem("viocode.projectId", nextProjects[0].id);
+          await refreshRooms(nextProjects[0].id);
+        }
       } catch {
         if (!cancelled) {
           setActiveRuns([]);
@@ -156,7 +181,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [session]);
+  }, [refreshRooms, session]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -252,6 +277,31 @@ export function App() {
     const updated = await api<Project>(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ groupId }) });
     setProjects((rows) => rows.map((row) => (row.id === updated.id ? updated : row)));
     setProject((current) => (current?.id === updated.id ? updated : current));
+  }
+
+  async function renameProject(projectId: string, name: string) {
+    const updated = await api<Project>(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ name }) });
+    setProjects((rows) => rows.map((row) => (row.id === updated.id ? updated : row)));
+    setProject((current) => (current?.id === updated.id ? updated : current));
+  }
+
+  async function deleteProject(projectId: string) {
+    await api(`/api/projects/${projectId}`, { method: "DELETE" });
+    const remaining = projects.filter((item) => item.id !== projectId);
+    setProjects(remaining);
+    if (project?.id === projectId) {
+      const next = remaining[0] ?? null;
+      setProject(next);
+      setSelection({ type: "board" });
+      if (next) {
+        localStorage.setItem("viocode.projectId", next.id);
+        await refreshRooms(next.id);
+      } else {
+        localStorage.removeItem("viocode.projectId");
+        setChannels([]);
+        setCardRooms([]);
+      }
+    }
   }
 
   async function createRoom(kind: "channel" | "dm", title: string, workingDir?: string) {
@@ -411,6 +461,9 @@ export function App() {
             onRenameGroup={renameGroup}
             onDeleteGroup={deleteGroup}
             onMoveProject={moveProject}
+            onRenameProject={renameProject}
+            onDeleteProject={deleteProject}
+            canDeleteBoards={isOrgAdminRole(organization?.role)}
             onLogout={() => void logout()}
             onLogin={() => setNeedsLogin(true)}
             onSearch={() => setSearchOpen(true)}
@@ -504,8 +557,8 @@ export function App() {
                 }}
               />
             ) : null}
-            {selection.type === "agents" ? <AgentsView project={project} canManage={organization?.role === "owner" || organization?.role === "admin"} /> : null}
-            {selection.type === "collective" ? <CollectiveView canManage={organization?.role === "owner" || organization?.role === "admin"} /> : null}
+            {selection.type === "agents" ? <AgentsView project={project} canManage={isOrgAdminRole(organization?.role)} /> : null}
+            {selection.type === "collective" ? <CollectiveView canManage={isOrgAdminRole(organization?.role)} /> : null}
             {selection.type === "settings" ? (
               <SettingsView
                 project={project}
@@ -525,10 +578,12 @@ export function App() {
               <BoardSettingsView
                 project={project}
                 hosted={Boolean(session.hosted)}
+                canDelete={isOrgAdminRole(organization?.role)}
                 onProject={(next) => {
                   setProject(next);
                   setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
                 }}
+                onDeleted={(projectId) => deleteProject(projectId)}
                 onBack={() => setSelection({ type: "board" })}
               />
             ) : null}

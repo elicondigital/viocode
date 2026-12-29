@@ -172,6 +172,7 @@ async function runAdapter(
   });
   const effectiveRepo = remoteRunner ? runnerRepo : localRepo;
   if (options.hosted && isLocalCliAdapter(adapterId) && !remoteRunner) {
+    if (!(await options.store.getRoom(options.room.id))) return;
     const detail =
       "No runner is connected for this account. Start viocode-runner on your machine and connect it to this workspace. Hosted mode does not run CLI agents on the server.";
     await options.store.updateAgentRun(run.id, { status: "failed", output: detail });
@@ -296,6 +297,7 @@ async function runAdapter(
     const result = dispatched ?? local;
     if (!result) throw new Error("Agent run produced no result.");
     result.output = redactSecretValues(result.output, secretValuesFromEnv(env));
+    if (!(await options.store.getRoom(options.room.id))) return;
 
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
@@ -461,6 +463,8 @@ async function runAdapter(
       event: { type: "done", status },
     });
   } catch (error) {
+    if (!(await options.store.getRoom(options.room.id))) return;
+    if (!(await options.store.getAgentRun(run.id))) return;
     const detail = error instanceof Error ? error.message : "Agent failed.";
     await options.store.updateAgentRun(run.id, { status: "failed", output: detail });
     const message = await options.store.addMessage({
@@ -543,6 +547,7 @@ async function failRun(
   adapter: { id: string; label: string },
   detail: string,
 ): Promise<void> {
+  if (!(await options.store.getRoom(options.room.id))) return;
   await options.store.updateAgentRun(runId, { status: "failed", output: detail });
   const message = await options.store.addMessage({
     roomId: options.room.id,

@@ -207,6 +207,8 @@ The original board, room, and review routes remain. New routes include:
 | POST | `/api/agent-profiles/:id/memories/search` | Semantic search |
 | GET, POST | `/api/project-groups` | List and create organization project groups |
 | PATCH, DELETE | `/api/project-groups/:id` | Rename or delete a group. Delete keeps the projects and ungroups them |
+| PATCH | `/api/projects/:id` | Rename a board or change other shared board fields. Any workspace member can rename |
+| DELETE | `/api/projects/:id` | Delete a board. Owners and admins only. Removes board rows and cancels running agent runs. Does not touch the repository, worktrees, branches, remotes, or private DMs |
 | POST | `/api/projects/:id/attach-repo` | Attach a local git checkout |
 | GET, POST | `/api/cards/:id/comments` | Inline review comments |
 | POST | `/api/auth/register`, `/login`, `/logout`, `/tokens` | Accounts, cookie sessions, runner Bearer tokens |
@@ -236,7 +238,7 @@ The web client is a browser app. Settings is split into three areas.
 
 - Personal settings are available to every signed-in user. They cover profile name and handle, creating or joining an organization, the browser control plane URL, the user's own runners, CLI detection, and the install, allow-folder, and uninstall commands. The sidebar runner card opens this runner section.
 - Organization settings are admin only. They cover members and invites, promote, demote, and remove, shared API keys and provider credentials, embedding settings, and a pointer to agent administration. The server rejects mutating organization endpoints for members and does not return provider secrets or agent env vars to members. Members can still list and use agents. The last owner or admin cannot be removed or demoted. A personal workspace keeps its sole user as admin.
-- Board settings open from the board and are labeled with that board's name. They cover the current user's folder, workflow, GitHub or Bitbucket, Jira, and agent roles. Existing board edit permissions stay in place: any member of the workspace can change shared board settings, and every member can set their own folder.
+- Board settings open from the board and are labeled with that board's name. They cover the board name, the current user's folder, workflow, GitHub or Bitbucket, Jira, and agent roles. Existing board edit permissions stay in place: any member of the workspace can change shared board settings, including the name, and every member can set their own folder. Owners and admins can delete the board from Board settings or the sidebar project menu. The project menu is available even when the workspace has no groups.
 
 Deep links `#/settings`, `#/settings/personal`, `#/settings/runners`, `#/settings/organization`, and `#/settings/board` open the matching area.
 

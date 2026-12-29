@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { unlink } from "node:fs/promises";
 import path from "node:path";
 import type { Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -1022,6 +1023,20 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const patch = hosted ? { ...parsed.data, repoRoot: undefined } : parsed.data;
     const updated = Object.keys(patch).length > 0 ? await store.updateProject(project.id, patch) : project;
     return c.json(await presentProject(store, updated, c.get("user").id, hosted));
+  });
+
+  app.delete("/api/projects/:projectId", async (c) => {
+    const denied = requireOrgAdmin(c, "Only owners and admins can delete a board.");
+    if (denied) return denied;
+    const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
+    if (!project) return missing(c, "Project not found.");
+    await store.cancelRunningRunsForProject(project.id);
+    const attachmentPaths = await store.listProjectAttachmentPaths(project.id);
+    await store.deleteProject(project.id);
+    for (const storagePath of attachmentPaths) {
+      await unlink(storagePath).catch(() => undefined);
+    }
+    return c.json({ ok: true });
   });
 
   app.post("/api/projects/:projectId/attach-repo", async (c) => {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { deleteBoardConfirmMessage } from "../board-actions";
 import {
   api,
   type AgentProfile,
@@ -15,12 +16,16 @@ const ROLE_SUGGESTIONS = ["Coder", "DevOps", "Sysadmin", "Reviewer", "Architect"
 export function BoardSettingsView({
   project,
   hosted = false,
+  canDelete = false,
   onProject,
+  onDeleted,
   onBack,
 }: {
   project: Project | null;
   hosted?: boolean;
+  canDelete?: boolean;
   onProject: (project: Project) => void;
+  onDeleted?: (projectId: string) => void;
   onBack: () => void;
 }) {
   const [repoPath, setRepoPath] = useState(project?.localPath ?? project?.repoRoot ?? "");
@@ -57,6 +62,7 @@ export function BoardSettingsView({
     mappingDone: "Done",
   });
   const [jiraPreview, setJiraPreview] = useState<string | null>(null);
+  const [boardName, setBoardName] = useState(project?.name ?? "");
 
   async function load() {
     if (!project) return;
@@ -74,6 +80,7 @@ export function BoardSettingsView({
     setAgents(nextAgents);
     setRoles(nextRoles);
     setRepoPath(project.localPath ?? project.repoRoot ?? "");
+    setBoardName(project.name);
     if (nextGit) {
       setGit({
         provider: nextGit.provider,
@@ -158,6 +165,40 @@ export function BoardSettingsView({
         {error ? <p className="mt-2 text-sm text-deny">{error}</p> : null}
         {notice ? <p className="mt-2 text-sm text-ok">{notice}</p> : null}
         <div className="mt-6 max-w-2xl space-y-6">
+          <section className="rounded border border-line bg-panel p-4">
+            <h2 className="text-sm font-medium">Board name</h2>
+            <p className="mt-1 text-xs text-muted">Rename this board. The new name shows in the sidebar, board, and search.</p>
+            <form
+              className="mt-3 flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const next = boardName.trim();
+                if (!next) return;
+                void api<Project>(`/api/projects/${project.id}`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ name: next }),
+                })
+                  .then((updated) => {
+                    setError(null);
+                    setBoardName(updated.name);
+                    onProject(updated);
+                    setNotice("Board renamed.");
+                  })
+                  .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not rename the board"));
+              }}
+            >
+              <input
+                value={boardName}
+                onChange={(event) => setBoardName(event.target.value)}
+                className="min-w-0 flex-1 rounded border border-line bg-ink px-3 py-2 text-sm"
+                aria-label="Board name"
+              />
+              <button type="submit" className="rounded border border-signal px-3 py-2 text-sm text-signal">
+                Rename
+              </button>
+            </form>
+          </section>
+
           <section className="rounded border border-line bg-panel p-4">
             <h2 className="text-sm font-medium">Your folder on this computer</h2>
             <p className="mt-1 text-xs text-muted">
@@ -445,6 +486,28 @@ export function BoardSettingsView({
               {agents.length === 0 ? <p className="text-sm text-muted">No agents in this workspace yet.</p> : null}
             </div>
           </section>
+
+          {canDelete ? (
+            <section className="rounded border border-line bg-panel p-4">
+              <h2 className="text-sm font-medium">Delete board</h2>
+              <p className="mt-1 text-xs text-muted">
+                Deleting {project.name} removes its cards, rooms, messages, workflow, Git and Jira settings, agent roles, approvals, and each person's saved folder.
+                Active agent runs on this board are cancelled. The code repository, worktrees, branches, and remote GitHub, Bitbucket, or Jira issues are not changed.
+              </p>
+              <button
+                type="button"
+                className="mt-3 rounded border border-deny px-3 py-2 text-sm text-deny"
+                onClick={() => {
+                  if (!window.confirm(deleteBoardConfirmMessage(project.name))) return;
+                  void Promise.resolve(onDeleted ? onDeleted(project.id) : api(`/api/projects/${project.id}`, { method: "DELETE" })).catch(
+                    (reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not delete the board"),
+                  );
+                }}
+              >
+                Delete board
+              </button>
+            </section>
+          ) : null}
         </div>
       </div>
     </section>

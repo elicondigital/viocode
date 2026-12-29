@@ -291,6 +291,155 @@ export class Store {
     return project;
   }
 
+  async listProjectAttachmentPaths(projectId: string): Promise<string[]> {
+    const rooms = await this.listProjectOwnedRooms(projectId);
+    if (rooms.length === 0) return [];
+    const { messageAttachments } = this.t();
+    const rows = await many<typeof messageAttachments.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(messageAttachments)
+        .where(inArray(messageAttachments.roomId, rooms.map((room) => room.id))),
+    );
+    return rows.map((row) => row.storagePath);
+  }
+
+  async cancelRunningRunsForProject(projectId: string): Promise<number> {
+    const rooms = await this.listProjectOwnedRooms(projectId);
+    if (rooms.length === 0) return 0;
+    const { agentRuns } = this.t();
+    const roomIds = rooms.map((room) => room.id);
+    const running = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(agentRuns)
+        .where(and(inArray(agentRuns.roomId, roomIds), eq(agentRuns.status, "running"))),
+    );
+    if (running.length === 0) return 0;
+    await run(
+      this.dialect,
+      this.db
+        .update(agentRuns)
+        .set({
+          status: "cancelled",
+          output: "Cancelled because the board was deleted.",
+          finishedAt: new Date(),
+        })
+        .where(and(inArray(agentRuns.roomId, roomIds), eq(agentRuns.status, "running"))),
+    );
+    return running.length;
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    const existing = await this.getProject(id);
+    if (!existing) throw new StoreError(404, "not_found", "Project not found.");
+    const {
+      rooms,
+      messages,
+      agentRuns,
+      guardrailEvents,
+      reviewComments,
+      approvalRequests,
+      cards,
+      messageReactions,
+      savedMessages,
+      messageAttachments,
+      userRoomPaths,
+      boardColumns,
+      projectAgentRoles,
+      projectMembers,
+      projectGitIntegrations,
+      projectJiraConfigs,
+      userProjectPaths,
+      agentMemories,
+      projects,
+    } = this.t();
+    const projectRooms = await this.listProjectOwnedRooms(id);
+    const roomIds = projectRooms.map((room) => room.id);
+    const projectCards = await this.listCards(id);
+    const cardIds = projectCards.map((card) => card.id);
+
+    await this.transaction(async (tx) => {
+      if (roomIds.length > 0) {
+        const runs = await many<typeof agentRuns.$inferSelect>(
+          this.dialect,
+          tx.select().from(agentRuns).where(inArray(agentRuns.roomId, roomIds)),
+        );
+        const runIds = runs.map((row) => row.id);
+        if (runIds.length > 0) {
+          await run(this.dialect, tx.delete(guardrailEvents).where(inArray(guardrailEvents.agentRunId, runIds)));
+        }
+        const roomMessages = await many<typeof messages.$inferSelect>(
+          this.dialect,
+          tx.select().from(messages).where(inArray(messages.roomId, roomIds)),
+        );
+        const messageIds = roomMessages.map((row) => row.id);
+        if (messageIds.length > 0) {
+          await run(this.dialect, tx.delete(messageReactions).where(inArray(messageReactions.messageId, messageIds)));
+          await run(this.dialect, tx.delete(savedMessages).where(inArray(savedMessages.messageId, messageIds)));
+        }
+        await run(this.dialect, tx.delete(savedMessages).where(inArray(savedMessages.roomId, roomIds)));
+        await run(this.dialect, tx.delete(messageAttachments).where(inArray(messageAttachments.roomId, roomIds)));
+        await run(this.dialect, tx.delete(reviewComments).where(inArray(reviewComments.roomId, roomIds)));
+        await run(this.dialect, tx.delete(approvalRequests).where(inArray(approvalRequests.roomId, roomIds)));
+        await run(this.dialect, tx.delete(userRoomPaths).where(inArray(userRoomPaths.roomId, roomIds)));
+        await run(this.dialect, tx.delete(messages).where(inArray(messages.roomId, roomIds)));
+        await run(this.dialect, tx.delete(agentRuns).where(inArray(agentRuns.roomId, roomIds)));
+        await run(
+          this.dialect,
+          tx
+            .update(agentMemories)
+            .set({ sourceRoomId: null, updatedAt: new Date() })
+            .where(inArray(agentMemories.sourceRoomId, roomIds)),
+        );
+      }
+      if (cardIds.length > 0) {
+        await run(this.dialect, tx.delete(reviewComments).where(inArray(reviewComments.cardId, cardIds)));
+        await run(this.dialect, tx.delete(approvalRequests).where(inArray(approvalRequests.cardId, cardIds)));
+        await run(
+          this.dialect,
+          tx
+            .update(agentMemories)
+            .set({ sourceCardId: null, updatedAt: new Date() })
+            .where(inArray(agentMemories.sourceCardId, cardIds)),
+        );
+      }
+      await run(this.dialect, tx.delete(approvalRequests).where(eq(approvalRequests.projectId, id)));
+      if (roomIds.length > 0) {
+        await run(this.dialect, tx.update(rooms).set({ cardId: null }).where(inArray(rooms.id, roomIds)));
+      }
+      await run(this.dialect, tx.delete(cards).where(eq(cards.projectId, id)));
+      if (roomIds.length > 0) {
+        await run(this.dialect, tx.delete(rooms).where(inArray(rooms.id, roomIds)));
+      }
+      await run(
+        this.dialect,
+        tx
+          .update(agentMemories)
+          .set({ projectId: null, updatedAt: new Date() })
+          .where(eq(agentMemories.projectId, id)),
+      );
+      await run(this.dialect, tx.delete(boardColumns).where(eq(boardColumns.projectId, id)));
+      await run(this.dialect, tx.delete(projectAgentRoles).where(eq(projectAgentRoles.projectId, id)));
+      await run(this.dialect, tx.delete(projectMembers).where(eq(projectMembers.projectId, id)));
+      await run(this.dialect, tx.delete(projectGitIntegrations).where(eq(projectGitIntegrations.projectId, id)));
+      await run(this.dialect, tx.delete(projectJiraConfigs).where(eq(projectJiraConfigs.projectId, id)));
+      await run(this.dialect, tx.delete(userProjectPaths).where(eq(userProjectPaths.projectId, id)));
+      await run(this.dialect, tx.delete(projects).where(eq(projects.id, id)));
+    });
+  }
+
+  private async listProjectOwnedRooms(projectId: string): Promise<Room[]> {
+    const { rooms } = this.t();
+    const rows = await many<typeof rooms.$inferSelect>(
+      this.dialect,
+      this.db.select().from(rooms).where(eq(rooms.projectId, projectId)),
+    );
+    return rows.map((row) => this.toRoom(row)).filter((room) => room.kind !== "dm");
+  }
+
   async listProjectGroups(organizationId: string): Promise<ProjectGroup[]> {
     const { projectGroups } = this.t();
     const rows = await many<typeof projectGroups.$inferSelect>(
