@@ -435,6 +435,8 @@ export const approvalRequests = sqliteTable(
     decidedBy: text("decided_by"),
     decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
     detail: text("detail").notNull().default(""),
+    branchName: text("branch_name"),
+    diffFingerprint: text("diff_fingerprint"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },

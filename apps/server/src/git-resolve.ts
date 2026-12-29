@@ -1,5 +1,6 @@
 import {
   createGitProvider,
+  parseGitRemote,
   type GitProvider,
   type GitProviderId,
   type Project,
@@ -16,6 +17,62 @@ export interface ResolvedGit {
   repo: string;
   baseUrl: string | null;
   defaultBaseBranch: string;
+}
+
+export interface ShipGitContext {
+  providerId: GitProviderId | null;
+  token: string;
+  username: string | null;
+  owner: string | null;
+  repo: string | null;
+  baseUrl: string | null;
+  defaultBaseBranch: string;
+  provider: GitProvider | null;
+}
+
+export async function resolveShipGit(options: {
+  store: Store;
+  secretBox: SecretBox;
+  project: Project;
+  agentId?: string | null;
+  remoteUrl?: string | null;
+  fetchImpl?: typeof fetch;
+  allowEnvFallback?: boolean;
+}): Promise<ShipGitContext> {
+  const integration = await options.store.getGitIntegration(options.project.id);
+  const allowEnvFallback = options.allowEnvFallback !== false;
+  const parsed = options.remoteUrl ? parseGitRemote(options.remoteUrl) : null;
+  const providerId = integration?.provider ?? options.project.gitProvider ?? parsed?.provider ?? (allowEnvFallback ? envProvider() : null);
+  let token = "";
+  if (options.agentId) {
+    const envVars = await options.store.listEnvVars(options.agentId);
+    const wanted =
+      providerId === "bitbucket-cloud" || providerId === "bitbucket-server"
+        ? ["BITBUCKET_TOKEN", "BITBUCKET_SERVER_TOKEN"]
+        : ["GITHUB_TOKEN", "GH_TOKEN", "BITBUCKET_TOKEN", "BITBUCKET_SERVER_TOKEN"];
+    for (const row of envVars) {
+      if (wanted.includes(row.key) && row.encryptedValue) {
+        token = decryptSecret(row.encryptedValue, options.secretBox.key);
+        break;
+      }
+    }
+  }
+  if (!token && integration?.encryptedToken) {
+    token = decryptSecret(integration.encryptedToken, options.secretBox.key);
+  }
+  if (!token && allowEnvFallback) {
+    token = envToken(providerId) ?? "";
+  }
+  const owner = integration?.owner ?? parsed?.owner ?? (allowEnvFallback && providerId ? envOwner(providerId) : null);
+  const repo = integration?.repo ?? parsed?.repo ?? (allowEnvFallback && providerId ? envRepo(providerId) : null);
+  const baseUrl = integration?.baseUrl ?? (allowEnvFallback && providerId ? envBase(providerId) : null);
+  const username = integration?.username ?? (allowEnvFallback ? process.env.BITBUCKET_USERNAME ?? null : null);
+  const defaultBaseBranch = integration?.defaultBaseBranch ?? "main";
+  const provider =
+    providerId && token && owner && repo
+      ? createGitProvider(providerConfig(providerId, owner, repo, token, username, baseUrl), options.fetchImpl)
+      : null;
+  return { providerId, token, username, owner, repo, baseUrl, defaultBaseBranch, provider };
 }
 
 export async function resolveGitProvider(options: {
@@ -101,6 +158,20 @@ function envBase(id: GitProviderId): string | null {
   if (id === "github") return process.env.GITHUB_API_BASE_URL ?? null;
   if (id === "bitbucket-cloud") return process.env.BITBUCKET_API_BASE_URL ?? null;
   return process.env.BITBUCKET_SERVER_BASE_URL ?? null;
+}
+
+function envProvider(): GitProviderId | null {
+  if (process.env.GITHUB_TOKEN) return "github";
+  if (process.env.BITBUCKET_TOKEN) return "bitbucket-cloud";
+  if (process.env.BITBUCKET_SERVER_TOKEN) return "bitbucket-server";
+  return null;
+}
+
+function envToken(id: GitProviderId | null): string | null {
+  if (id === "github") return process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? null;
+  if (id === "bitbucket-cloud") return process.env.BITBUCKET_TOKEN ?? null;
+  if (id === "bitbucket-server") return process.env.BITBUCKET_SERVER_TOKEN ?? null;
+  return process.env.GITHUB_TOKEN ?? process.env.BITBUCKET_TOKEN ?? process.env.BITBUCKET_SERVER_TOKEN ?? null;
 }
 
 function envFallback(project: Project, fetchImpl?: typeof fetch): ResolvedGit | null {

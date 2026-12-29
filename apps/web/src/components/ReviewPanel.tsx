@@ -109,6 +109,7 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = review.approval?.status === "pending";
+  const canStart = !pending && review.source === "worktree" && review.files.length > 0 && !review.canPush;
   const allowed = review.guardrails.events.filter((event) => event.decision === "allow").length;
   const denied = review.guardrails.events.filter((event) => event.decision === "deny").length;
   const passed = review.checks.filter((check) => check.conclusion === "success" || check.status === "completed").length;
@@ -156,7 +157,7 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
             </span>
           </>
         ) : null}
-        {pending ? (
+        {pending || canStart ? (
           <>
             <i>·</i>
             <span style={{ color: "#ffb020" }}>Push held for approval</span>
@@ -178,14 +179,16 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
       ) : null}
       <div className="approvalbottom">
         <div className="approvalnote">
-          <b>{pending ? "Ready for your review" : review.approval?.status === "approved" ? "Push approved" : "Review the diff"}</b>
-          <span>{pending ? "Nothing is pushed until you approve." : "Inline comments stay attached to the selected line."}</span>
+          <b>{pending || canStart ? "Ready for your review" : review.approval?.status === "approved" ? "Push approved" : "Review the diff"}</b>
+          <span>{pending || canStart ? "Nothing is pushed until you approve." : "Inline comments stay attached to the selected line."}</span>
         </div>
-        {pending ? (
+        {pending || canStart ? (
           <>
-            <button type="button" disabled={busy} onClick={() => void decide("reject")} className="btn reject">
-              Reject
-            </button>
+            {pending ? (
+              <button type="button" disabled={busy} onClick={() => void decide("reject")} className="btn reject">
+                Reject
+              </button>
+            ) : null}
             <button type="button" disabled={busy} onClick={() => void decide("approve")} className="btn primary approve">
               <Icon name="pr" />
               Approve Push & Open PR

@@ -6,6 +6,7 @@ import { allowedFoldersFromConfig, loadRunnerConfig, permissionLevelFromConfig }
 import { detectClis } from "./detect.js";
 import { discoverGitRepos } from "./discover.js";
 import { executeDiff, executeInspect, executeJob } from "./execute.js";
+import { executePush } from "./push.js";
 import { createRunnerRuntime, reloadAllowedFolders, reloadPermissionMax, type RunnerRuntime } from "./runtime.js";
 import { runnerSocketUrl } from "./url.js";
 
@@ -174,5 +175,9 @@ async function handleMessage(
   }
   if (parsed.type === "runner:inspect") {
     executeInspect(parsed, runtime, send);
+    return;
+  }
+  if (parsed.type === "runner:push") {
+    await executePush(parsed, runtime, send);
   }
 }

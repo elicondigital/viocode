@@ -137,6 +137,6 @@ The runner uses `wss://` when the server URL is `https://`. After install, the p
 
 ## Remaining operational notes
 
-- Hosted push and pull request creation from the control plane is blocked. Worktrees live on the user runner. A later runner push command can complete that path.
+- Hosted push and pull request creation still does not run git on the control plane. After a person approves on the card, the approving user's connected runner commits leftover worktree changes, pushes the card branch, and the control plane opens or updates the pull request.
 - Rate limits are in memory on the single app process. That matches the single VPS layout.
 - Keep the VPS firewall closed except for 22 and the proxy ports, or only 22 if another host terminates TLS.

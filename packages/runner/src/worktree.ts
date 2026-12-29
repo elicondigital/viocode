@@ -53,9 +53,33 @@ export async function changedFiles(worktreePath: string): Promise<string[]> {
   return files;
 }
 
+export async function reviewBase(worktreePath: string): Promise<string | null> {
+  for (const ref of ["origin/HEAD", "origin/main", "main", "origin/master", "master"]) {
+    try {
+      const { stdout } = await exec("git", ["merge-base", "HEAD", ref], { cwd: worktreePath });
+      if (stdout.trim()) return stdout.trim();
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return null;
+}
+
+export async function commitsAhead(worktreePath: string): Promise<number> {
+  const base = await reviewBase(worktreePath);
+  if (!base) return 0;
+  try {
+    const { stdout } = await exec("git", ["rev-list", "--count", `${base}..HEAD`], { cwd: worktreePath });
+    return Number(stdout.trim()) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function unifiedDiff(worktreePath: string): Promise<{ files: ReviewFile[]; unified: string }> {
   await exec("git", ["add", "-N", "."], { cwd: worktreePath }).catch(() => undefined);
-  const { stdout } = await exec("git", ["diff", "HEAD"], { cwd: worktreePath, maxBuffer: 8_000_000 });
+  const base = await reviewBase(worktreePath);
+  const { stdout } = await exec("git", ["diff", base ?? "HEAD"], { cwd: worktreePath, maxBuffer: 8_000_000 });
   let unified = stdout;
   const untracked = await untrackedFiles(worktreePath);
   for (const file of untracked) {

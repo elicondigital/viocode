@@ -14,6 +14,7 @@ import {
   type PermissionLevel,
 } from "./permissions.js";
 import { defaultCliToolsDir, installCliTools } from "./cli-tools.js";
+import { applyHostScopedGitCredentials } from "./git-push.js";
 
 export interface PreparedCliJob {
   args: string[];
@@ -88,39 +89,4 @@ export function prepareCliJob(options: {
     level,
     toolsDir,
   };
-}
-
-function applyHostScopedGitCredentials(env: NodeJS.ProcessEnv, toolsDir: string): void {
-  const helper = `!${path.join(toolsDir, "viocode-git-credential")}`;
-  const entries: Array<[string, string]> = [];
-  if (env.GITHUB_TOKEN || env.GH_TOKEN) {
-    entries.push(["credential.https://github.com.helper", helper]);
-  }
-  if (env.BITBUCKET_TOKEN) {
-    entries.push(["credential.https://bitbucket.org.helper", helper]);
-  }
-  const serverHost = bitbucketServerHost(env.BITBUCKET_SERVER_BASE_URL);
-  if (env.BITBUCKET_SERVER_TOKEN && serverHost) {
-    entries.push([`credential.https://${serverHost}.helper`, helper]);
-  }
-  if (entries.length === 0) {
-    delete env.GIT_CONFIG_COUNT;
-    return;
-  }
-  env.GIT_CONFIG_COUNT = String(entries.length);
-  entries.forEach(([key, value], index) => {
-    env[`GIT_CONFIG_KEY_${index}`] = key;
-    env[`GIT_CONFIG_VALUE_${index}`] = value;
-  });
-}
-
-function bitbucketServerHost(baseUrl: string | undefined): string | null {
-  if (!baseUrl) return null;
-  try {
-    const url = new URL(baseUrl);
-    if (url.protocol !== "https:") return null;
-    return url.hostname || null;
-  } catch {
-    return null;
-  }
 }

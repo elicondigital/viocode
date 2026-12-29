@@ -787,6 +787,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS project_groups_org_name ON project_groups(orga
 CREATE INDEX IF NOT EXISTS projects_group ON projects(group_id);
 `;
 
+const APPROVAL_PUSH_BINDING_SQL = `
+ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS branch_name TEXT;
+ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS diff_fingerprint TEXT;
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -798,6 +803,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "008_private_dms": PRIVATE_DMS_SQL,
   "009_org_admins": ORG_ADMINS_SQL,
   "010_project_groups": PROJECT_GROUPS_SQL,
+  "011_approval_push_binding": APPROVAL_PUSH_BINDING_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

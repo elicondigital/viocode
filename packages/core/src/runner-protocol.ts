@@ -13,7 +13,8 @@ export interface RunnerCliDetection {
   git: boolean;
 }
 
-export const RUNNER_PROTOCOL_VERSION = 3;
+export const RUNNER_PROTOCOL_VERSION = 4;
+export const RUNNER_PUSH_PROTOCOL_VERSION = 4;
 
 export interface RunnerPathInspection {
   path: string;
@@ -85,6 +86,18 @@ export type RunnerClientMessage =
       changedFiles?: string[];
       worktreePath?: string | null;
       message?: string;
+    }
+  | {
+      type: "runner:push-result";
+      requestId: string;
+      ok: boolean;
+      branchName?: string;
+      headSha?: string;
+      committed?: boolean;
+      usedExistingCredentials?: boolean;
+      remoteUrl?: string;
+      message?: string;
+      code?: string;
     };
 
 export type RunnerServerMessage =
@@ -120,6 +133,19 @@ export type RunnerServerMessage =
       type: "runner:inspect";
       requestId: string;
       path?: string | null;
+    }
+  | {
+      type: "runner:push";
+      requestId: string;
+      cardId: string;
+      repoPath: string;
+      branchName: string;
+      worktreePath: string;
+      remoteUrl: string;
+      defaultBaseBranch: string;
+      commitMessage: string;
+      diffFingerprint?: string | null;
+      env?: Record<string, string>;
     };
 
 export function cliCommandForAdapter(adapterId: string): RunnerJobCommand | null {

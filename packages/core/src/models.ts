@@ -481,6 +481,8 @@ export interface ApprovalRequest {
   decidedBy: string | null;
   decidedAt: string | null;
   detail: string;
+  branchName: string | null;
+  diffFingerprint: string | null;
   createdAt: string;
   updatedAt: string;
 }

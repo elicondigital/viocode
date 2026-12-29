@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import {
+  fingerprintDiff,
   planChecks,
   previewDiff,
   requiresApproval,
@@ -7,6 +8,7 @@ import {
   type Project,
   type ReviewPayload,
 } from "@viocode/core";
+import { ensureApprovalRequest } from "./factory.js";
 import type { SecretBox } from "./crypto.js";
 import { resolveGitProvider } from "./git-resolve.js";
 import type { Store } from "./store.js";
@@ -70,6 +72,13 @@ export async function buildReview(options: {
       try {
         const diff = await options.worktrees.diff(worktreePath);
         if (diff.files.length > 0) {
+          await ensureApprovalRequest({
+            store: options.store,
+            cardId: card.id,
+            policy: options.policy,
+            diffFingerprint: fingerprintDiff(diff.unified),
+          });
+          const approval = (await options.store.getPendingApproval(card.id)) ?? (await options.store.getLatestApproval(card.id));
           return {
             source: "worktree",
             note: `Diff loaded from the card worktree at ${card.worktreePath}.`,
@@ -83,6 +92,8 @@ export async function buildReview(options: {
               : null,
             files: diff.files,
             ...extras,
+            approval,
+            canPush: !needsApproval || approval?.status === "approved",
           };
         }
       } catch {
@@ -102,6 +113,13 @@ export async function buildReview(options: {
         userId: options.userId,
       });
       if (remote && remote.files.length > 0) {
+        await ensureApprovalRequest({
+          store: options.store,
+          cardId: card.id,
+          policy: options.policy,
+          diffFingerprint: fingerprintDiff(remote.unified),
+        });
+        const approval = (await options.store.getPendingApproval(card.id)) ?? (await options.store.getLatestApproval(card.id));
         return {
           source: "worktree",
           note: `Diff loaded from a connected local runner for ${card.worktreePath}.`,
@@ -115,6 +133,8 @@ export async function buildReview(options: {
             : null,
           files: remote.files,
           ...extras,
+          approval,
+          canPush: !needsApproval || approval?.status === "approved",
         };
       }
     } catch {

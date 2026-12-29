@@ -976,7 +976,13 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "007_user_local_paths") migrateUserLocalPaths(sqlite);
   else if (id === "008_private_dms") migratePrivateDms(sqlite);
   else if (id === "009_org_admins") ensureOrgAdmins(sqlite);
-  else migrateProjectGroups(sqlite);
+  else if (id === "010_project_groups") migrateProjectGroups(sqlite);
+  else bindApprovalPush(sqlite);
+}
+
+function bindApprovalPush(sqlite: Database.Database): void {
+  ensureColumn(sqlite, "approval_requests", "branch_name", "ALTER TABLE approval_requests ADD COLUMN branch_name TEXT");
+  ensureColumn(sqlite, "approval_requests", "diff_fingerprint", "ALTER TABLE approval_requests ADD COLUMN diff_fingerprint TEXT");
 }
 
 export function migrate(sqlite: Database.Database): void {
