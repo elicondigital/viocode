@@ -10,6 +10,7 @@ import {
   type Room,
   type UserAccount,
 } from "../api";
+import { deleteBoardConfirmMessage } from "../board-actions";
 import { groupProjects, readCollapsedGroupIds, writeCollapsedGroupIds } from "../project-groups";
 import { AgentAvatar } from "./AgentAvatar";
 import { Icon } from "./icons";
@@ -53,6 +54,9 @@ interface SidebarProps {
   onRenameGroup: (groupId: string, name: string) => Promise<void>;
   onDeleteGroup: (groupId: string) => Promise<void>;
   onMoveProject: (projectId: string, groupId: string | null) => Promise<void>;
+  onRenameProject: (projectId: string, name: string) => Promise<void>;
+  onDeleteProject: (projectId: string) => Promise<void>;
+  canDeleteBoards?: boolean;
   onLogout: () => void;
   onLogin: () => void;
   onSearch: () => void;
@@ -86,6 +90,9 @@ export function Sidebar({
   onRenameGroup,
   onDeleteGroup,
   onMoveProject,
+  onRenameProject,
+  onDeleteProject,
+  canDeleteBoards = false,
   onLogout,
   onLogin,
   onSearch,
@@ -97,6 +104,7 @@ export function Sidebar({
   const [groupForm, setGroupForm] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<string[]>([]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [menu, setMenu] = useState<
     | { kind: "project"; project: Project }
     | { kind: "group"; group: ProjectGroup }
@@ -153,26 +161,17 @@ export function Sidebar({
 
   function renderProject(item: Project) {
     const color = colorById.get(item.id) ?? PROJECT_COLORS[0]!;
-    if (groups.length === 0) {
+    if (renamingProjectId === item.id) {
       return (
-        <button
+        <GroupForm
           key={item.id}
-          type="button"
-          className={`nav project ${project?.id === item.id ? "selected" : ""}`}
-          onClick={() => onSelectProject(item.id)}
-        >
-          <span className="pdot">
-            <i style={{ background: color }} />
-          </span>
-          <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-            {item.name}
-          </span>
-          {project?.id === item.id ? (
-            <span className="end">
-              <Icon name="check" size={12} style={{ color: "#d6ff4a" }} />
-            </span>
-          ) : null}
-        </button>
+          initial={item.name}
+          submitLabel="Rename"
+          placeholder="Board name"
+          ariaLabel="Board name"
+          onCreate={(name) => onRenameProject(item.id, name)}
+          onDone={() => setRenamingProjectId(null)}
+        />
       );
     }
     return (
@@ -182,7 +181,7 @@ export function Sidebar({
         color={color}
         selected={project?.id === item.id}
         onSelect={() => onSelectProject(item.id)}
-        onMove={() => setMenu({ kind: "project", project: item })}
+        onMenu={() => setMenu({ kind: "project", project: item })}
       />
     );
   }
@@ -440,36 +439,68 @@ export function Sidebar({
           <div
             className="palette"
             role="dialog"
-            aria-label={menu.kind === "project" ? `Move ${menu.project.name}` : `Group ${menu.group.name}`}
+            aria-label={menu.kind === "project" ? `Board actions for ${menu.project.name}` : `Group ${menu.group.name}`}
             onClick={(event) => event.stopPropagation()}
           >
             {menu.kind === "project" ? (
               <>
                 <p className="muted" style={{ padding: "12px 14px 6px" }}>
-                  Move {menu.project.name}
+                  {menu.project.name}
                 </p>
                 <button
                   type="button"
                   autoFocus
-                  className={!menu.project.groupId ? "active" : ""}
                   onClick={() => {
-                    void onMoveProject(menu.project.id, null).then(() => setMenu(null));
+                    setRenamingProjectId(menu.project.id);
+                    setMenu(null);
                   }}
                 >
-                  Ungrouped
+                  Rename
                 </button>
-                {groups.map((group) => (
+                {groups.length > 0 ? (
+                  <>
+                    <p className="muted" style={{ padding: "12px 14px 6px" }}>
+                      Move to group
+                    </p>
+                    <button
+                      type="button"
+                      className={!menu.project.groupId ? "active" : ""}
+                      onClick={() => {
+                        void onMoveProject(menu.project.id, null).then(() => setMenu(null));
+                      }}
+                    >
+                      Ungrouped
+                    </button>
+                    {groups.map((group) => (
+                      <button
+                        key={group.id}
+                        type="button"
+                        className={menu.project.groupId === group.id ? "active" : ""}
+                        onClick={() => {
+                          void onMoveProject(menu.project.id, group.id).then(() => setMenu(null));
+                        }}
+                      >
+                        {group.name}
+                      </button>
+                    ))}
+                  </>
+                ) : null}
+                {canDeleteBoards ? (
                   <button
-                    key={group.id}
                     type="button"
-                    className={menu.project.groupId === group.id ? "active" : ""}
                     onClick={() => {
-                      void onMoveProject(menu.project.id, group.id).then(() => setMenu(null));
+                      if (window.confirm(deleteBoardConfirmMessage(menu.project.name))) {
+                        void onDeleteProject(menu.project.id)
+                          .then(() => setMenu(null))
+                          .catch((reason: unknown) => {
+                            window.alert(reason instanceof Error ? reason.message : "Could not delete the board");
+                          });
+                      }
                     }}
                   >
-                    {group.name}
+                    Delete
                   </button>
-                ))}
+                ) : null}
               </>
             ) : (
               <>
@@ -510,13 +541,13 @@ function ProjectNav({
   color,
   selected,
   onSelect,
-  onMove,
+  onMenu,
 }: {
   project: Project;
   color: string;
   selected: boolean;
   onSelect: () => void;
-  onMove: () => void;
+  onMenu: () => void;
 }) {
   return (
     <div className={`nav project ${selected ? "selected" : ""}`}>
@@ -533,7 +564,7 @@ function ProjectNav({
           </span>
         ) : null}
       </button>
-      <button type="button" className="icon-btn" aria-label={`Move ${project.name}`} onClick={onMove}>
+      <button type="button" className="icon-btn" aria-label={`Board actions for ${project.name}`} onClick={onMenu}>
         <Icon name="more" size={14} />
       </button>
     </div>
@@ -605,11 +636,15 @@ function matchDmAgent(title: string, agents: AgentProfile[]): AgentProfile | nul
 function GroupForm({
   initial = "",
   submitLabel = "Create",
+  placeholder = "Group name",
+  ariaLabel = "Group name",
   onCreate,
   onDone,
 }: {
   initial?: string;
   submitLabel?: string;
+  placeholder?: string;
+  ariaLabel?: string;
   onCreate: (name: string) => Promise<void>;
   onDone: () => void;
 }) {
@@ -624,15 +659,15 @@ function GroupForm({
         if (!next) return;
         void onCreate(next)
           .then(onDone)
-          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the group"));
+          .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save"));
       }}
     >
       <input
         autoFocus
         value={name}
         onChange={(event) => setName(event.target.value)}
-        placeholder="Group name"
-        aria-label="Group name"
+        placeholder={placeholder}
+        aria-label={ariaLabel}
       />
       {error ? <p className="muted" style={{ color: "var(--deny)", margin: 0 }}>{error}</p> : null}
       <button type="submit" className="btn primary" style={{ height: 26 }}>
