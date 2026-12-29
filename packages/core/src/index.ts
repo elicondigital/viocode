@@ -1,5 +1,8 @@
 export * from "./agent.js";
 export * from "./checks.js";
+export * from "./cli-caps.js";
+export * from "./cli-job.js";
+export * from "./cli-tools.js";
 export * from "./diff.js";
 export * from "./git-provider.js";
 export * from "./guardrails.js";
@@ -7,6 +10,7 @@ export * from "./ids.js";
 export * from "./issue-tracker.js";
 export * from "./mentions.js";
 export * from "./models.js";
+export * from "./permissions.js";
 export * from "./review-model.js";
 export * from "./runner-protocol.js";
 export * from "./schemas.js";

@@ -313,6 +313,7 @@ chmod 644 "$INSTALL_DIR/viocode-runner.mjs"
 chmod 700 "$INSTALL_DIR/uninstall.sh"
 
 EXISTING_ALLOW=""
+EXISTING_PERMISSIONS="workspace"
 if [ -f "$CONFIG_DIR/config.json" ]; then
   EXISTING_ALLOW="$(node -e '
     const fs = require("fs");
@@ -322,6 +323,16 @@ if [ -f "$CONFIG_DIR/config.json" ]; then
       if (allow.length === 0 && typeof parsed.repo === "string" && parsed.repo.trim()) allow.push(parsed.repo.trim());
       process.stdout.write(allow.join("\n"));
     } catch {}
+  ' "$CONFIG_DIR/config.json")"
+  EXISTING_PERMISSIONS="$(node -e '
+    const fs = require("fs");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const allowed = ["read", "workspace", "full"];
+      process.stdout.write(allowed.includes(parsed.permissions) ? parsed.permissions : "workspace");
+    } catch {
+      process.stdout.write("workspace");
+    }
   ' "$CONFIG_DIR/config.json")"
 fi
 
@@ -388,6 +399,7 @@ fi
   if [ -n "$NAME" ]; then
     printf ',\n  "name": %s' "$(node -p "JSON.stringify(process.argv[1])" "$NAME")"
   fi
+  printf ',\n  "permissions": %s' "$(node -p "JSON.stringify(process.argv[1])" "$EXISTING_PERMISSIONS")"
   printf ',\n  "allow": ['
   first=1
   OLDIFS="$IFS"
@@ -544,6 +556,8 @@ for item in $ALLOW_LIST; do
 done
 IFS="$OLDIFS"
 printf '%s\n' "Add another folder later with: ~/.local/bin/viocode-runner allow /path/to/folder"
+printf '%s\n' "Permission maximum: $EXISTING_PERMISSIONS"
+printf '%s\n' "View or change it with: ~/.local/bin/viocode-runner permissions"
 printf '%s\n' "The service starts on login and restarts after crashes."
 printf '%s\n' "To uninstall later, even if the control plane is offline:"
 printf '%s\n' "  sh $INSTALL_DIR/uninstall.sh"

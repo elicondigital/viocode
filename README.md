@@ -99,7 +99,7 @@ That command downloads a self-contained runner bundle from the control plane, st
 
 One runner can serve many projects. The install command no longer pins a repository. `--allow` sets the folders the runner may use. The default is `~/Projects` when that folder already exists. The installer does not create missing folders. The server cannot make the runner work outside those folders. Paths are resolved through symlinks before the check. The installer writes `~/.local/bin/viocode-runner`. Add another folder later with `~/.local/bin/viocode-runner allow /path/to/folder`. The running runner picks up the new folder automatically.
 
-If you installed an older runner that used `--repo`, rerun the install command from Personal settings. Until you do, Viocode will not send that runner work for a folder other than the one it still reports.
+If you installed an older runner that used `--repo`, or a runner from before the permission controls, rerun the install command from Personal settings. Until you do, Viocode will not send a `--repo` runner work for a folder other than the one it still reports.
 
 The installer keeps the `PATH` of the shell that ran it, adds the directory of the Node used at install, and then appends common fallbacks such as `~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/Library/pnpm`, and Homebrew. The runner also appends those fallbacks at startup, so a user's own `PATH` order still wins.
 
@@ -182,6 +182,12 @@ Copy `.env.example` if you want to override the host, port, data directory, or p
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | Optional Jira fallback. Prefer per-board Jira settings in the UI. |
 
 CLI adapters do not shell out through a string. They spawn `claude`, `codex`, or `opencode` when that binary is on `PATH`, either in process or on a connected runner. If it is missing, the room gets a clear failure instead of a fake reply. In a direct message that failure does not suggest `@mock`. API adapters stream from Anthropic or OpenAI-compatible endpoints when a key is stored in Organization settings.
+
+CLI jobs get a permission level chosen by the runner. Chat in a DM or channel is capped at `read` even if the server asks for more. Card work uses the local maximum, which defaults to `workspace`. The opt-in `full` level applies to card work only. View or change the maximum with `~/.local/bin/viocode-runner permissions`, or `~/.local/bin/viocode-runner permissions read|workspace|full`. Default card work uses an allowlist of ordinary development commands and scopes file tools to the working directory. Chat keeps WebSearch and WebFetch. Viocode does not default to Claude `bypassPermissions`, and it does not pass `--bare` or otherwise disable your Claude hooks or user settings. Optional CLI flags such as `--permission-prompts` are passed only when the installed CLI supports them.
+
+When a job has `GITHUB_TOKEN`, the runner puts `viocode-github` on that job's `PATH`. The helper reads the token from the environment and talks only to `api.github.com`. Agents can check whether the token is set, identify the user, list and search repositories, read a file or directory, list branches, issues, and pull requests, and make constrained GET requests. `gh` also reads `GITHUB_TOKEN` from the environment. Git over HTTPS uses a host-scoped credential helper for `github.com` and the Bitbucket host. The prompt lists available environment variable names and never includes values. Only secret-like values are redacted from output sent back to the server. Server-supplied env vars cannot override `PATH`, `NODE_OPTIONS`, or CLI config variables, and `GITHUB_API_BASE_URL` cannot redirect the helper token.
+
+If you installed an older runner, rerun the install command from Personal settings so these permission controls are present.
 
 Secrets are never returned raw. The API sends masked previews only. Local CLI subscription tokens stay on the runner machine.
 

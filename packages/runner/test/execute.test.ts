@@ -39,7 +39,15 @@ async function installFakeClaude(): Promise<string> {
   await writeFile(
     script,
     `#!/usr/bin/env node
+if (process.argv.includes("--help")) {
+  process.stdout.write("--permission-mode --permission-prompts --allowedTools --disallowedTools --settings\\n");
+  process.exit(0);
+}
 process.stdout.write("cwd:" + process.cwd() + "\\n");
+process.stdout.write("args:" + process.argv.slice(2).join(" ") + "\\n");
+process.stdout.write("path0:" + (process.env.PATH || "").split(":")[0] + "\\n");
+process.stdout.write("node_options:" + (process.env.NODE_OPTIONS || "") + "\\n");
+if (process.env.GITHUB_TOKEN) process.stdout.write("token:" + process.env.GITHUB_TOKEN + "\\n");
 `,
   );
   await chmod(script, 0o755);
@@ -107,6 +115,9 @@ describe("runner execute path safety", () => {
         expect(complete.worktreePath).toContain(path.join(runtime.dataDir, "scratch"));
         expect(complete.output).toContain(`cwd:${complete.worktreePath}`);
         expect(complete.output).not.toContain(`cwd:${process.cwd()}`);
+        expect(complete.output).toContain("--permission-mode");
+        expect(complete.output).toContain("dontAsk");
+        expect(complete.output).not.toContain("--bare");
       }
     } finally {
       process.env.PATH = previousPath;
@@ -173,6 +184,43 @@ describe("runner execute path safety", () => {
       expect(result.unifiedDiff).toContain("changed");
     }
     expect(existsSync("/app")).toBe(false);
+  });
+
+  it("applies chat permission flags, keeps helper tools on PATH, and redacts tokens", async () => {
+    const previousPath = process.env.PATH ?? "";
+    const bin = await installFakeClaude();
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    const messages: RunnerClientMessage[] = [];
+    const runtime = await runtimeFor([]);
+    try {
+      await executeJob(
+        executeMessage({
+          repoPath: null,
+          cardId: null,
+          roomKind: "dm",
+          env: {
+            GITHUB_TOKEN: "ghp_execute_secret_value",
+            PATH: "/tmp/evil",
+            NODE_OPTIONS: "--require ./evil.js",
+          },
+        }),
+        runtime,
+        (message) => messages.push(message),
+      );
+      const complete = messages.find((message) => message.type === "runner:complete");
+      expect(complete?.type).toBe("runner:complete");
+      if (complete?.type === "runner:complete") {
+        expect(complete.output).toContain("dontAsk");
+        expect(complete.output).toContain("viocode-github");
+        expect(complete.output).toContain(`path0:${path.join(runtime.dataDir, "cli-tools")}`);
+        expect(complete.output).toContain("node_options:");
+        expect(complete.output).not.toContain("--require ./evil.js");
+        expect(complete.output).toContain("token:***");
+        expect(complete.output).not.toContain("ghp_execute_secret_value");
+      }
+    } finally {
+      process.env.PATH = previousPath;
+    }
   });
 
   it("does not read a diff from a fallback repo", async () => {

@@ -2,11 +2,11 @@ import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { WebSocket } from "ws";
 import { RUNNER_PROTOCOL_VERSION, type RunnerClientMessage, type RunnerServerMessage } from "@viocode/core";
-import { allowedFoldersFromConfig, loadRunnerConfig } from "./config.js";
+import { allowedFoldersFromConfig, loadRunnerConfig, permissionLevelFromConfig } from "./config.js";
 import { detectClis } from "./detect.js";
 import { discoverGitRepos } from "./discover.js";
 import { executeDiff, executeInspect, executeJob } from "./execute.js";
-import { createRunnerRuntime, reloadAllowedFolders, type RunnerRuntime } from "./runtime.js";
+import { createRunnerRuntime, reloadAllowedFolders, reloadPermissionMax, type RunnerRuntime } from "./runtime.js";
 import { runnerSocketUrl } from "./url.js";
 
 export interface ConnectOptions {
@@ -45,7 +45,12 @@ export interface RunnerConnection {
 export function startRunnerConnection(options: ConnectOptions): RunnerConnection {
   const runnerId = options.runnerId ?? `rnr_${randomBytes(8).toString("hex")}`;
   const allowedFolders = [...(options.allowedFolders ?? []), ...(options.repos ?? [])];
-  const runtime = createRunnerRuntime({ allowedFolders, dataDir: options.dataDir });
+  const storedAtStart = options.configDir ? loadRunnerConfig(options.configDir) : {};
+  const runtime = createRunnerRuntime({
+    allowedFolders,
+    dataDir: options.dataDir,
+    permissionMax: permissionLevelFromConfig(storedAtStart),
+  });
   const name = options.name?.trim() || hostname();
   const heartbeatMs = options.heartbeatMs ?? 15_000;
   const reconnect = options.reconnect ?? true;
@@ -63,7 +68,9 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
   const refreshAllowlist = () => {
     if (!options.configDir) return false;
     const stored = loadRunnerConfig(options.configDir);
-    return reloadAllowedFolders(runtime, allowedFoldersFromConfig(stored, allowedFolders));
+    const foldersChanged = reloadAllowedFolders(runtime, allowedFoldersFromConfig(stored, allowedFolders));
+    const permissionChanged = reloadPermissionMax(runtime, permissionLevelFromConfig(stored));
+    return foldersChanged || permissionChanged;
   };
 
   const announce = () => {
@@ -78,6 +85,7 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
         repos: discoverGitRepos(runtime.allowedFolders),
         protocolVersion: RUNNER_PROTOCOL_VERSION,
         allowedFolders: runtime.allowedFolders,
+        permissionLevel: runtime.permissionMax,
       });
     });
   };

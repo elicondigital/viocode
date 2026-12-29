@@ -36,4 +36,19 @@ describe("runner config files", () => {
     await writeFile(path.join(dir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:8787", allow: ["/tmp/Projects"] }));
     expect(loadRunnerConfig(dir).allow).toEqual(["/tmp/Projects"]);
   });
+
+  it("loads and saves the local permission maximum", async () => {
+    const { savePermissionLevel, permissionLevelFromConfig, addAllowedFolder } = await import("../src/config.js");
+    const dir = await mkdtemp(path.join(tmpdir(), "viocode-runner-config-"));
+    tempDirs.push(dir);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:8787", allow: ["/tmp/Projects"], permissions: "read" }));
+    expect(permissionLevelFromConfig(loadRunnerConfig(dir))).toBe("read");
+    expect(savePermissionLevel(dir, "workspace")).toBe("workspace");
+    expect(loadRunnerConfig(dir).permissions).toBe("workspace");
+    const extra = await mkdtemp(path.join(tmpdir(), "viocode-allow-folder-"));
+    tempDirs.push(extra);
+    addAllowedFolder(dir, extra);
+    expect(loadRunnerConfig(dir).permissions).toBe("workspace");
+  });
 });
