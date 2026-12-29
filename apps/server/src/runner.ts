@@ -417,6 +417,8 @@ async function executeAdapterRun(
     let approvalFingerprint: string | null = null;
     const realFiles = dispatched?.changedFiles ?? (cwd ? await options.worktrees.changedFiles(cwd) : []);
     const commitsAhead = !dispatched && cwd ? await options.worktrees.commitsAhead(cwd) : 0;
+    const dispatchedDiff = dispatched?.unifiedDiff?.trim() ?? "";
+    const hasReviewDiff = realFiles.length > 0 || commitsAhead > 0 || dispatchedDiff.length > 0;
     const cardWork = Boolean(options.room.cardId) && (realFiles.length > 0 || commitsAhead > 0);
     const gatedPush =
       cardWork && (requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request"));
@@ -499,20 +501,28 @@ async function executeAdapterRun(
       status !== "failed" &&
       parseReviewReady(rawOutput) &&
       !(await options.store.getActiveCardRun(options.room.cardId)) &&
-      (realFiles.length > 0 || commitsAhead > 0) &&
+      hasReviewDiff &&
       (requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request"))
     ) {
       await markCardReady({ store: options.store, hub: options.hub, cardId: options.room.cardId });
     }
-    if (approvalRequired && options.room.cardId) {
+    if (options.room.cardId && hasReviewDiff) {
       const latestCard = await options.store.getCard(options.room.cardId);
-      if (latestCard?.reviewReady) {
+      const needsApproval = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
+      if (latestCard?.reviewReady && (approvalRequired || needsApproval)) {
+        const fingerprint =
+          approvalFingerprint ??
+          (dispatchedDiff
+            ? fingerprintDiff(dispatchedDiff)
+            : cwd
+              ? fingerprintDiff((await options.worktrees.diff(cwd)).unified)
+              : null);
         await ensureApprovalRequest({
           store: options.store,
           cardId: options.room.cardId,
           policy: options.policy,
           agentRunId: run.id,
-          diffFingerprint: approvalFingerprint,
+          diffFingerprint: fingerprint,
         });
       }
     }
@@ -754,7 +764,7 @@ async function dispatchToRunner(options: {
   name: string;
   parentMessageId?: string | null;
   progress?: LiveRunProgress;
-}): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[] }> {
+}): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[]; unifiedDiff: string }> {
   const command = cliCommandForAdapter(options.adapterId);
   if (!command || command === "mock") {
     throw new Error(`Cannot dispatch ${options.adapterId} to a local runner.`);
@@ -831,5 +841,5 @@ async function dispatchToRunner(options: {
       if (recovered.streamed && recovered.output.trim()) result.output = recovered.output;
     }
   }
-  return { status: result.status, output: result.output, changedFiles: result.changedFiles };
+  return { status: result.status, output: result.output, changedFiles: result.changedFiles, unifiedDiff: result.unifiedDiff };
 }

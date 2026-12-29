@@ -306,6 +306,106 @@ describe("runner approval gated push", () => {
     }
   });
 
+  it("marks a dispatched runner job ready when the agent committed and changedFiles is empty", async () => {
+    const previousPath = process.env.PATH ?? "";
+    const bin = await mkdtemp(path.join(tmpdir(), "viocode-commit-bin-"));
+    tempDirs.push(bin);
+    const script = path.join(bin, "claude");
+    await writeFile(
+      script,
+      `#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+mkdirSync(path.join(process.cwd(), "src"), { recursive: true });
+writeFileSync(path.join(process.cwd(), "src", "committed.ts"), "export const committed = true;\\n");
+execFileSync("git", ["add", "src/committed.ts"]);
+execFileSync("git", ["-c", "user.name=Viocode Test", "-c", "user.email=test@example.com", "commit", "-m", "commit runner work"]);
+process.stdout.write("committed runner work. Approve the push on the card.\\n[[CARD:READY]]\\n[[/CARD]]\\n");
+`,
+    );
+    await chmod(script, 0o755);
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+    const { checkout } = await initFactoryRepo();
+    const created = createApp({
+      repoRoot,
+      syncAgents: true,
+      streamDelayMs: 0,
+      webRoot: null,
+      materializeWorktrees: false,
+      secretBox: loadSecretBox({ VIOCODE_SECRET_KEY: "test-secret-key" }),
+    });
+    apps.push(created);
+    const server = await listenApp(created);
+    servers.push(server);
+    try {
+      const project = await json<{ id: string }>(
+        await created.app.request("/api/projects", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Committed Runner", repoRoot: checkout }),
+        }),
+      );
+      await created.app.request(`/api/projects/${project.id}/attach-repo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ repoPath: checkout }),
+      });
+      const card = await json<{ id: string; roomId: string }>(
+        await created.app.request("/api/cards", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ projectId: project.id, title: "Committed work" }),
+        }),
+      );
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        name: "commit-runner",
+        allowedFolders: [checkout],
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      await waitFor(async () => {
+        const rows = await json<Array<{ clis: { claude: boolean } }>>(await created.app.request("/api/runners"));
+        return rows[0]?.clis.claude ? rows[0] : null;
+      });
+      await created.app.request(`/api/rooms/${card.roomId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body: "@claude commit the runner change" }),
+      });
+      await waitFor(async () => {
+        const messages = await json<Array<{ body: string; authorType: string }>>(
+          await created.app.request(`/api/rooms/${card.roomId}/messages`),
+        );
+        return messages.find((message) => message.authorType === "agent" && message.body.includes("Approve the push")) ?? null;
+      });
+      const status = await exec("git", ["status", "--porcelain"], {
+        cwd: path.join(checkout, ".viocode", "worktrees", card.id),
+      });
+      expect(status.stdout.trim()).toBe("");
+      const review = await json<{
+        source: string;
+        reviewReady: boolean;
+        canApprove: boolean;
+        files: Array<{ path: string }>;
+        approval: { status: string; agentRunId: string | null; diffFingerprint: string | null } | null;
+      }>(await created.app.request(`/api/cards/${card.id}/review`));
+      const loaded = await json<{ reviewReady: boolean }>(await created.app.request(`/api/cards/${card.id}`));
+      expect(review.source).toBe("worktree");
+      expect(review.files.some((file) => file.path === "src/committed.ts")).toBe(true);
+      expect(review.reviewReady).toBe(true);
+      expect(review.canApprove).toBe(true);
+      expect(loaded.reviewReady).toBe(true);
+      expect(review.approval?.status).toBe("pending");
+      expect(review.approval?.agentRunId).toBeTruthy();
+      expect(review.approval?.diffFingerprint).toBeTruthy();
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
   it("uses the approving user's runner in hosted mode and reports a missing token for pull requests", async () => {
     const previousPath = process.env.PATH ?? "";
     const bin = await installFakeClaude();
