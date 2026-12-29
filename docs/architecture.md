@@ -68,7 +68,15 @@ When a local CLI agent is invoked and a matching connected runner is online, the
 
 ## 3. Local runner protocol
 
-`viocode-runner connect --server <url> [--token <bearer>] [--repo <path>] [--name <label>]` opens `/ws/runner`.
+`viocode-runner connect --server <url> [--token <bearer>] [--repo <path>] [--name <label>]` opens `/ws/runner`. The same command can read `--config-dir`, which loads `config.json` and an owner-only `token` file written by the installer.
+
+Settings shows a copyable install command:
+
+```bash
+curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> --token <bearer> --repo <path>
+```
+
+The control plane serves `GET /runner/install.sh`, `GET /runner/uninstall.sh`, and `GET /runner/bundle.tgz` without authentication. Those files contain no secrets or tenant data. The installer writes the runner to `~/.local/share/viocode-runner`, config to `~/.config/viocode-runner`, and a per-user launchd or systemd service. Uninstall is `curl -fsSL <control-plane>/runner/uninstall.sh | sh` and leaves repositories and worktrees in place.
 
 Auth uses the same Bearer token or session rules as the rest of the API. `VIOCODE_AUTH_MODE=local` accepts a runner without a token. `required` rejects a missing or invalid token.
 
@@ -197,7 +205,7 @@ The original board, room, and review routes remain. New routes include:
 
 ## 10. Web UI and Settings
 
-The web client is a browser app. Settings includes a Local Runners panel with connected runners, detected CLIs, attached repos, and a copyable `viocode-runner connect` command. Folder picking is a typed repository path.
+The web client is a browser app. Settings includes a Local Runners panel with connected runners, detected CLIs, attached repos, a copyable install command, a copyable uninstall command, and the foreground `viocode-runner connect` command for checkout use. Folder picking is a typed repository path.
 
 ## 11. Jira sync
 
