@@ -110,7 +110,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   token_count INTEGER NOT NULL DEFAULT 0,
   started_at TIMESTAMPTZ,
   finished_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL
+  created_at TIMESTAMPTZ NOT NULL,
+  handle TEXT,
+  display_name TEXT,
+  parent_message_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS guardrail_events (
@@ -792,6 +795,12 @@ ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS branch_name TEXT;
 ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS diff_fingerprint TEXT;
 `;
 
+const AGENT_RUN_IDENTITY_SQL = `
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS handle TEXT;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS display_name TEXT;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -804,6 +813,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "009_org_admins": ORG_ADMINS_SQL,
   "010_project_groups": PROJECT_GROUPS_SQL,
   "011_approval_push_binding": APPROVAL_PUSH_BINDING_SQL,
+  "012_agent_run_identity": AGENT_RUN_IDENTITY_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

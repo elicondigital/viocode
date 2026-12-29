@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   CLI_AGENT_SPECS,
+  createClaudeStreamParser,
   createSecretRedactor,
   evaluatePath,
   loadGuardrailFile,
@@ -260,8 +261,12 @@ function spawnCli(
       }
       stdout = redactSecretValues(stdout, secrets);
       stderr = redactSecretValues(stderr, secrets);
-      if (code === 0) resolve({ status: "succeeded", text: stdout });
-      else resolve({ status: "failed", text: (stderr || stdout || `${command} exited ${code ?? "unknown"}`).trim() });
+      const parsed = command === "claude" ? createClaudeStreamParser() : null;
+      if (parsed) parsed.push(stdout);
+      const finished = parsed?.finish(stdout);
+      const text = finished?.streamed ? redactSecretValues(finished.output, secrets) : stdout;
+      if (code === 0 && !finished?.isError) resolve({ status: "succeeded", text });
+      else resolve({ status: "failed", text: (stderr || text || `${command} exited ${code ?? "unknown"}`).trim() });
     });
   });
 }

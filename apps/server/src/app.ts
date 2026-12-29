@@ -74,7 +74,8 @@ import { decryptSecret, encryptSecret, loadSecretBox, maskSecret, type SecretBox
 import { approvePushAndPullRequest, rejectPush, syncPullRequest } from "./factory.js";
 import { pushCardToJira, syncProjectTracker } from "./jira-sync.js";
 import { HashEmbeddingProvider, OllamaEmbeddingProvider, OpenAiEmbeddingProvider, type EmbeddingProvider } from "./embeddings.js";
-import { RoomHub } from "./hub.js";
+import { DEFAULT_WS_PING_INTERVAL_MS, RoomHub } from "./hub.js";
+import { AgentRunQueue, LiveRunProgress } from "./agent-run-queue.js";
 import { NativeIssueTracker } from "./issues.js";
 import { MemoryStore } from "./memory.js";
 import { mentionRecords, resolveRunTargets } from "./mentions-resolve.js";
@@ -118,6 +119,7 @@ export interface AppOptions {
   allowSignup?: boolean;
   trustProxy?: boolean;
   lookupImpl?: HostLookup;
+  wsPingIntervalMs?: number;
 }
 
 export interface ViocodeApp {
@@ -141,6 +143,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   const handle = options.handle ?? openSqliteHandle(options.databaseFile ?? ":memory:");
   const store = new Store(handle);
   const hub = new RoomHub();
+  const runQueue = new AgentRunQueue();
+  const runProgress = new LiveRunProgress();
+  const wsPingIntervalMs = options.wsPingIntervalMs ?? DEFAULT_WS_PING_INTERVAL_MS;
   const policy = loadPolicy(repoRoot);
   const hostedRuntime = loadHostedRuntime(process.env, {
     hosted: options.hosted,
@@ -1547,6 +1552,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         hosted,
         parentMessageId,
         triggerMessageId: message.id,
+        queue: runQueue,
+        progress: runProgress,
       });
     }
     return c.json(hydrated, 201);
@@ -1606,7 +1613,15 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/agent-runs/active", async (c) => {
-    return c.json(await store.listActiveRuns(c.get("tenant").organization.id, c.get("user").id));
+    const runs = await store.listActiveRuns(c.get("tenant").organization.id, c.get("user").id);
+    return c.json(runs.map((run) => ({ ...run, progress: runProgress.get(run.id) })));
+  });
+
+  app.get("/api/rooms/:roomId/agent-runs", async (c) => {
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
+    if (!room) return missing(c, "Room not found.");
+    const runs = await store.listRoomActiveRuns(room.id);
+    return c.json(runs.map((run) => ({ ...run, progress: runProgress.get(run.id) })));
   });
 
   app.post("/api/uploads", async (c) => {
@@ -1721,7 +1736,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     worktrees,
     runners,
     seed: () => seedIfEmpty(store, repoRoot, hosted),
-    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode, runners, hostedRuntime),
+    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode, runners, hostedRuntime, wsPingIntervalMs),
     startBackgroundSync: () => startBackgroundSync(store, secretBox, fetchImpl, !hosted),
     close: () => {
       runners.close();
@@ -1737,7 +1752,9 @@ export async function createConfiguredApp(options: AppOptions = {}): Promise<Vio
       databaseFile: options.databaseFile,
       databaseUrl: options.databaseUrl,
     }));
-  return createApp({ ...options, handle });
+  const created = createApp({ ...options, handle });
+  await created.store.failInterruptedRuns();
+  return created;
 }
 
 async function requireProject(store: Store, organizationId: string, projectId: string) {
@@ -1847,6 +1864,7 @@ function attachWebSocket(
   authMode: AuthMode,
   runners: RunnerRegistry,
   hostedRuntime: HostedRuntime,
+  wsPingIntervalMs: number,
 ): WebSocketServer {
   const rooms = new WebSocketServer({ noServer: true });
   const runnerWss = new WebSocketServer({ noServer: true });
@@ -1871,6 +1889,7 @@ function attachWebSocket(
         return;
       }
       hub.trackSocket(socket, user.id, organizationId);
+      hub.keepAlive(socket, wsPingIntervalMs);
       socket.send(JSON.stringify({ type: "ready", roomId }));
       const unsubscribe = hub.subscribe(roomId, (payload) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));

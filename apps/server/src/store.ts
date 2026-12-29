@@ -315,7 +315,7 @@ export class Store {
       this.db
         .select()
         .from(agentRuns)
-        .where(and(inArray(agentRuns.roomId, roomIds), eq(agentRuns.status, "running"))),
+        .where(and(inArray(agentRuns.roomId, roomIds), inArray(agentRuns.status, ["running", "queued"]))),
     );
     if (running.length === 0) return 0;
     await run(
@@ -327,7 +327,7 @@ export class Store {
           output: "Cancelled because the board was deleted.",
           finishedAt: new Date(),
         })
-        .where(and(inArray(agentRuns.roomId, roomIds), eq(agentRuns.status, "running"))),
+        .where(and(inArray(agentRuns.roomId, roomIds), inArray(agentRuns.status, ["running", "queued"]))),
     );
     return running.length;
   }
@@ -1282,7 +1282,11 @@ export class Store {
     const { agentRuns } = this.t();
     const rows = await many<typeof agentRuns.$inferSelect>(
       this.dialect,
-      this.db.select().from(agentRuns).where(eq(agentRuns.status, "running")).orderBy(asc(agentRuns.createdAt)),
+      this.db
+        .select()
+        .from(agentRuns)
+        .where(inArray(agentRuns.status, ["running", "queued"]))
+        .orderBy(asc(agentRuns.createdAt)),
     );
     const active: ActiveAgentRun[] = [];
     for (const row of rows) {
@@ -1293,16 +1297,22 @@ export class Store {
       if (room.kind === "dm") {
         if (!viewerUserId || !this.userParticipatesInDm(room, viewerUserId)) continue;
       }
-      active.push({
-        id: row.id,
-        roomId: row.roomId,
-        adapterId: row.adapterId,
-        handle: handleForAdapter(row.adapterId),
-        name: nameForAdapter(row.adapterId),
-        status: asRunStatus(row.status),
-      });
+      active.push(this.toActiveRun(row));
     }
     return active;
+  }
+
+  async listRoomActiveRuns(roomId: string): Promise<ActiveAgentRun[]> {
+    const { agentRuns } = this.t();
+    const rows = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.roomId, roomId), inArray(agentRuns.status, ["running", "queued"])))
+        .orderBy(asc(agentRuns.createdAt)),
+    );
+    return rows.map((row) => this.toActiveRun(row));
   }
 
   async createAgentRun(input: {
@@ -1311,10 +1321,14 @@ export class Store {
     adapterId: string;
     prompt: string;
     status?: AgentRunStatus;
+    handle?: string | null;
+    name?: string | null;
+    parentMessageId?: string | null;
   }): Promise<AgentRun> {
     const { agentRuns } = this.t();
     const now = new Date();
     const id = createId("run");
+    const status = input.status ?? "running";
     await run(
       this.dialect,
       this.db.insert(agentRuns).values({
@@ -1322,19 +1336,61 @@ export class Store {
         roomId: input.roomId,
         cardId: input.cardId,
         adapterId: input.adapterId,
-        status: input.status ?? "running",
+        status,
         prompt: input.prompt,
         output: "",
         stepCount: 0,
         tokenCount: 0,
-        startedAt: now,
+        startedAt: status === "queued" ? null : now,
         finishedAt: null,
         createdAt: now,
+        handle: input.handle ?? null,
+        displayName: input.name ?? null,
+        parentMessageId: input.parentMessageId ?? null,
       }),
     );
     const created = await this.getAgentRun(id);
     if (!created) throw new Error("Run insert failed");
     return created;
+  }
+
+  async markAgentRunRunning(id: string): Promise<AgentRun> {
+    const { agentRuns } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .update(agentRuns)
+        .set({
+          status: "running",
+          startedAt: new Date(),
+          finishedAt: null,
+        })
+        .where(eq(agentRuns.id, id)),
+    );
+    const updated = await this.getAgentRun(id);
+    if (!updated) throw new Error("Run update failed");
+    return updated;
+  }
+
+  async failInterruptedRuns(): Promise<number> {
+    const { agentRuns } = this.t();
+    const interrupted = await many<typeof agentRuns.$inferSelect>(
+      this.dialect,
+      this.db.select().from(agentRuns).where(inArray(agentRuns.status, ["running", "queued"])),
+    );
+    if (interrupted.length === 0) return 0;
+    await run(
+      this.dialect,
+      this.db
+        .update(agentRuns)
+        .set({
+          status: "failed",
+          output: "Interrupted because the server restarted.",
+          finishedAt: new Date(),
+        })
+        .where(inArray(agentRuns.status, ["running", "queued"])),
+    );
+    return interrupted.length;
   }
 
   async updateAgentRun(
@@ -3164,6 +3220,20 @@ export class Store {
       startedAt: isoOrNull(row.startedAt),
       finishedAt: isoOrNull(row.finishedAt),
       createdAt: iso(row.createdAt),
+    };
+  }
+
+  private toActiveRun(row: Tables["agentRuns"]["$inferSelect"]): ActiveAgentRun {
+    return {
+      id: row.id,
+      roomId: row.roomId,
+      adapterId: row.adapterId,
+      handle: row.handle?.trim() || handleForAdapter(row.adapterId),
+      name: row.displayName?.trim() || nameForAdapter(row.adapterId),
+      status: asRunStatus(row.status),
+      startedAt: isoOrNull(row.startedAt),
+      parentMessageId: row.parentMessageId ?? null,
+      progress: null,
     };
   }
 

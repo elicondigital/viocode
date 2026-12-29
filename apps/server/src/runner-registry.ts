@@ -43,6 +43,7 @@ export interface RunnerPushResult {
 }
 
 interface PendingJob {
+  runnerId: string;
   resolve: (result: RunnerJobResult) => void;
   reject: (error: Error) => void;
   onChunk: (text: string, stream: "stdout" | "stderr") => void;
@@ -213,7 +214,9 @@ export class RunnerRegistry {
       }
     });
     socket.on("close", () => {
-      if (runnerId) this.sessions.delete(runnerId);
+      if (!runnerId) return;
+      this.sessions.delete(runnerId);
+      this.failJobsForRunner(runnerId, "The runner disconnected.");
     });
   }
 
@@ -374,7 +377,7 @@ export class RunnerRegistry {
     }
     const jobId = `job_${randomBytes(8).toString("hex")}`;
     const result = await new Promise<RunnerJobResult>((resolve, reject) => {
-      this.jobs.set(jobId, { resolve, reject, onChunk: options.onChunk });
+      this.jobs.set(jobId, { runnerId: options.runnerId, resolve, reject, onChunk: options.onChunk });
       this.send(session.socket, {
         type: "runner:execute",
         jobId,
@@ -531,7 +534,16 @@ export class RunnerRegistry {
     for (const [id, session] of this.sessions) {
       if (session.lastSeen < cutoff || session.socket.readyState !== session.socket.OPEN) {
         this.sessions.delete(id);
+        this.failJobsForRunner(id, "The runner stopped responding.");
       }
+    }
+  }
+
+  private failJobsForRunner(runnerId: string, message: string): void {
+    for (const [jobId, pending] of this.jobs) {
+      if (pending.runnerId !== runnerId) continue;
+      this.jobs.delete(jobId);
+      pending.reject(new Error(message));
     }
   }
 

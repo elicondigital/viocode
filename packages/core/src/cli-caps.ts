@@ -6,6 +6,8 @@ export interface CliCapabilities {
   allowedTools: boolean;
   disallowedTools: boolean;
   settings: boolean;
+  streamJson: boolean;
+  verbose: boolean;
   codexAskForApproval: boolean;
   skipGitRepoCheck: boolean;
 }
@@ -19,6 +21,8 @@ export function conservativeCliCapabilities(): CliCapabilities {
     allowedTools: true,
     disallowedTools: true,
     settings: true,
+    streamJson: false,
+    verbose: false,
     codexAskForApproval: true,
     skipGitRepoCheck: true,
   };
@@ -40,6 +44,8 @@ export function detectCliCapabilities(command: string, pathEnv = process.env.PAT
     allowedTools: help.includes("--allowedTools") || help.includes("--allowed-tools"),
     disallowedTools: help.includes("--disallowedTools") || help.includes("--disallowed-tools"),
     settings: help.includes("--settings"),
+    streamJson: help.includes("--output-format"),
+    verbose: help.includes("--verbose"),
     codexAskForApproval: help.includes("--ask-for-approval") || help.includes("-a, --ask-for-approval"),
     skipGitRepoCheck: help.includes("--skip-git-repo-check"),
   };
