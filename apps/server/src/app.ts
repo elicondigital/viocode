@@ -392,13 +392,14 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/agents", async (c) => c.json(await describeRegistry(registry)));
 
   app.get("/api/runners", (c) =>
-    c.json(runners.list(c.get("tenant").organization.id, c.get("user").id)),
+    c.json(runners.list(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined)),
   );
 
   app.get("/api/runners/folders", async (c) => {
+    const runnerUserId = hosted ? c.get("user").id : undefined;
     const inspected = await runners.inspect({
       organizationId: c.get("tenant").organization.id,
-      userId: c.get("user").id,
+      userId: runnerUserId,
     });
     if (!inspected) {
       return c.json({ error: { code: "not_configured", message: "Connect a runner on your computer to list folders." } }, 409);
@@ -406,7 +407,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json({
       allowedFolders: inspected.allowedFolders,
       repos: inspected.repos,
-      needsUpgrade: Boolean(runners.findOnline(c.get("tenant").organization.id, c.get("user").id)?.protocolVersion === 1),
+      needsUpgrade: Boolean(runners.findOnline(c.get("tenant").organization.id, runnerUserId)?.protocolVersion === 1),
     });
   });
 
@@ -417,7 +418,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     try {
       const inspected = await runners.inspect({
         organizationId: c.get("tenant").organization.id,
-        userId: c.get("user").id,
+        userId: hosted ? c.get("user").id : undefined,
         path: requested,
       });
       if (!inspected) {
@@ -521,6 +522,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const target = await store.getOrganizationMember(orgId, targetUserId);
     if (!target) return missing(c, "Member not found.");
+    if (target.role === "owner") {
+      return c.json({ error: { code: "forbidden", message: "The organization owner cannot be changed." } }, 403);
+    }
     const nextRole = parsed.data.role;
     if (isOrgAdmin(target.role) && nextRole === "member") {
       const admins = await store.countOrganizationAdmins(orgId);
@@ -543,6 +547,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     }
     const target = await store.getOrganizationMember(orgId, targetUserId);
     if (!target) return missing(c, "Member not found.");
+    if (target.role === "owner") {
+      return c.json({ error: { code: "forbidden", message: "The organization owner cannot be removed." } }, 403);
+    }
     if (isOrgAdmin(target.role)) {
       const admins = await store.countOrganizationAdmins(orgId);
       if (admins <= 1) {
@@ -550,6 +557,13 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       }
     }
     await store.removeOrganizationMember(orgId, targetUserId);
+    const account = await store.getUser(targetUserId);
+    if (account?.activeOrganizationId === orgId) {
+      const personal = await store.ensurePersonalOrganization(account);
+      await store.setActiveOrganization(targetUserId, personal.id);
+    }
+    hub.disconnectMember(targetUserId, orgId);
+    runners.disconnectMember(targetUserId, orgId);
     return c.json({ ok: true });
   });
 
@@ -627,7 +641,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/providers/detect", async (c) => {
-    const remote = runners.detectedClis(c.get("tenant").organization.id, c.get("user").id);
+    const remote = runners.detectedClis(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined);
     const detected = [];
     for (const spec of CLI_AGENT_SPECS) {
       const remoteAvailable =
@@ -1808,10 +1822,11 @@ function attachWebSocket(
       const room = await store.getRoom(roomId);
       const organizationId = room ? await store.roomOrganizationId(room) : null;
       const allowed = Boolean(room && organizationId && (await store.userCanAccessRoom(room, user.id, organizationId)));
-      if (!allowed) {
+      if (!allowed || !organizationId) {
         socket.close(1008, "Room not found");
         return;
       }
+      hub.trackSocket(socket, user.id, organizationId);
       socket.send(JSON.stringify({ type: "ready", roomId }));
       const unsubscribe = hub.subscribe(roomId, (payload) => {
         if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));

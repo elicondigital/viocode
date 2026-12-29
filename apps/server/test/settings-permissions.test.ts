@@ -1,4 +1,7 @@
+import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { startRunnerConnection } from "../../../packages/runner/src/connect.js";
 import { createApp, type ViocodeApp } from "../src/app.js";
 
 const repoRoot = process.cwd();
@@ -42,6 +45,62 @@ function authed(cookie: string, orgId?: string): Record<string, string> {
     "content-type": "application/json",
     ...(orgId ? { "x-viocode-org": orgId } : {}),
   };
+}
+
+async function listen(created: ViocodeApp): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = serve({ fetch: created.app.fetch, port: 0, hostname: "127.0.0.1" });
+  created.attachWebSocket(server);
+  if (!server.listening) {
+    await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+  }
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    port,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+async function waitForReady(socket: WebSocket): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for room socket")), 4000);
+    socket.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on("message", (data) => {
+      try {
+        const payload = JSON.parse(String(data)) as { type?: string };
+        if (payload.type === "ready") {
+          clearTimeout(timer);
+          resolve();
+        }
+      } catch {
+        /* ignore */
+      }
+    });
+  });
+}
+
+async function waitForClose(socket: WebSocket): Promise<{ code: number; reason: string }> {
+  if (socket.readyState === WebSocket.CLOSED) return { code: 1000, reason: "" };
+  return await new Promise((resolve) => {
+    socket.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+  });
+}
+
+async function waitFor<T>(fn: () => Promise<T | null>, timeoutMs = 4000): Promise<T> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const value = await fn();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("Timed out waiting for condition");
 }
 
 describe("settings permissions", () => {
@@ -239,7 +298,143 @@ describe("settings permissions", () => {
       headers: authed(ownerCookie),
       body: JSON.stringify({ role: "member" }),
     });
-    expect(demoteOwner.status).toBe(200);
+    expect(demoteOwner.status).toBe(403);
+  });
+
+  it("prevents an admin from changing or removing the organization owner", async () => {
+    const created = app();
+    const ownerCookie = await register(created.app, "owner@acme.dev", "Owner");
+    const adminCookie = await register(created.app, "admin@acme.dev", "Admin");
+    const org = await json<{ id: string; inviteCode: string }>(
+      await created.app.request("/api/organizations", {
+        method: "POST",
+        headers: authed(ownerCookie),
+        body: JSON.stringify({ name: "Owner Org" }),
+      }),
+    );
+    await created.app.request("/api/organizations/join", {
+      method: "POST",
+      headers: authed(adminCookie),
+      body: JSON.stringify({ name: "Owner Org", code: org.inviteCode }),
+    });
+    const members = await json<Array<{ userId: string; handle: string }>>(
+      await created.app.request(`/api/organizations/${org.id}/members`, { headers: { cookie: ownerCookie } }),
+    );
+    const owner = members.find((item) => item.handle === "owner");
+    const admin = members.find((item) => item.handle === "admin");
+    const promote = await created.app.request(`/api/organizations/${org.id}/members/${admin?.userId}`, {
+      method: "PATCH",
+      headers: authed(ownerCookie),
+      body: JSON.stringify({ role: "admin" }),
+    });
+    expect(promote.status).toBe(200);
+
+    const demote = await created.app.request(`/api/organizations/${org.id}/members/${owner?.userId}`, {
+      method: "PATCH",
+      headers: authed(adminCookie),
+      body: JSON.stringify({ role: "member" }),
+    });
+    expect(demote.status).toBe(403);
+
+    const remove = await created.app.request(`/api/organizations/${org.id}/members/${owner?.userId}`, {
+      method: "DELETE",
+      headers: authed(adminCookie),
+    });
+    expect(remove.status).toBe(403);
+
+    const stillOwner = await json<Array<{ handle: string; role: string }>>(
+      await created.app.request(`/api/organizations/${org.id}/members`, { headers: { cookie: ownerCookie } }),
+    );
+    expect(stillOwner.find((item) => item.handle === "owner")?.role).toBe("owner");
+  });
+
+  it("cuts off a removed member and lets the next request land in their personal workspace", async () => {
+    const created = app();
+    const ownerCookie = await register(created.app, "owner@acme.dev", "Owner");
+    const memberCookie = await register(created.app, "member@acme.dev", "Member");
+    const org = await json<{ id: string; inviteCode: string }>(
+      await created.app.request("/api/organizations", {
+        method: "POST",
+        headers: authed(ownerCookie),
+        body: JSON.stringify({ name: "Cutoff Org" }),
+      }),
+    );
+    const project = await json<{ id: string }>(
+      await created.app.request("/api/projects", {
+        method: "POST",
+        headers: authed(ownerCookie, org.id),
+        body: JSON.stringify({ name: "Cutoff Board" }),
+      }),
+    );
+    await created.app.request("/api/organizations/join", {
+      method: "POST",
+      headers: authed(memberCookie),
+      body: JSON.stringify({ name: "Cutoff Org", code: org.inviteCode }),
+    });
+    const room = await json<{ id: string }>(
+      await created.app.request("/api/rooms", {
+        method: "POST",
+        headers: authed(memberCookie, org.id),
+        body: JSON.stringify({ projectId: project.id, kind: "channel", title: "general" }),
+      }),
+    );
+    const members = await json<Array<{ userId: string; handle: string }>>(
+      await created.app.request(`/api/organizations/${org.id}/members`, { headers: { cookie: ownerCookie } }),
+    );
+    const member = members.find((item) => item.handle === "member");
+    const token = await json<{ token: string }>(
+      await created.app.request("/api/auth/tokens", {
+        method: "POST",
+        headers: authed(memberCookie, org.id),
+        body: JSON.stringify({}),
+      }),
+    );
+
+    const server = await listen(created);
+    const roomSocket = new WebSocket(`ws://127.0.0.1:${server.port}/ws?roomId=${encodeURIComponent(room.id)}&token=${encodeURIComponent(token.token)}`);
+    const connection = startRunnerConnection({
+      server: `http://127.0.0.1:${server.port}`,
+      token: token.token,
+      name: "member-runner",
+      reconnect: false,
+      log: () => undefined,
+    });
+    try {
+      await waitForReady(roomSocket);
+      await waitFor(async () => {
+        const rows = await json<Array<{ name: string }>>(
+          await created.app.request("/api/runners", { headers: authed(memberCookie, org.id) }),
+        );
+        return rows[0] ?? null;
+      });
+
+      const removed = await created.app.request(`/api/organizations/${org.id}/members/${member?.userId}`, {
+        method: "DELETE",
+        headers: authed(ownerCookie),
+      });
+      expect(removed.status).toBe(200);
+
+      await waitForClose(roomSocket);
+      await waitFor(async () => {
+        const rows = await json<Array<{ name: string }>>(
+          await created.app.request("/api/runners", { headers: authed(ownerCookie, org.id) }),
+        );
+        return rows.length === 0 ? true : null;
+      });
+
+      const next = await created.app.request("/api/projects", { headers: authed(memberCookie, org.id) });
+      expect(next.status).toBe(200);
+      const projects = await json<Array<{ id: string }>>(next);
+      expect(projects.map((item) => item.id)).not.toContain(project.id);
+
+      const retry = new WebSocket(`ws://127.0.0.1:${server.port}/ws?roomId=${encodeURIComponent(room.id)}&token=${encodeURIComponent(token.token)}`);
+      const closed = await waitForClose(retry);
+      expect(closed.code).toBe(1008);
+    } finally {
+      connection.close();
+      roomSocket.close();
+      await server.close();
+    }
   });
 
   it("lets a user update their own profile", async () => {

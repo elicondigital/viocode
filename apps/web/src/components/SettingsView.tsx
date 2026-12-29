@@ -530,7 +530,7 @@ function OrganizationSettings({
                   {member.displayName} @{member.handle} · {member.role}
                 </span>
                 <span className="flex gap-2">
-                  {member.role === "member" ? (
+                  {member.role === "owner" ? null : member.role === "member" ? (
                     <button
                       type="button"
                       className="text-xs text-signal"
@@ -569,7 +569,7 @@ function OrganizationSettings({
                       Demote
                     </button>
                   ) : null}
-                  {member.role === "member" || adminCount > 1 ? (
+                  {member.role !== "owner" && (member.role === "member" || adminCount > 1) ? (
                   <button
                     type="button"
                     className="text-xs text-deny"
