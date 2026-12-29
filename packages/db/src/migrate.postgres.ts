@@ -801,6 +801,46 @@ ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS display_name TEXT;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS parent_message_id TEXT;
 `;
 
+const LAST_ACTIVITY_SQL = `
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ;
+
+UPDATE cards
+SET last_activity_at = GREATEST(
+  updated_at,
+  created_at,
+  COALESCE((SELECT MAX(created_at) FROM messages WHERE messages.room_id = cards.room_id), created_at),
+  COALESCE((
+    SELECT MAX(COALESCE(finished_at, started_at, created_at))
+    FROM agent_runs
+    WHERE agent_runs.card_id = cards.id OR agent_runs.room_id = cards.room_id
+  ), created_at)
+);
+
+UPDATE rooms
+SET last_activity_at = GREATEST(
+  updated_at,
+  created_at,
+  COALESCE((SELECT MAX(created_at) FROM messages WHERE messages.room_id = rooms.id), created_at),
+  COALESCE((
+    SELECT MAX(COALESCE(finished_at, started_at, created_at))
+    FROM agent_runs
+    WHERE agent_runs.room_id = rooms.id
+  ), created_at),
+  COALESCE((SELECT last_activity_at FROM cards WHERE cards.id = rooms.card_id), created_at)
+);
+
+ALTER TABLE cards ALTER COLUMN last_activity_at SET DEFAULT NOW();
+ALTER TABLE rooms ALTER COLUMN last_activity_at SET DEFAULT NOW();
+ALTER TABLE cards ALTER COLUMN last_activity_at SET NOT NULL;
+ALTER TABLE rooms ALTER COLUMN last_activity_at SET NOT NULL;
+
+CREATE INDEX IF NOT EXISTS cards_project_activity ON cards(project_id, last_activity_at);
+CREATE INDEX IF NOT EXISTS cards_project_status_activity ON cards(project_id, status, last_activity_at);
+CREATE INDEX IF NOT EXISTS rooms_project_kind_activity ON rooms(project_id, kind, last_activity_at);
+CREATE INDEX IF NOT EXISTS agent_runs_card ON agent_runs(card_id);
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -814,6 +854,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "010_project_groups": PROJECT_GROUPS_SQL,
   "011_approval_push_binding": APPROVAL_PUSH_BINDING_SQL,
   "012_agent_run_identity": AGENT_RUN_IDENTITY_SQL,
+  "013_last_activity": LAST_ACTIVITY_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

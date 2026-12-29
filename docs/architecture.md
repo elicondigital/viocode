@@ -190,9 +190,11 @@ Tables added after the scaffold:
 - `message_reactions`, `saved_messages`, `message_attachments`
 - `project_groups`
 
-Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, and `external_url`. Rooms store `organization_id`. DM rooms also store `dm_user_id`, `dm_peer_kind`, `dm_peer_id`, and a unique `dm_pair_key`. `project_id` is nullable so a DM can exist without a board. Projects store a nullable `group_id`. A project belongs to at most one group in the same organization. Connected runners are in-memory sessions, not database rows.
+Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, `external_url`, and `last_activity_at`. Rooms store `organization_id` and `last_activity_at`. DM rooms also store `dm_user_id`, `dm_peer_kind`, `dm_peer_id`, and a unique `dm_pair_key`. `project_id` is nullable so a DM can exist without a board. Projects store a nullable `group_id`. A project belongs to at most one group in the same organization. Connected runners are in-memory sessions, not database rows.
 
 Migration `010_project_groups` adds `project_groups` and `projects.group_id`. Existing projects stay ungrouped. Deleting a group clears `group_id` on its projects and does not delete those projects.
+
+Migration `013_last_activity` adds `last_activity_at` on cards and rooms, then backfills it from the latest card or room update, message, or agent run. Card rooms in the sidebar and Rooms view sort by that timestamp. The board loads 20 cards per column by default when the client asks for a page, keeps true column totals, and can search every card.
 
 Migration `008_private_dms` converts a legacy DM only when the participants are reliable: the title matches one agent or teammate, and the human authors identify the owner. Otherwise the room stays in its project as a normal channel and keeps its messages.
 
@@ -204,6 +206,7 @@ The original board, room, and review routes remain. New routes include:
 
 | Method | Path | Behavior |
 | --- | --- | --- |
+| GET | `/api/projects/:id/board` | Full board when `limit` is omitted. `limit`, `offset`, `status`, `q`, and `limits` page each column, keep true totals, and search every card |
 | GET, PATCH | `/api/settings` | Control plane URL and embedding settings |
 | GET, PUT | `/api/providers` | Provider configs with masked secrets |
 | GET | `/api/providers/detect` | Local CLI availability, including connected runners |
@@ -243,7 +246,7 @@ The original board, room, and review routes remain. New routes include:
 
 ## 10. Web UI and Settings
 
-The web client is a browser app. Settings is split into three areas.
+The web client is a browser app. The Board view requests 20 cards per column, ordered by latest activity, and updates a moved or edited card in place on the next refresh without dropping cards the user already loaded. Settings is split into three areas.
 
 - Personal settings are available to every signed-in user. They cover profile name and handle, creating or joining an organization, the browser control plane URL, the user's own runners, runner version, CLI detection, and the install, allow-folder, and uninstall commands. The sidebar runner card opens this runner section.
 - Organization settings are admin only. They cover members and invites, promote, demote, and remove, shared API keys and provider credentials, embedding settings, and a pointer to agent administration. The server rejects mutating organization endpoints for members and does not return provider secrets or agent env vars to members. Members can still list and use agents. The last owner or admin cannot be removed or demoted. A personal workspace keeps its sole user as admin.

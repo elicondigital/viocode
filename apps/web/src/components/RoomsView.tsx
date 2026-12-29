@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, type Project, type Room } from "../api";
+import { roomActivityAt } from "../card-rooms";
 import { Icon } from "./icons";
 
 type RoomFilter = "all" | "channel" | "card" | "dm";
@@ -37,7 +38,7 @@ export function RoomsView({
       ...channels.map((room) => ({ room, type: "channel" as const })),
       ...cardRooms.map((room) => ({ room, type: "card" as const })),
       ...dms.map((room) => ({ room, type: "dm" as const })),
-    ].sort((a, b) => Date.parse(b.room.updatedAt) - Date.parse(a.room.updatedAt));
+    ].sort((a, b) => roomActivityAt(b.room) - roomActivityAt(a.room));
     return filter === "all" ? rows : rows.filter((row) => row.type === filter);
   }, [cardRooms, channels, dms, filter]);
 
@@ -154,7 +155,7 @@ export function RoomsView({
                 {room.workingDir ? ` · ${room.workingDir}` : ""}
               </span>
             </span>
-            <span className="rooms-activity">{formatActivity(room.updatedAt)}</span>
+            <span className="rooms-activity">{formatActivity(room.lastActivityAt || room.updatedAt)}</span>
           </button>
         ))}
       </div>

@@ -150,6 +150,7 @@ export function App() {
         const updated = currentId ? nextProjects.find((item) => item.id === currentId) : null;
         if (updated) {
           setProject(updated);
+          await refreshRooms(updated.id);
         } else if (currentId) {
           const fallback = nextProjects[0] ?? null;
           setProject(fallback);

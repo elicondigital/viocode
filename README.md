@@ -29,7 +29,7 @@ The card view shows the real worktree diff next to the chat. Click a line to lea
 
 ### Native Kanban, optional Jira
 
-Backlog, In Progress, Review, and Done live in Viocode. The board is the source of truth. Jira is an optional `IssueTrackerAdapter` with pull, push, or bidirectional sync, a **Sync Now** button, and an optional background interval.
+Backlog, In Progress, Review, and Done live in Viocode. The board is the source of truth. Each column shows the 20 most recently active cards, with Load more for the rest. Column counts stay at the full totals, and Filter searches every card. The sidebar Card rooms list shows the rooms with the latest message, agent run, or card change, and keeps the open card room visible. Jira is an optional `IssueTrackerAdapter` with pull, push, or bidirectional sync, a **Sync Now** button, and an optional background interval.
 
 ## Architecture
 
