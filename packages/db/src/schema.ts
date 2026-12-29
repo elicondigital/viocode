@@ -109,10 +109,13 @@ export const cards = sqliteTable(
     externalUrl: text("external_url"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    lastActivityAt: integer("last_activity_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [
     index("cards_project_status").on(table.projectId, table.status),
     index("cards_project_external").on(table.projectId, table.externalKey),
+    index("cards_project_activity").on(table.projectId, table.lastActivityAt),
+    index("cards_project_status_activity").on(table.projectId, table.status, table.lastActivityAt),
   ],
 );
 
@@ -133,11 +136,13 @@ export const rooms = sqliteTable(
     dmPairKey: text("dm_pair_key"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    lastActivityAt: integer("last_activity_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [
     index("rooms_project_kind").on(table.projectId, table.kind),
     index("rooms_organization_kind").on(table.organizationId, table.kind),
     uniqueIndex("rooms_dm_pair_key").on(table.dmPairKey),
+    index("rooms_project_kind_activity").on(table.projectId, table.kind, table.lastActivityAt),
   ],
 );
 
@@ -181,7 +186,7 @@ export const agentRuns = sqliteTable(
     finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (table) => [index("agent_runs_room").on(table.roomId)],
+  (table) => [index("agent_runs_room").on(table.roomId), index("agent_runs_card").on(table.cardId)],
 );
 
 export const guardrailEvents = sqliteTable(

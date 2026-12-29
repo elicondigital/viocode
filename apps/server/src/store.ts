@@ -21,6 +21,7 @@ import {
   type ApprovalRequest,
   type ApprovalStatus,
   type Board,
+  type BoardQuery,
   type Card,
   type CardStatus,
   type CreateAgentInput,
@@ -74,7 +75,7 @@ import {
   type WorkflowColumn,
 } from "@viocode/core";
 import { agentDmPairKey, userDmPairKey } from "@viocode/db";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
 
 export class StoreError extends Error {
@@ -576,6 +577,7 @@ export class Store {
           externalUrl: null,
           createdAt: now,
           updatedAt: now,
+          lastActivityAt: now,
         }),
       );
       await run(
@@ -595,6 +597,7 @@ export class Store {
           dmPairKey: null,
           createdAt: now,
           updatedAt: now,
+          lastActivityAt: now,
         }),
       );
     });
@@ -625,43 +628,127 @@ export class Store {
           externalTracker: patch.externalTracker === undefined ? existing.externalTracker : patch.externalTracker,
           externalUrl: patch.externalUrl === undefined ? existing.externalUrl : patch.externalUrl,
           updatedAt: new Date(),
+          lastActivityAt: new Date(),
         })
         .where(eq(cards.id, id)),
     );
-    if (patch.title) {
-      await run(this.dialect, this.db.update(rooms).set({ title: patch.title, updatedAt: new Date() }).where(eq(rooms.id, existing.roomId)));
-    }
+    const touchedAt = new Date();
+    await run(
+      this.dialect,
+      this.db
+        .update(rooms)
+        .set({
+          title: patch.title ?? existing.title,
+          updatedAt: touchedAt,
+          lastActivityAt: touchedAt,
+        })
+        .where(eq(rooms.id, existing.roomId)),
+    );
     const card = await this.getCard(id);
     if (!card) throw new Error("Card update failed");
     return card;
   }
 
-  async board(projectId: string): Promise<Board> {
+  async board(projectId: string, query: BoardQuery = {}): Promise<Board> {
     const project = await this.getProject(projectId);
     if (!project) throw new StoreError(404, "not_found", "Project not found.");
-    const items = await this.listCards(projectId);
     const workflow = await this.listWorkflow(projectId);
-    const cards: Card[] = [];
+    const q = query.q?.trim() ?? "";
+    const totals = await this.countCardsByStatus(projectId, q);
     const active = project.organizationId ? await this.listActiveRuns(project.organizationId) : [];
-    for (const card of items) {
-      const live = active.find((run) => run.roomId === card.roomId);
-      cards.push({
-        ...card,
-        agents: await this.listCardAgentBadges(card.id, projectId),
-        messageCount: await this.countRoomMessages(card.roomId),
-        liveHandle: live?.handle ?? null,
-        liveName: live?.name ?? null,
-      });
-    }
-    return {
-      project,
-      columns: workflow.map((column) => ({
+    const columns = [];
+    for (const column of workflow) {
+      const total = totals.get(column.key) ?? 0;
+      if (query.status && query.status !== column.key) {
+        columns.push({
+          id: column.key,
+          title: column.label,
+          color: column.color,
+          cards: [],
+          total,
+          hasMore: false,
+        });
+        continue;
+      }
+      const limit = query.limits?.[column.key] ?? query.limit;
+      const offset = query.status === column.key ? Math.max(0, query.offset ?? 0) : 0;
+      const page = await this.listBoardCards(projectId, column.key, { q, limit, offset });
+      const cards = await this.hydrateBoardCards(page, projectId, active);
+      columns.push({
         id: column.key,
         title: column.label,
         color: column.color,
-        cards: cards.filter((card) => card.status === column.key),
-      })),
-    };
+        cards,
+        total,
+        hasMore: limit != null ? offset + cards.length < total : false,
+      });
+    }
+    return { project, columns };
+  }
+
+  private cardSearchFilter(q: string) {
+    const { cards } = this.t();
+    const needle = `%${q.toLowerCase()}%`;
+    return or(
+      sql`lower(${cards.title}) like ${needle}`,
+      sql`lower(${cards.body}) like ${needle}`,
+      sql`lower(${cards.spec}) like ${needle}`,
+      sql`lower(${cards.plan}) like ${needle}`,
+      sql`lower(coalesce(${cards.externalKey}, '')) like ${needle}`,
+      sql`lower(${cards.branchName}) like ${needle}`,
+    );
+  }
+
+  private async countCardsByStatus(projectId: string, q: string): Promise<Map<string, number>> {
+    const { cards } = this.t();
+    const filters = [eq(cards.projectId, projectId)];
+    if (q) filters.push(this.cardSearchFilter(q)!);
+    const rows = await many<{ status: string; total: number | string }>(
+      this.dialect,
+      this.db
+        .select({ status: cards.status, total: sql<number>`count(*)` })
+        .from(cards)
+        .where(and(...filters))
+        .groupBy(cards.status),
+    );
+    return new Map(rows.map((row) => [row.status, Number(row.total)]));
+  }
+
+  private async listBoardCards(
+    projectId: string,
+    status: string,
+    options: { q: string; limit?: number; offset: number },
+  ): Promise<Card[]> {
+    const { cards } = this.t();
+    const filters = [eq(cards.projectId, projectId), eq(cards.status, status)];
+    if (options.q) filters.push(this.cardSearchFilter(options.q)!);
+    let query = this.db
+      .select()
+      .from(cards)
+      .where(and(...filters))
+      .orderBy(desc(cards.lastActivityAt), desc(cards.createdAt), desc(cards.id));
+    if (options.limit != null) query = query.limit(Math.max(1, options.limit)).offset(options.offset);
+    const rows = await many<typeof cards.$inferSelect>(this.dialect, query);
+    return rows.map((row) => this.toCard(row));
+  }
+
+  private async hydrateBoardCards(items: Card[], projectId: string, active: ActiveAgentRun[]): Promise<Card[]> {
+    if (items.length === 0) return [];
+    const badges = await this.listCardAgentBadgesForCards(
+      items.map((card) => card.id),
+      projectId,
+    );
+    const counts = await this.countRoomMessagesForRooms(items.map((card) => card.roomId));
+    return items.map((card) => {
+      const live = active.find((run) => run.roomId === card.roomId);
+      return {
+        ...card,
+        agents: badges.get(card.id) ?? [],
+        messageCount: counts.get(card.roomId) ?? 0,
+        liveHandle: live?.handle ?? null,
+        liveName: live?.name ?? null,
+      };
+    });
   }
 
   async listRooms(projectId: string, kind?: RoomKind): Promise<Room[]> {
@@ -673,11 +760,11 @@ export class Store {
             .select()
             .from(rooms)
             .where(and(eq(rooms.projectId, projectId), eq(rooms.kind, kind)))
-            .orderBy(asc(rooms.createdAt)),
+            .orderBy(desc(rooms.lastActivityAt), desc(rooms.createdAt)),
         )
       : await many<typeof rooms.$inferSelect>(
           this.dialect,
-          this.db.select().from(rooms).where(eq(rooms.projectId, projectId)).orderBy(asc(rooms.createdAt)),
+          this.db.select().from(rooms).where(eq(rooms.projectId, projectId)).orderBy(desc(rooms.lastActivityAt), desc(rooms.createdAt)),
         );
     return rows.map((row) => this.toRoom(row)).filter((room) => room.kind !== "dm");
   }
@@ -690,7 +777,7 @@ export class Store {
         .select()
         .from(rooms)
         .where(and(eq(rooms.organizationId, organizationId), eq(rooms.kind, "dm")))
-        .orderBy(asc(rooms.updatedAt)),
+        .orderBy(desc(rooms.lastActivityAt), desc(rooms.updatedAt)),
     );
     const visible: Room[] = [];
     for (const row of rows) {
@@ -790,6 +877,7 @@ export class Store {
           dmPairKey: pairKey,
           createdAt: now,
           updatedAt: now,
+          lastActivityAt: now,
         }),
       );
     } catch (error) {
@@ -883,6 +971,7 @@ export class Store {
         dmPairKey: null,
         createdAt: now,
         updatedAt: now,
+        lastActivityAt: now,
       }),
     );
     const room = await this.getRoom(id);
@@ -902,6 +991,7 @@ export class Store {
           title: patch.title ?? existing.title,
           workingDir: patch.workingDir === undefined ? existing.workingDir : patch.workingDir?.trim() ? patch.workingDir.trim() : null,
           updatedAt: new Date(),
+          lastActivityAt: new Date(),
         })
         .where(eq(rooms.id, id)),
     );
@@ -981,9 +1071,13 @@ export class Store {
           externalUrl: null,
           createdAt: now,
           updatedAt: now,
+          lastActivityAt: now,
         }),
       );
-      await run(this.dialect, tx.update(rooms).set({ kind: "card", cardId, title, updatedAt: now }).where(eq(rooms.id, existing.id)));
+      await run(
+        this.dialect,
+        tx.update(rooms).set({ kind: "card", cardId, title, updatedAt: now, lastActivityAt: now }).where(eq(rooms.id, existing.id)),
+      );
     });
     const card = await this.getCard(cardId);
     const room = await this.getRoom(existing.id);
@@ -992,12 +1086,40 @@ export class Store {
   }
 
   async countRoomMessages(roomId: string): Promise<number> {
+    const counts = await this.countRoomMessagesForRooms([roomId]);
+    return counts.get(roomId) ?? 0;
+  }
+
+  private async countRoomMessagesForRooms(roomIds: string[]): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (roomIds.length === 0) return counts;
     const { messages } = this.t();
-    const rows = await many<typeof messages.$inferSelect>(
+    const rows = await many<{ roomId: string; total: number | string }>(
       this.dialect,
-      this.db.select().from(messages).where(and(eq(messages.roomId, roomId), isNull(messages.parentMessageId))),
+      this.db
+        .select({ roomId: messages.roomId, total: sql<number>`count(*)` })
+        .from(messages)
+        .where(and(inArray(messages.roomId, roomIds), isNull(messages.parentMessageId)))
+        .groupBy(messages.roomId),
     );
-    return rows.length;
+    for (const row of rows) counts.set(row.roomId, Number(row.total));
+    return counts;
+  }
+
+  async touchRoomActivity(roomId: string, at = new Date()): Promise<void> {
+    const room = await this.getRoom(roomId);
+    if (!room) return;
+    const { rooms, cards } = this.t();
+    await run(
+      this.dialect,
+      this.db.update(rooms).set({ updatedAt: at, lastActivityAt: at }).where(eq(rooms.id, roomId)),
+    );
+    if (room.cardId) {
+      await run(
+        this.dialect,
+        this.db.update(cards).set({ updatedAt: at, lastActivityAt: at }).where(eq(cards.id, room.cardId)),
+      );
+    }
   }
 
   async listMessages(roomId: string, userId?: string): Promise<Message[]> {
@@ -1098,6 +1220,7 @@ export class Store {
     );
     const message = await this.getMessage(id, input.authorType === "human" ? input.authorId : undefined);
     if (!message) throw new Error("Message insert failed");
+    await this.touchRoomActivity(input.roomId, createdAt);
     return message;
   }
 
@@ -1334,6 +1457,7 @@ export class Store {
     );
     const created = await this.getAgentRun(id);
     if (!created) throw new Error("Run insert failed");
+    await this.touchRoomActivity(input.roomId, now);
     return created;
   }
 
@@ -1362,6 +1486,7 @@ export class Store {
     );
     const updated = await this.getAgentRun(id);
     if (!updated) throw new Error("Run update failed");
+    await this.touchRoomActivity(updated.roomId);
     return updated;
   }
 
@@ -1876,45 +2001,58 @@ export class Store {
   }
 
   async listCardAgentBadges(cardId: string, projectId: string): Promise<CardAgentBadge[]> {
+    const badges = await this.listCardAgentBadgesForCards([cardId], projectId);
+    return badges.get(cardId) ?? [];
+  }
+
+  private async listCardAgentBadgesForCards(cardIds: string[], projectId: string): Promise<Map<string, CardAgentBadge[]>> {
+    const result = new Map<string, CardAgentBadge[]>();
+    if (cardIds.length === 0) return result;
     const { agentRuns } = this.t();
     const rows = await many<typeof agentRuns.$inferSelect>(
       this.dialect,
-      this.db.select().from(agentRuns).where(eq(agentRuns.cardId, cardId)).orderBy(asc(agentRuns.createdAt)),
+      this.db.select().from(agentRuns).where(inArray(agentRuns.cardId, cardIds)).orderBy(asc(agentRuns.createdAt)),
     );
     const roles = await this.listProjectAgentRoles(projectId);
     const roleByHandle = new Map(roles.map((item) => [item.agentHandle, item]));
-    const seen = new Set<string>();
-    const badges: CardAgentBadge[] = [];
+    const project = await this.getProject(projectId);
+    const agents = await this.listAgents(project?.organizationId ?? undefined);
+    const runsByCard = new Map<string, typeof rows>();
     for (const row of rows) {
-      const room = await this.getRoom(row.roomId);
-      const agents = room ? await this.listAgents((await this.getProject(room.projectId))?.organizationId ?? undefined) : [];
-      const profile =
-        agents.find((agent) => agent.provider === row.adapterId || agent.handle === handleForAdapter(row.adapterId)) ??
-        agents.find((agent) => agent.id === row.adapterId);
-      const handle = profile?.handle ?? handleForAdapter(row.adapterId);
-      if (seen.has(handle)) continue;
-      seen.add(handle);
-      const assigned = roleByHandle.get(handle);
-      badges.push({
-        id: profile?.id ?? handle,
-        name: profile?.name ?? nameForAdapter(row.adapterId),
-        handle,
-        avatarUrl: profile?.avatarUrl ?? assigned?.avatarUrl ?? null,
-        role: assigned?.role ?? null,
-      });
+      if (!row.cardId) continue;
+      const list = runsByCard.get(row.cardId) ?? [];
+      list.push(row);
+      runsByCard.set(row.cardId, list);
     }
-    if (badges.length === 0) {
-      for (const role of roles) {
+    const fallback = roles.map((role) => ({
+      id: role.agentId,
+      name: role.agentName,
+      handle: role.agentHandle,
+      avatarUrl: role.avatarUrl,
+      role: role.role,
+    }));
+    for (const cardId of cardIds) {
+      const seen = new Set<string>();
+      const badges: CardAgentBadge[] = [];
+      for (const row of runsByCard.get(cardId) ?? []) {
+        const profile =
+          agents.find((agent) => agent.provider === row.adapterId || agent.handle === handleForAdapter(row.adapterId)) ??
+          agents.find((agent) => agent.id === row.adapterId);
+        const handle = profile?.handle ?? handleForAdapter(row.adapterId);
+        if (seen.has(handle)) continue;
+        seen.add(handle);
+        const assigned = roleByHandle.get(handle);
         badges.push({
-          id: role.agentId,
-          name: role.agentName,
-          handle: role.agentHandle,
-          avatarUrl: role.avatarUrl,
-          role: role.role,
+          id: profile?.id ?? handle,
+          name: profile?.name ?? nameForAdapter(row.adapterId),
+          handle,
+          avatarUrl: profile?.avatarUrl ?? assigned?.avatarUrl ?? null,
+          role: assigned?.role ?? null,
         });
       }
+      result.set(cardId, badges.length === 0 ? fallback : badges);
     }
-    return badges;
+    return result;
   }
 
   async listReviewComments(cardId: string): Promise<ReviewComment[]> {
@@ -3001,6 +3139,7 @@ export class Store {
       externalUrl: row.externalUrl ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
+      lastActivityAt: iso(row.lastActivityAt ?? row.updatedAt),
     };
   }
 
@@ -3020,6 +3159,7 @@ export class Store {
       dmPeerId: row.dmPeerId ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
+      lastActivityAt: iso(row.lastActivityAt ?? row.updatedAt),
     };
   }
 

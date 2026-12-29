@@ -1114,7 +1114,37 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/projects/:projectId/board", async (c) => {
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
-    const board = await store.board(project.id);
+    const limitRaw = c.req.query("limit");
+    const offsetRaw = c.req.query("offset");
+    const status = c.req.query("status")?.trim() || undefined;
+    const q = c.req.query("q")?.trim() || undefined;
+    const limitsRaw = c.req.query("limits")?.trim();
+    const limit = limitRaw ? Number(limitRaw) : undefined;
+    const offset = offsetRaw ? Number(offsetRaw) : undefined;
+    if (limitRaw && (!Number.isFinite(limit) || (limit ?? 0) < 1)) {
+      return c.json({ error: { code: "invalid", message: "limit must be a positive number." } }, 400);
+    }
+    if (offsetRaw && (!Number.isFinite(offset) || (offset ?? 0) < 0)) {
+      return c.json({ error: { code: "invalid", message: "offset must be zero or a positive number." } }, 400);
+    }
+    const limits: Record<string, number> = {};
+    if (limitsRaw) {
+      for (const part of limitsRaw.split(",")) {
+        const [key, value] = part.split(":");
+        const count = Number(value);
+        if (!key || !Number.isFinite(count) || count < 1) {
+          return c.json({ error: { code: "invalid", message: "limits must look like status:count." } }, 400);
+        }
+        limits[key] = count;
+      }
+    }
+    const board = await store.board(project.id, {
+      limit: limit ? Math.min(Math.floor(limit), 200) : undefined,
+      offset: offset != null ? Math.floor(offset) : undefined,
+      status,
+      q,
+      limits: Object.keys(limits).length > 0 ? limits : undefined,
+    });
     if (!hosted && project.repoRoot) {
       for (const column of board.columns) {
         for (const card of column.cards) {

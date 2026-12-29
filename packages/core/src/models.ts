@@ -88,6 +88,7 @@ export interface Card {
   liveName?: string | null;
   createdAt: string;
   updatedAt: string;
+  lastActivityAt: string;
 }
 
 export interface CardAgentBadge {
@@ -119,6 +120,7 @@ export interface Room {
   dmPeerAvatarUrl?: string | null;
   createdAt: string;
   updatedAt: string;
+  lastActivityAt: string;
 }
 
 export interface DmCandidate {
@@ -237,6 +239,16 @@ export interface BoardColumn {
   title: string;
   color: string | null;
   cards: Card[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface BoardQuery {
+  limit?: number;
+  offset?: number;
+  status?: string;
+  q?: string;
+  limits?: Record<string, number>;
 }
 
 export interface Board {
