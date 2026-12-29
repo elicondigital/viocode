@@ -90,16 +90,23 @@ async function initRepo(): Promise<string> {
   return root;
 }
 
-async function installFakeClaude(): Promise<string> {
+async function installFakeClaude(checkout: string): Promise<string> {
   const bin = await mkdtemp(path.join(tmpdir(), "viocode-bin-"));
   tempDirs.push(bin);
   const script = path.join(bin, "claude");
   await writeFile(
     script,
     `#!/usr/bin/env node
-const { mkdirSync, writeFileSync } = require("node:fs");
+const { mkdirSync, writeFileSync, realpathSync } = require("node:fs");
 const path = require("node:path");
-const prompt = process.argv.slice(2).join(" ");
+const args = process.argv.slice(2);
+const probe = args.some((arg) => arg === "--help" || arg === "-h" || arg === "--version" || arg === "-v");
+if (probe || !args.includes("-p")) process.exit(0);
+const checkout = realpathSync(${JSON.stringify(checkout)});
+let cwd = process.cwd();
+try { cwd = realpathSync(cwd); } catch { process.exit(0); }
+if (cwd !== checkout && !cwd.startsWith(checkout + path.sep)) process.exit(0);
+const prompt = args.join(" ");
 mkdirSync(path.join(process.cwd(), "src"), { recursive: true });
 writeFileSync(path.join(process.cwd(), "src", "from-runner.ts"), "export const fromRunner = true;\\n");
 process.stdout.write("runner-cli:" + prompt + "\\n");
@@ -327,9 +334,9 @@ describe("runner websocket", () => {
 
   it("dispatches a CLI job to a connected runner and streams the result into the card room", async () => {
     const previousPath = process.env.PATH ?? "";
-    const bin = await installFakeClaude();
-    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const gitRoot = await initRepo();
+    const bin = await installFakeClaude(gitRoot);
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const created = app({ materializeWorktrees: true });
     const server = await listen(created);
     try {
@@ -406,9 +413,9 @@ describe("runner websocket", () => {
 
   it("does not silently run in the runner repo when the project path is missing", async () => {
     const previousPath = process.env.PATH ?? "";
-    const bin = await installFakeClaude();
-    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const gitRoot = await initRepo();
+    const bin = await installFakeClaude(gitRoot);
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
     const created = app({ materializeWorktrees: true });
     const server = await listen(created);
     try {

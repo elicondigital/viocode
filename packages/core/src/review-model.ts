@@ -18,6 +18,10 @@ export interface ReviewPayload {
   checks: RemoteCheckStatus[];
   approval: ApprovalRequest | null;
   canPush: boolean;
+  workInProgress: boolean;
+  reviewReady: boolean;
+  canApprove: boolean;
+  canManualPush: boolean;
   guardrails: {
     budgets: GuardrailPolicy["budgets"];
     gates: GuardedAction[];

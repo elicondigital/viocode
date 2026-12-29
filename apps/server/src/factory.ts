@@ -20,6 +20,7 @@ import { resolveShipGit } from "./git-resolve.js";
 import type { RoomHub } from "./hub.js";
 import { resolveUserWorkingDir } from "./local-paths.js";
 import type { RunnerRegistry } from "./runner-registry.js";
+import { assertCardIdleForPush, clearCardReadinessAfterDecision, NOT_READY_MESSAGE, publishPresentedCard } from "./review-ready.js";
 import { StoreError, type Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 
@@ -43,7 +44,9 @@ export async function ensureApprovalRequest(options: {
   if (!card) return;
   const needsPush = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
   if (!needsPush) return;
+  if (await options.store.getActiveCardRun(card.id)) return;
   const pending = await options.store.getPendingApproval(card.id);
+  if (!pending && !card.reviewReady) return;
   const latest = pending ?? (await options.store.getLatestApproval(card.id));
   if (
     !pending &&
@@ -84,13 +87,20 @@ export async function approvePushAndPullRequest(options: {
   allowEnvFallback?: boolean;
   runners?: RunnerRegistry;
   organizationId?: string;
+  manual?: boolean;
 }): Promise<{ card: Awaited<ReturnType<Store["getCard"]>>; approvalId: string; warning?: string }> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new StoreError(404, "not_found", "Card not found.");
+  await assertCardIdleForPush(options.store, card.id);
   let pending = await options.store.getPendingApproval(card.id);
+  const latest = pending ?? (await options.store.getLatestApproval(card.id));
+  const retryPullRequest = latest?.status === "approved" && !card.pullRequestNumber;
   const needsApproval = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
   if (pending?.branchName && pending.branchName !== card.branchName) {
     throw new StoreError(409, "approval_mismatch", "This approval is tied to a different branch. Review the card and approve again.");
+  }
+  if (needsApproval && !pending && !card.reviewReady && !retryPullRequest && !options.manual) {
+    throw new StoreError(409, "review_not_ready", NOT_READY_MESSAGE);
   }
 
   const agentId = options.agentId ?? (await latestAgentId(options.store, card.roomId, pending?.agentRunId ?? null));
@@ -279,7 +289,7 @@ export async function approvePushAndPullRequest(options: {
     }
   }
 
-  const updated = await options.store.updateCard(card.id, {
+  let updated = await options.store.updateCard(card.id, {
     pullRequestUrl: pullUrl,
     pullRequestNumber: pullNumber,
     pullRequestStatus: pullState,
@@ -290,6 +300,9 @@ export async function approvePushAndPullRequest(options: {
   if (pending && pullNumber && pullUrl) {
     const decided = await options.store.decideApproval(pending.id, "approved", options.user.id, `Approved by ${options.user.displayName}.`);
     approvalId = decided.id;
+    updated = (await clearCardReadinessAfterDecision({ store: options.store, hub: options.hub, cardId: card.id })) ?? updated;
+  } else {
+    await publishPresentedCard(options.store, options.hub, updated);
   }
 
   const runId = pending?.agentRunId ?? (await latestRunId(options.store, card.id));
@@ -314,7 +327,8 @@ export async function approvePushAndPullRequest(options: {
     body: `${options.user.displayName} approved the push.${prBit}${warnBit}`.trim(),
   });
   options.hub.publish(card.roomId, { type: "message", message });
-  return { card: updated, approvalId, warning };
+  const presented = (await options.store.getCard(card.id)) ?? updated;
+  return { card: presented, approvalId, warning };
 }
 
 export async function rejectPush(options: {
@@ -326,9 +340,11 @@ export async function rejectPush(options: {
 }): Promise<void> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new StoreError(404, "not_found", "Card not found.");
+  await assertCardIdleForPush(options.store, card.id);
   const pending = await options.store.getPendingApproval(card.id);
   if (!pending) throw new StoreError(409, "conflict", "There is no pending approval for this card.");
   await options.store.decideApproval(pending.id, "rejected", options.user.id, options.detail ?? `Rejected by ${options.user.displayName}.`);
+  await clearCardReadinessAfterDecision({ store: options.store, hub: options.hub, cardId: card.id });
   if (pending.agentRunId) {
     await options.store.addGuardrailEvent({
       agentRunId: pending.agentRunId,

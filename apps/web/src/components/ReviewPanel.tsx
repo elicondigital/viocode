@@ -110,16 +110,18 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
   const [error, setError] = useState<string | null>(null);
   const pending = review.approval?.status === "pending";
   const retryPullRequest = review.approval?.status === "approved" && !review.pullRequest;
-  const canStart = !pending && review.source === "worktree" && review.files.length > 0 && !review.canPush;
+  const workInProgress = Boolean(review.workInProgress);
+  const canApprove = !workInProgress && (review.canApprove || pending || retryPullRequest);
+  const canManualPush = !workInProgress && !canApprove && Boolean(review.canManualPush);
   const allowed = review.guardrails.events.filter((event) => event.decision === "allow").length;
   const denied = review.guardrails.events.filter((event) => event.decision === "deny").length;
   const passed = review.checks.filter((check) => check.conclusion === "success" || check.status === "completed").length;
 
-  async function decide(path: "approve" | "reject") {
+  async function decide(path: "approve" | "reject", manual = false) {
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/cards/${cardId}/approval/${path}`, { method: "POST", body: JSON.stringify({}) });
+      await api(`/api/cards/${cardId}/approval/${path}`, { method: "POST", body: JSON.stringify(manual ? { manual: true } : {}) });
       onChanged();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not update approval");
@@ -158,7 +160,12 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
             </span>
           </>
         ) : null}
-        {pending || canStart || retryPullRequest ? (
+        {workInProgress ? (
+          <>
+            <i>·</i>
+            <span style={{ color: "#ffb020" }}>Work in progress</span>
+          </>
+        ) : canApprove || canManualPush ? (
           <>
             <i>·</i>
             <span style={{ color: "#ffb020" }}>Push held for approval</span>
@@ -180,10 +187,28 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
       ) : null}
       <div className="approvalbottom">
         <div className="approvalnote">
-          <b>{pending || canStart || retryPullRequest ? "Ready for your review" : review.approval?.status === "approved" ? "Push approved" : "Review the diff"}</b>
-          <span>{pending || canStart || retryPullRequest ? "Nothing is pushed until you approve. If the pull request did not open, fix the token and retry." : "Inline comments stay attached to the selected line."}</span>
+          <b>
+            {workInProgress
+              ? "Work in progress"
+              : canApprove
+                ? "Ready for your review"
+                : canManualPush
+                  ? "Review the diff"
+                  : review.approval?.status === "approved"
+                    ? "Push approved"
+                    : "Review the diff"}
+          </b>
+          <span>
+            {workInProgress
+              ? "You can view the diff. Approval and push wait until the agent finishes."
+              : canApprove
+                ? "Nothing is pushed until you approve. If the pull request did not open, fix the token and retry."
+                : canManualPush
+                  ? "The agent has not marked this work ready. You can still push manually."
+                  : "Inline comments stay attached to the selected line."}
+          </span>
         </div>
-        {pending || canStart || retryPullRequest ? (
+        {canApprove ? (
           <>
             {pending ? (
               <button type="button" disabled={busy} onClick={() => void decide("reject")} className="btn reject">
@@ -195,6 +220,10 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
               Approve Push & Open PR
             </button>
           </>
+        ) : canManualPush ? (
+          <button type="button" disabled={busy} onClick={() => void decide("approve", true)} className="btn">
+            Push manually
+          </button>
         ) : null}
       </div>
       {error ? <p className="text-xs text-deny">{error}</p> : null}

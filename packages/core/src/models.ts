@@ -86,6 +86,7 @@ export interface Card {
   deletions?: number | null;
   liveHandle?: string | null;
   liveName?: string | null;
+  reviewReady?: boolean;
   createdAt: string;
   updatedAt: string;
   lastActivityAt: string;

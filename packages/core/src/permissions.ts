@@ -289,7 +289,7 @@ export function permissionPromptSection(options: {
     "- Bitbucket reads, when a Bitbucket token is present: viocode-bitbucket env ; viocode-bitbucket whoami ; viocode-bitbucket repos ; viocode-bitbucket repo workspace/slug",
     "- gh reads GITHUB_TOKEN from the environment. Prefer viocode-github. If you use gh, run gh auth status, gh repo view, or gh repo list with no token argument.",
     "- Git over HTTPS uses a host-scoped credential helper for github.com and the Bitbucket host. Do not write tokens into remotes, credential stores, or files.",
-    "- Do not run git push, gh pr create, or otherwise open a pull request. When the work is ready, tell the user to review the diff on the card and approve the push there. Viocode pushes the card branch and opens the pull request only after that approval.",
+    "- Do not run git push, gh pr create, or otherwise open a pull request. When the work is finished and ready for review, emit [[CARD:READY]] [[/CARD]] and tell the user to review the diff on the card and approve the push there. Viocode pushes the card branch and opens the pull request only after that approval.",
   ];
   if (options.level === "read") {
     lines.push("- This is a chat job. Do not edit files, install packages, or run ordinary development commands. Read-only shell such as cat, grep, ls, cut, head, wc, git log, and cd is allowed.");
@@ -297,9 +297,9 @@ export function permissionPromptSection(options: {
       lines.push("- The working directory is a scratch folder for this chat, not a project worktree.");
     }
   } else if (options.level === "full") {
-    lines.push("- This is card work. Edit files, run package managers, tests, docker, and the other normal project commands. Still do not push or open a pull request. Ask the user to approve the push on the card.");
+    lines.push("- This is card work. Edit files, run package managers, tests, docker, and the other normal project commands. Still do not push or open a pull request. When the work is finished, emit [[CARD:READY]] [[/CARD]] and ask the user to approve the push on the card.");
   } else {
-    lines.push("- This is card work at the stricter workspace level. Edit files in the job worktree and run ordinary development commands such as tests and typecheck. Ask the user to approve the push on the card when the diff is ready.");
+    lines.push("- This is card work at the stricter workspace level. Edit files in the job worktree and run ordinary development commands such as tests and typecheck. When the work is finished and the diff is ready, emit [[CARD:READY]] [[/CARD]] and ask the user to approve the push on the card.");
   }
   return lines.join("\n");
 }

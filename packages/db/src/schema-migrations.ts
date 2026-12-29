@@ -13,6 +13,7 @@ export const SCHEMA_MIGRATION_IDS = [
   "011_approval_push_binding",
   "012_agent_run_identity",
   "013_last_activity",
+  "014_card_review_ready",
 ] as const;
 
 export type SchemaMigrationId = (typeof SCHEMA_MIGRATION_IDS)[number];

@@ -28,7 +28,8 @@ import type { WorktreeManager } from "./worktree-manager.js";
 import { composeAgentInstructions, MAX_AGENT_HOPS, mentionedAgentHandles } from "./agent-context.js";
 import { composeRoomConversation } from "./room-history.js";
 import { ensureApprovalRequest } from "./factory.js";
-import { applyCardDirectives, parseCardDirectives, stripCardDirectives } from "./card-directives.js";
+import { applyCardDirectives, parseCardDirectives, parseReviewReady, stripCardDirectives, stripReviewReady } from "./card-directives.js";
+import { clearCardReadiness, markCardReady, publishPresentedCard } from "./review-ready.js";
 import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
 import { tenantStorage } from "./tenant.js";
 import { MISSING_CARD_FOLDER, OUTDATED_RUNNER, resolveUserWorkingDir, STALE_RUNNER_UPDATE } from "./local-paths.js";
@@ -163,6 +164,9 @@ async function runAdapter(
       name: displayName,
       parentMessageId: options.parentMessageId ?? null,
     });
+    if (options.room.cardId) {
+      await clearCardReadiness({ store: options.store, hub: options.hub, cardId: options.room.cardId });
+    }
     options.hub.publish(options.room.id, {
       type: "agent",
       runId: run.id,
@@ -280,6 +284,10 @@ async function executeAdapterRun(
       event: { type: "error", message: detail },
     });
     progress.clear(run.id);
+    if (options.room.cardId) {
+      const finished = await options.store.getCard(options.room.cardId);
+      if (finished) await publishPresentedCard(options.store, options.hub, finished);
+    }
     return;
   }
   if (remoteRunner && card && !effectiveRepo) {
@@ -405,8 +413,12 @@ async function executeAdapterRun(
 
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
+    let approvalRequired = false;
+    let approvalFingerprint: string | null = null;
     const realFiles = dispatched?.changedFiles ?? (cwd ? await options.worktrees.changedFiles(cwd) : []);
     const commitsAhead = !dispatched && cwd ? await options.worktrees.commitsAhead(cwd) : 0;
+    const dispatchedDiff = dispatched?.unifiedDiff?.trim() ?? "";
+    const hasReviewDiff = realFiles.length > 0 || commitsAhead > 0 || dispatchedDiff.length > 0;
     const cardWork = Boolean(options.room.cardId) && (realFiles.length > 0 || commitsAhead > 0);
     const gatedPush =
       cardWork && (requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request"));
@@ -443,6 +455,7 @@ async function executeAdapterRun(
           : `Budget exceeded: ${evaluation.budget.breaches.join(", ")}.`,
       });
       if (evaluation.approvalRequired) {
+        approvalRequired = true;
         await options.store.addGuardrailEvent({
           agentRunId: run.id,
           cardId: options.room.cardId,
@@ -454,13 +467,7 @@ async function executeAdapterRun(
         if (options.room.cardId) {
           const cached = dispatched ? options.runners?.cachedDiff(options.room.cardId) : null;
           const unified = cached?.unified ?? (cwd ? (await options.worktrees.diff(cwd)).unified : "");
-          await ensureApprovalRequest({
-            store: options.store,
-            cardId: options.room.cardId,
-            policy: options.policy,
-            agentRunId: run.id,
-            diffFingerprint: unified ? fingerprintDiff(unified) : null,
-          });
+          approvalFingerprint = unified ? fingerprintDiff(unified) : null;
         }
       }
       for (const check of evaluation.checks) {
@@ -487,6 +494,38 @@ async function executeAdapterRun(
     });
     const rawOutput = result.output || "The agent finished without output.";
     const privateDm = options.room.kind === "dm";
+    if (
+      options.room.cardId &&
+      !privateDm &&
+      result.status === "succeeded" &&
+      status !== "failed" &&
+      parseReviewReady(rawOutput) &&
+      !(await options.store.getActiveCardRun(options.room.cardId)) &&
+      hasReviewDiff &&
+      (requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request"))
+    ) {
+      await markCardReady({ store: options.store, hub: options.hub, cardId: options.room.cardId });
+    }
+    if (options.room.cardId && hasReviewDiff) {
+      const latestCard = await options.store.getCard(options.room.cardId);
+      const needsApproval = requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request");
+      if (latestCard?.reviewReady && (approvalRequired || needsApproval)) {
+        const fingerprint =
+          approvalFingerprint ??
+          (dispatchedDiff
+            ? fingerprintDiff(dispatchedDiff)
+            : cwd
+              ? fingerprintDiff((await options.worktrees.diff(cwd)).unified)
+              : null);
+        await ensureApprovalRequest({
+          store: options.store,
+          cardId: options.room.cardId,
+          policy: options.policy,
+          agentRunId: run.id,
+          diffFingerprint: fingerprint,
+        });
+      }
+    }
     const directives = parseMemoryDirectives(rawOutput);
     if (target.agent && !privateDm) {
       for (const directive of directives) {
@@ -517,7 +556,7 @@ async function executeAdapterRun(
           organizationId: options.organizationId ?? project?.organizationId ?? null,
           directives: cardDirectives,
         });
-    const displayBody = stripCardDirectives(afterMemory, appliedCards);
+    const displayBody = stripReviewReady(stripCardDirectives(afterMemory, appliedCards));
     const message = await options.store.addMessage({
       roomId: options.room.id,
       authorType: "agent",
@@ -587,6 +626,10 @@ async function executeAdapterRun(
       event: { type: "done", status },
     });
     progress.clear(run.id);
+    if (options.room.cardId) {
+      const finished = await options.store.getCard(options.room.cardId);
+      if (finished) await publishPresentedCard(options.store, options.hub, finished);
+    }
   } catch (error) {
     progress.clear(run.id);
     if (!(await options.store.getRoom(options.room.id))) return;
@@ -612,6 +655,10 @@ async function executeAdapterRun(
       parentMessageId: options.parentMessageId ?? null,
       event: { type: "error", message: detail },
     });
+    if (options.room.cardId) {
+      const finished = await options.store.getCard(options.room.cardId);
+      if (finished) await publishPresentedCard(options.store, options.hub, finished);
+    }
   }
 }
 
@@ -694,6 +741,10 @@ async function failRun(
     parentMessageId: options.parentMessageId ?? null,
     event: { type: "error", message: detail },
   });
+  if (options.room.cardId) {
+    const finished = await options.store.getCard(options.room.cardId);
+    if (finished) await publishPresentedCard(options.store, options.hub, finished);
+  }
 }
 
 async function dispatchToRunner(options: {
@@ -713,7 +764,7 @@ async function dispatchToRunner(options: {
   name: string;
   parentMessageId?: string | null;
   progress?: LiveRunProgress;
-}): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[] }> {
+}): Promise<{ status: "succeeded" | "failed" | "cancelled"; output: string; changedFiles: string[]; unifiedDiff: string }> {
   const command = cliCommandForAdapter(options.adapterId);
   if (!command || command === "mock") {
     throw new Error(`Cannot dispatch ${options.adapterId} to a local runner.`);
@@ -790,5 +841,5 @@ async function dispatchToRunner(options: {
       if (recovered.streamed && recovered.output.trim()) result.output = recovered.output;
     }
   }
-  return { status: result.status, output: result.output, changedFiles: result.changedFiles };
+  return { status: result.status, output: result.output, changedFiles: result.changedFiles, unifiedDiff: result.unifiedDiff };
 }

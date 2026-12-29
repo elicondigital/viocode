@@ -841,6 +841,13 @@ CREATE INDEX IF NOT EXISTS rooms_project_kind_activity ON rooms(project_id, kind
 CREATE INDEX IF NOT EXISTS agent_runs_card ON agent_runs(card_id);
 `;
 
+const CARD_REVIEW_READY_SQL = `
+ALTER TABLE cards ADD COLUMN IF NOT EXISTS review_ready BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE cards
+SET review_ready = TRUE
+WHERE id IN (SELECT card_id FROM approval_requests WHERE status = 'pending');
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -855,6 +862,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "011_approval_push_binding": APPROVAL_PUSH_BINDING_SQL,
   "012_agent_run_identity": AGENT_RUN_IDENTITY_SQL,
   "013_last_activity": LAST_ACTIVITY_SQL,
+  "014_card_review_ready": CARD_REVIEW_READY_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

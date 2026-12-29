@@ -25,7 +25,7 @@ A room is a card, a channel, or a direct message. Cards and channels belong to a
 
 ### Review-first diffs
 
-The card view shows the real worktree diff next to the chat. Click a line to leave an inline review comment. When `guardrails.yaml` holds push and pull request, the Review panel shows **Approve Push & Open PR** and **Reject**. Agents cannot push or open a pull request themselves. After a person approves, Viocode commits any leftover worktree changes, pushes `viocode/card-<id>`, and opens or updates the GitHub or Bitbucket pull request. When a runner holds the worktree, that runner performs the push. In hosted mode the approving user's own runner must be connected. **Sync PR Comments & Status** pulls review comments and checks back into the card room.
+The card view shows the real worktree diff next to the chat. Click a line to leave an inline review comment. When `guardrails.yaml` holds push and pull request, the Review panel shows **Approve Push & Open PR** and **Reject** only after the agent marks the work ready with `[[CARD:READY]]`. While a run is active or queued, the diff stays visible and approval or push is refused. If the agent finishes without that ready signal, **Push manually** remains available. Agents cannot push or open a pull request themselves. After a person approves, Viocode commits any leftover worktree changes, pushes `viocode/card-<id>`, and opens or updates the GitHub or Bitbucket pull request. When a runner holds the worktree, that runner performs the push. In hosted mode the approving user's own runner must be connected. **Sync PR Comments & Status** pulls review comments and checks back into the card room.
 
 ### Native Kanban, optional Jira
 

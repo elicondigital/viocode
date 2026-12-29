@@ -982,7 +982,8 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "010_project_groups") migrateProjectGroups(sqlite);
   else if (id === "011_approval_push_binding") bindApprovalPush(sqlite);
   else if (id === "012_agent_run_identity") bindAgentRunIdentity(sqlite);
-  else migrateLastActivity(sqlite);
+  else if (id === "013_last_activity") migrateLastActivity(sqlite);
+  else bindCardReviewReady(sqlite);
 }
 
 function bindApprovalPush(sqlite: Database.Database): void {
@@ -1029,6 +1030,15 @@ function migrateLastActivity(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS cards_project_status_activity ON cards(project_id, status, last_activity_at);
     CREATE INDEX IF NOT EXISTS rooms_project_kind_activity ON rooms(project_id, kind, last_activity_at);
     CREATE INDEX IF NOT EXISTS agent_runs_card ON agent_runs(card_id);
+  `);
+}
+
+function bindCardReviewReady(sqlite: Database.Database): void {
+  ensureColumn(sqlite, "cards", "review_ready", "ALTER TABLE cards ADD COLUMN review_ready INTEGER NOT NULL DEFAULT 0");
+  sqlite.exec(`
+    UPDATE cards
+    SET review_ready = 1
+    WHERE id IN (SELECT card_id FROM approval_requests WHERE status = 'pending')
   `);
 }
 

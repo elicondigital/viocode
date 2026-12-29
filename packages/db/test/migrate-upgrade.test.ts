@@ -160,12 +160,13 @@ describe("sqlite schema upgrade", () => {
     };
     expect(room.title).toBe("Engineering");
 
-    const card = sqlite.prepare(`SELECT title, spec, plan FROM cards WHERE id = 'crd_legacy'`).get() as {
+    const card = sqlite.prepare(`SELECT title, spec, plan, review_ready FROM cards WHERE id = 'crd_legacy'`).get() as {
       title: string;
       spec: string;
       plan: string;
+      review_ready: number;
     };
-    expect(card).toMatchObject({ title: "Keep me", spec: "", plan: "" });
+    expect(card).toMatchObject({ title: "Keep me", spec: "", plan: "", review_ready: 0 });
 
     const memory = sqlite.prepare(`SELECT text, organization_id, tier FROM agent_memories WHERE id = 'mem_legacy'`).get() as {
       text: string;
@@ -312,10 +313,10 @@ describe("postgres schema upgrade", () => {
       `;
       expect(room?.title).toBe("Engineering");
 
-      const [card] = await sql<{ title: string; spec: string; plan: string }[]>`
-        SELECT title, spec, plan FROM cards WHERE id = 'crd_legacy'
+      const [card] = await sql<{ title: string; spec: string; plan: string; review_ready: boolean }[]>`
+        SELECT title, spec, plan, review_ready FROM cards WHERE id = 'crd_legacy'
       `;
-      expect(card).toMatchObject({ title: "Keep me", spec: "", plan: "" });
+      expect(card).toMatchObject({ title: "Keep me", spec: "", plan: "", review_ready: false });
 
       const [memory] = await sql<{ text: string; organization_id: string | null; tier: string }[]>`
         SELECT text, organization_id, tier FROM agent_memories WHERE id = 'mem_legacy'
