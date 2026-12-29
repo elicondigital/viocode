@@ -9,6 +9,7 @@ import {
   type ConnectedRunnerInfo,
   type Organization,
   type Project,
+  type ProjectGroup,
   type Room,
   type SavedMessage,
   type DmCandidate,
@@ -26,6 +27,7 @@ import { BoardSettingsView } from "./components/BoardSettingsView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
 import { parseSettingsHash, settingsHash, type SettingsArea } from "./settings-nav";
+import { projectSearchHint } from "./project-groups";
 
 export function App() {
   const [session, setSession] = useState<AuthSessionInfo | null>(null);
@@ -34,6 +36,7 @@ export function App() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [organization, setOrganization] = useState<Organization | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [groups, setGroups] = useState<ProjectGroup[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [channels, setChannels] = useState<Room[]>([]);
   const [dms, setDms] = useState<Room[]>([]);
@@ -84,8 +87,9 @@ export function App() {
           await api("/api/organizations/active", { method: "POST", body: JSON.stringify({ organizationId: active.id }) });
         }
       }
-      const nextProjects = await api<Project[]>("/api/projects");
+      const [nextProjects, nextGroups] = await Promise.all([api<Project[]>("/api/projects"), api<ProjectGroup[]>("/api/project-groups")]);
       setProjects(nextProjects);
+      setGroups(nextGroups);
       await refreshDms();
       const storedProject = preferredProjectId ?? localStorage.getItem("viocode.projectId");
       const nextProject = nextProjects.find((item) => item.id === storedProject) ?? nextProjects[0] ?? null;
@@ -201,6 +205,7 @@ export function App() {
     localStorage.removeItem("viocode.projectId");
     setProject(null);
     setProjects([]);
+    setGroups([]);
     setChannels([]);
     setDms([]);
     setCardRooms([]);
@@ -216,13 +221,37 @@ export function App() {
     setSelection({ type: "board" });
   }
 
-  async function createProject(name: string, repoRoot: string) {
+  async function createProject(name: string, repoRoot: string, groupId: string | null) {
     const created = await api<Project>("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ name, repoRoot: repoRoot.trim() || null }),
+      body: JSON.stringify({ name, repoRoot: repoRoot.trim() || null, groupId }),
     });
     await loadWorkspace(created.id);
     setSelection({ type: "board" });
+  }
+
+  async function createGroup(name: string) {
+    await api<ProjectGroup>("/api/project-groups", { method: "POST", body: JSON.stringify({ name }) });
+    setGroups(await api<ProjectGroup[]>("/api/project-groups"));
+  }
+
+  async function renameGroup(groupId: string, name: string) {
+    await api<ProjectGroup>(`/api/project-groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ name }) });
+    setGroups(await api<ProjectGroup[]>("/api/project-groups"));
+  }
+
+  async function deleteGroup(groupId: string) {
+    await api(`/api/project-groups/${groupId}`, { method: "DELETE" });
+    const [nextProjects, nextGroups] = await Promise.all([api<Project[]>("/api/projects"), api<ProjectGroup[]>("/api/project-groups")]);
+    setProjects(nextProjects);
+    setGroups(nextGroups);
+    setProject((current) => (current ? nextProjects.find((item) => item.id === current.id) ?? current : current));
+  }
+
+  async function moveProject(projectId: string, groupId: string | null) {
+    const updated = await api<Project>(`/api/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ groupId }) });
+    setProjects((rows) => rows.map((row) => (row.id === updated.id ? updated : row)));
+    setProject((current) => (current?.id === updated.id ? updated : current));
   }
 
   async function createRoom(kind: "channel" | "dm", title: string, workingDir?: string) {
@@ -283,7 +312,18 @@ export function App() {
     const q = search.trim().toLowerCase();
     const hits: Array<{ id: string; label: string; hint: string; go: () => void }> = [];
     for (const item of projects) {
-      hits.push({ id: `p-${item.id}`, label: item.name, hint: "Project", go: () => void selectProject(item.id) });
+      hits.push({ id: `p-${item.id}`, label: item.name, hint: projectSearchHint(item, groups), go: () => void selectProject(item.id) });
+    }
+    for (const group of groups) {
+      hits.push({
+        id: `g-${group.id}`,
+        label: group.name,
+        hint: "Project group",
+        go: () => {
+          const first = projects.find((item) => item.groupId === group.id);
+          if (first) void selectProject(first.id);
+        },
+      });
     }
     for (const room of cardRooms) {
       hits.push({
@@ -300,7 +340,7 @@ export function App() {
       hits.push({ id: `dm-${room.id}`, label: room.title, hint: "Direct message", go: () => setSelection({ type: "room", roomId: room.id, kind: "dm" }) });
     }
     return hits.filter((item) => !q || item.label.toLowerCase().includes(q) || item.hint.toLowerCase().includes(q)).slice(0, 12);
-  }, [cardRooms, channels, dms, projects, search]);
+  }, [cardRooms, channels, dms, groups, projects, search]);
 
   if (!authReady) return <p className="p-6 text-sm text-muted">Loading Viocode.</p>;
   if (needsLogin || !session) {
@@ -341,6 +381,7 @@ export function App() {
             organizations={organizations}
             project={project}
             projects={projects}
+            groups={groups}
             channels={channels}
             dms={dms}
             cardRooms={cardRooms}
@@ -366,6 +407,10 @@ export function App() {
               setSelection({ type: "board" });
               setCardCreateTick((value) => value + 1);
             }}
+            onCreateGroup={createGroup}
+            onRenameGroup={renameGroup}
+            onDeleteGroup={deleteGroup}
+            onMoveProject={moveProject}
             onLogout={() => void logout()}
             onLogin={() => setNeedsLogin(true)}
             onSearch={() => setSearchOpen(true)}
@@ -378,6 +423,7 @@ export function App() {
               <Board
                 project={project}
                 projects={projects}
+                groups={groups}
                 organization={organization}
                 agents={agents}
                 activeRuns={activeRuns}

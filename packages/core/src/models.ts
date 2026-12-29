@@ -49,6 +49,16 @@ export interface Project {
   gitProvider: GitProviderId | null;
   gitRemote: string | null;
   issueTracker: IssueTrackerId;
+  groupId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectGroup {
+  id: string;
+  organizationId: string;
+  name: string;
+  position: number;
   createdAt: string;
   updatedAt: string;
 }

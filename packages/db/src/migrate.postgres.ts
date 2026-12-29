@@ -770,6 +770,23 @@ WHERE members.id IN (
 );
 `;
 
+const PROJECT_GROUPS_SQL = `
+CREATE TABLE IF NOT EXISTS project_groups (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS group_id TEXT;
+
+CREATE INDEX IF NOT EXISTS project_groups_org ON project_groups(organization_id);
+CREATE UNIQUE INDEX IF NOT EXISTS project_groups_org_name ON project_groups(organization_id, name);
+CREATE INDEX IF NOT EXISTS projects_group ON projects(group_id);
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -780,6 +797,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "007_user_local_paths": USER_LOCAL_PATHS_SQL,
   "008_private_dms": PRIVATE_DMS_SQL,
   "009_org_admins": ORG_ADMINS_SQL,
+  "010_project_groups": PROJECT_GROUPS_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

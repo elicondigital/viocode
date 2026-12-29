@@ -51,10 +51,30 @@ export const projects = pgTable(
     gitProvider: text("git_provider"),
     gitRemote: text("git_remote"),
     issueTracker: text("issue_tracker").notNull().default("native"),
+    groupId: text("group_id"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
   },
-  (table) => [uniqueIndex("projects_org_slug").on(table.organizationId, table.slug)],
+  (table) => [
+    uniqueIndex("projects_org_slug").on(table.organizationId, table.slug),
+    index("projects_group").on(table.groupId),
+  ],
+);
+
+export const projectGroups = pgTable(
+  "project_groups",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id").notNull(),
+    name: text("name").notNull(),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [
+    index("project_groups_org").on(table.organizationId),
+    uniqueIndex("project_groups_org_name").on(table.organizationId, table.name),
+  ],
 );
 
 export const boardColumns = pgTable(
@@ -528,6 +548,7 @@ export const postgresSchema = {
   organizations,
   organizationMembers,
   projects,
+  projectGroups,
   boardColumns,
   cards,
   rooms,

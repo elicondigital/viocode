@@ -31,6 +31,13 @@ const PATHS: Record<string, ReactNode> = {
   down: <path d="m6 9 6 6 6-6" />,
   updown: <path d="m7 15 5 5 5-5M7 9l5-5 5 5" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  more: (
+    <>
+      <circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none" />
+    </>
+  ),
   check: <path d="m5 12 4 4L19 6" />,
   branch: (
     <>

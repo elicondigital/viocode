@@ -7,6 +7,7 @@ import {
   type Card,
   type Organization,
   type Project,
+  type ProjectGroup,
   type ProjectGitIntegration,
   type UserAccount,
   type WorkflowColumn,
@@ -28,6 +29,7 @@ const COLUMN_ICON: Record<string, { icon: string; color: string }> = {
 export function Board({
   project,
   projects,
+  groups,
   organization,
   agents,
   activeRuns,
@@ -45,6 +47,7 @@ export function Board({
 }: {
   project: Project | null;
   projects: Project[];
+  groups: ProjectGroup[];
   organization: Organization | null;
   agents: AgentProfile[];
   activeRuns: ActiveAgentRun[];
@@ -53,7 +56,7 @@ export function Board({
   hosted?: boolean;
   onOpenCard: (card: Card) => void;
   onSelectProject: (projectId: string) => void;
-  onCreateProject: (name: string, repoRoot: string) => Promise<void>;
+  onCreateProject: (name: string, repoRoot: string, groupId: string | null) => Promise<void>;
   onProject: (project: Project) => void;
   onOpenCollective: () => void;
   onOpenBoardSettings: () => void;
@@ -71,6 +74,7 @@ export function Board({
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [newRepo, setNewRepo] = useState("");
+  const [newGroupId, setNewGroupId] = useState("");
   const [repoRoot, setRepoRoot] = useState(project?.repoRoot ?? "");
   const [editingRepo, setEditingRepo] = useState(false);
   const [workflowOpen, setWorkflowOpen] = useState(false);
@@ -146,6 +150,7 @@ export function Board({
     }),
   }));
   const liveRuns = activeRuns.slice(0, 3);
+  const projectGroup = project?.groupId ? groups.find((item) => item.id === project.groupId) : undefined;
 
   return (
     <section className="main" style={{ height: "100%" }}>
@@ -155,6 +160,12 @@ export function Board({
           <Icon name="chevron" />
           <span>Projects</span>
           <Icon name="chevron" />
+          {projectGroup ? (
+            <>
+              <span>{projectGroup.name}</span>
+              <Icon name="chevron" />
+            </>
+          ) : null}
           <span style={{ color: "#d5d6cc" }}>{project?.name ?? "No project"}</span>
         </div>
         <div className="headrow">
@@ -275,10 +286,11 @@ export function Board({
           style={{ display: "flex", gap: 8, padding: "10px 20px", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}
           onSubmit={(event) => {
             event.preventDefault();
-            void onCreateProject(newName, newRepo)
+            void onCreateProject(newName, newRepo, newGroupId || null)
               .then(() => {
                 setNewName("");
                 setNewRepo("");
+                setNewGroupId("");
                 setCreating(false);
               })
               .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not create the board"));
@@ -288,6 +300,21 @@ export function Board({
           {hosted ? null : (
             <input value={newRepo} onChange={(event) => setNewRepo(event.target.value)} placeholder="Your folder on this computer" aria-label="Your folder on this computer" style={{ ...fieldStyle, flex: 1 }} />
           )}
+          {groups.length > 0 ? (
+            <select
+              value={newGroupId}
+              onChange={(event) => setNewGroupId(event.target.value)}
+              aria-label="Project group"
+              style={fieldStyle}
+            >
+              <option value="">Ungrouped</option>
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <button type="submit" className="btn primary">
             Create board
           </button>

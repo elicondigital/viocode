@@ -14,6 +14,7 @@ export {
   organizations,
   organizationMembers,
   projects,
+  projectGroups,
   boardColumns,
   cards,
   rooms,

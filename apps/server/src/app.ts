@@ -16,6 +16,7 @@ import {
   upsertProjectAgentRoleSchema,
   createMessageSchema,
   toggleReactionSchema,
+  createProjectGroupSchema,
   createProjectSchema,
   createReviewCommentSchema,
   createOrganizationSchema,
@@ -31,6 +32,7 @@ import {
   searchMemorySchema,
   updateAgentSchema,
   updateCardSchema,
+  updateProjectGroupSchema,
   updateProjectSchema,
   updateRoomSchema,
   updateSettingsSchema,
@@ -937,6 +939,30 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       return missing(c, "Memory not found.");
     }
     await memory.remove(existing.id);
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/project-groups", async (c) => c.json(await store.listProjectGroups(c.get("tenant").organization.id)));
+
+  app.post("/api/project-groups", async (c) => {
+    const parsed = createProjectGroupSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const group = await store.createProjectGroup(c.get("tenant").organization.id, parsed.data);
+    return c.json(group, 201);
+  });
+
+  app.patch("/api/project-groups/:groupId", async (c) => {
+    const parsed = updateProjectGroupSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const group = await store.getProjectGroup(c.req.param("groupId"));
+    if (!group || group.organizationId !== c.get("tenant").organization.id) return missing(c, "Group not found.");
+    return c.json(await store.updateProjectGroup(group.id, parsed.data));
+  });
+
+  app.delete("/api/project-groups/:groupId", async (c) => {
+    const group = await store.getProjectGroup(c.req.param("groupId"));
+    if (!group || group.organizationId !== c.get("tenant").organization.id) return missing(c, "Group not found.");
+    await store.deleteProjectGroup(group.id);
     return c.json({ ok: true });
   });
 
