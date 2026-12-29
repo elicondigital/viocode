@@ -21,7 +21,7 @@ Each card gets an isolated `git worktree` and a branch (`viocode/card-<id>`). `g
 
 ### Multiplayer rooms
 
-A room is a card, a channel, or a direct message. All three share one message table and one WebSocket stream. Messages, inline review comments, and push approvals are attributed to the signed-in user. Mention `@mock` for the built-in local agent, `@claude`, `@codex`, or `@opencode` for those CLIs, or a custom handle such as `@backend` after you create that agent profile.
+A room is a card, a channel, or a direct message. Cards and channels belong to a project. A direct message is a private one-to-one conversation between you and one agent or one teammate in the same organization. It is not tied to a board, stays in the sidebar when you switch projects, and works even when no project exists. All three share one message table and one WebSocket stream. Messages, inline review comments, and push approvals are attributed to the signed-in user. In a channel or card room, mention `@mock` for the built-in local agent, `@claude`, `@codex`, or `@opencode` for those CLIs, or a custom handle such as `@backend` after you create that agent profile. In an agent DM, every message you send goes to that agent with no mention. In a teammate DM, no agent runs.
 
 ### Review-first diffs
 
@@ -83,7 +83,7 @@ npm run dev
 
 This path is zero-config. SQLite is the database. `VIOCODE_AUTH_MODE` defaults to `local`, so the local owner is signed in automatically. Semantic search uses a local hash embedding and in-database cosine similarity when Qdrant is not running.
 
-Open Settings to set your folder on this computer for the current project, detect CLIs, connect a runner, and store API keys. Each person sets their own folder. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`.
+Open Settings to set your folder on this computer for the current project, detect CLIs, connect a runner, and store API keys. Each person sets their own folder. Open Agents to create a profile such as `@backend`, choose `cli-claude` or `api-claude`, add instructions, and set env vars such as `BITBUCKET_TOKEN`. Open a card and send `@mock draft a fix`. Open Direct Messages, pick an agent or teammate, and send a message. Agent DMs use your runner when one is connected. With no folder, the job uses the runner scratch directory.
 
 To populate a local development workspace for screenshots, start the app and run `VIOCODE_DEMO_SEED=1 npm run demo-seed`. That script is opt-in and does not run on server start.
 

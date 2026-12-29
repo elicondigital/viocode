@@ -88,17 +88,36 @@ export interface CardAgentBadge {
   role: string | null;
 }
 
+export const DM_PEER_KINDS = ["user", "agent"] as const;
+export type DmPeerKind = (typeof DM_PEER_KINDS)[number];
+
 export interface Room {
   id: string;
-  projectId: string;
+  organizationId: string | null;
+  projectId: string | null;
   kind: RoomKind;
   title: string;
   cardId: string | null;
   participantIds: string[];
   workingDir: string | null;
   localPath?: string | null;
+  dmUserId: string | null;
+  dmPeerKind: DmPeerKind | null;
+  dmPeerId: string | null;
+  dmPeerName?: string | null;
+  dmPeerHandle?: string | null;
+  dmPeerAvatarUrl?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DmCandidate {
+  peerKind: DmPeerKind;
+  peerId: string;
+  name: string;
+  handle: string;
+  avatarUrl: string | null;
+  existingRoomId: string | null;
 }
 
 export interface MentionRef {
@@ -151,7 +170,7 @@ export interface SavedMessage {
   roomName: string;
   roomKind: RoomKind;
   cardId: string | null;
-  projectId: string;
+  projectId: string | null;
   authorName: string;
   body: string;
   createdAt: string;

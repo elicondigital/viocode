@@ -15,7 +15,9 @@ A room is the only conversation. `rooms.kind` is one of:
 | --- | --- | --- |
 | `card` | Created with a Kanban card, or promoted from a standalone room | Yes, through `cards.room_id` |
 | `channel` | Created from the Rooms list | No |
-| `dm` | Created from the Direct list | No |
+| `dm` | Created from the Direct Messages picker | No |
+
+Cards and channels belong to a project. A DM belongs to an organization, has no `project_id`, and is visible only to its participants. Agent DMs store the human user and the agent. Teammate DMs store the two user ids. Picking someone you already have a DM with reopens that room. The UI shows the other participant's name and avatar.
 
 All three store messages in `messages` and stream over the same socket, `GET /ws?roomId=`. An agent is an author with `author_type = agent`.
 
@@ -35,6 +37,12 @@ All three store messages in `messages` and stream over the same socket, `GET /ws
 | anything else | Human mention, stored, not dispatched |
 
 The runner passes the profile instructions, retrieved memories, decrypted per-agent env vars, and a bounded transcript of the current room into the adapter or the connected local runner. Earlier messages identify each author, keep chronological order, and stay separate from the current triggering message. Thread replies also include the parent and nearby room context. History is loaded only from the current room. Mentions and card or memory directives in earlier messages are neutralized so they cannot retrigger handoffs or side effects.
+
+In an agent DM, the server routes every human message to that DM's agent. Mentions of other agents are ignored, and agent replies do not start handoff hops. In a teammate DM, the server does not start agent runs.
+
+DM privacy is enforced on the server for room reads, message fetch and send, reactions, threads, saved messages, uploads, active runs, search lists, and WebSocket subscribe. Non-participants, including organization admins, get no DM content.
+
+`[[MEMORY:...]]` and `[[CARD:...]]` actions are disabled in DMs. Agent runs in a DM also skip the automatic run memory write. That keeps private conversation text out of shared organization memory, project memory, and boards. Existing agent and collective memories that did not come from a DM can still be read as context.
 
 ### Live streaming
 
@@ -100,7 +108,7 @@ Job frames:
 
 On execute, the runner creates or reuses `.viocode/worktrees/<card id>` on branch `viocode/card-<id>` when a folder is configured.
 
-Each user stores their own local folder for a project in `user_project_paths`, and an optional room folder in `user_room_paths`. The runner enforces a local allowlist and never falls back to another repository or to the home directory. A job with no folder uses a scratch directory under the runner data dir. Card work with no folder fails with a message in the room. `POST /api/runners/inspect-path` asks the connected runner to validate a folder before it is saved.
+Each user stores their own local folder for a project in `user_project_paths`, and an optional room folder in `user_room_paths`. The runner enforces a local allowlist and never falls back to another repository or to the home directory. A job with no folder uses a scratch directory under the runner data dir. Card work with no folder fails with a message in the room. Agent DMs are not tied to a project, so they use the DM room folder when one is set and otherwise use that scratch directory. Hosted mode still runs CLI jobs only on the requesting user's runner. Guardrails and budgets still apply when a DM has no project. `POST /api/runners/inspect-path` asks the connected runner to validate a folder before it is saved.
 
 | server to runner | `runner:inspect` | Validate a folder or list allowed folders and discovered repos |
 | runner to server | `runner:inspect-result` | Inspection result, allowlist, and discovered repos |
@@ -123,7 +131,7 @@ Each user stores their own local folder for a project in `user_project_paths`, a
 
 Before a run, Viocode injects the agent Consciousness, matching lookup memories, matching Collective Consciousness, the project roster, and memory directive instructions. Agents can persist facts with `[[MEMORY:CONSCIOUSNESS]]`, `[[MEMORY:STORE]]`, and `[[MEMORY:COLLECTIVE]]`. After a profiled run, a short lookup memory is also stored. The Agents view has a Memory tab, and Collective Consciousness is a top-level workspace view.
 
-Agent profiles can store an `avatar_url`. `project_agent_roles` assigns a role such as Coder or DevOps on a board. When an agent reply mentions another profile `@handle`, that agent is invoked in the same room and thread, with a maximum of 3 agent-to-agent hops.
+Agent profiles can store an `avatar_url`. `project_agent_roles` assigns a role such as Coder or DevOps on a board. When an agent reply mentions another profile `@handle`, that agent is invoked in the same room and thread, with a maximum of 3 agent-to-agent hops. Those hops stay off in DMs.
 
 ## 6. Guarded software factory
 
@@ -169,7 +177,9 @@ Tables added after the scaffold:
 - `organizations`, `organization_members`, `board_columns`
 - `message_reactions`, `saved_messages`, `message_attachments`
 
-Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, and `external_url`. Connected runners are in-memory sessions, not database rows.
+Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `guardrail_events`. Messages store `parent_message_id` for threaded replies. Cards also store `spec`, `plan`, `pull_request_status`, `external_tracker`, and `external_url`. Rooms store `organization_id`. DM rooms also store `dm_user_id`, `dm_peer_kind`, `dm_peer_id`, and a unique `dm_pair_key`. `project_id` is nullable so a DM can exist without a board. Connected runners are in-memory sessions, not database rows.
+
+Migration `008_private_dms` converts a legacy DM only when the participants are reliable: the title matches one agent or teammate, and the human authors identify the owner. Otherwise the room stays in its project as a normal channel and keeps its messages.
 
 Agents can persist card changes with `[[CARD:UPDATE]]` / `[[CARD:CREATE]]` JSON blocks, or a fenced `viocode-card` block. Directives are stripped from chat and replaced with a clickable badge. Updates stay inside the room's workspace and project.
 
@@ -207,6 +217,9 @@ The original board, room, and review routes remain. New routes include:
 | POST | `/api/uploads` | Upload an image or video for a room |
 | GET | `/api/uploads/:id` | Authenticated attachment download with Range support |
 | GET | `/api/agent-runs/active` | Agent runs currently in `running` status |
+| GET | `/api/dms` | Direct messages for the current user |
+| GET | `/api/dms/candidates` | Agents and teammates the current user can DM |
+| POST | `/api/dms` | Open or reopen a DM with one agent or teammate |
 
 ## 10. Web UI and Settings
 

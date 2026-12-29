@@ -76,10 +76,8 @@ export function neutralizeHistoryText(text: string): string {
 
 async function roomBelongsToOrganization(store: Store, room: Room, organizationId?: string): Promise<boolean> {
   if (!organizationId) return true;
-  const project = await store.getProject(room.projectId);
-  if (!project) return false;
-  if (project.organizationId && project.organizationId !== organizationId) return false;
-  return true;
+  const roomOrg = await store.roomOrganizationId(room);
+  return roomOrg === organizationId;
 }
 
 async function selectHistoryMessages(options: {

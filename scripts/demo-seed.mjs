@@ -80,10 +80,13 @@ for (const title of ["architecture", "releases", "incidents"]) {
   }
 }
 
-const dms = await api(`/api/rooms?projectId=${project.id}&kind=dm`);
-for (const title of ["claude", "codex", "opencode"]) {
-  if (!dms.some((room) => room.title.toLowerCase() === title)) {
-    await api("/api/rooms", { method: "POST", body: JSON.stringify({ projectId: project.id, kind: "dm", title }) });
+const agents = await api("/api/agent-profiles");
+const dms = await api("/api/dms");
+for (const handle of ["claude", "codex", "opencode"]) {
+  const agent = agents.find((item) => item.handle === handle);
+  if (!agent) continue;
+  if (!dms.some((room) => room.dmPeerId === agent.id)) {
+    await api("/api/dms", { method: "POST", body: JSON.stringify({ peerKind: "agent", peerId: agent.id }) });
   }
 }
 

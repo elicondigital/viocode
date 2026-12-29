@@ -28,7 +28,9 @@ import {
   type CreateMemoryInput,
   type CreateProjectInput,
   type CreateReviewCommentInput,
+  type CreateDmInput,
   type CreateRoomInput,
+  type DmCandidate,
   type GitProviderId,
   type GitSyncDirection,
   type GuardrailEvent,
@@ -68,6 +70,7 @@ import {
   type UserRole,
   type WorkflowColumn,
 } from "@viocode/core";
+import { agentDmPairKey, userDmPairKey } from "@viocode/db";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
 
@@ -218,7 +221,8 @@ export class Store {
     return rows.map((row) => this.toProject(row));
   }
 
-  async getProject(id: string): Promise<Project | null> {
+  async getProject(id: string | null | undefined): Promise<Project | null> {
+    if (!id) return null;
     const { projects } = this.t();
     const row = await one<typeof projects.$inferSelect>(this.dialect, this.db.select().from(projects).where(eq(projects.id, id)));
     return row ? this.toProject(row) : null;
@@ -301,6 +305,7 @@ export class Store {
     const cardId = createId("crd");
     const roomId = createId("rom");
     const plan = planWorktree(cardId, input.title);
+    const project = await this.getProject(input.projectId);
     const { cards, rooms } = this.t();
     await this.transaction(async (tx) => {
       await run(
@@ -330,12 +335,17 @@ export class Store {
         this.dialect,
         tx.insert(rooms).values({
           id: roomId,
+          organizationId: project?.organizationId ?? null,
           projectId: input.projectId,
           kind: "card",
           title: input.title,
           cardId,
           participantIds: this.jsonValue([LOCAL_PARTICIPANT]),
           workingDir: null,
+          dmUserId: null,
+          dmPeerKind: null,
+          dmPeerId: null,
+          dmPairKey: null,
           createdAt: now,
           updatedAt: now,
         }),
@@ -422,7 +432,179 @@ export class Store {
           this.dialect,
           this.db.select().from(rooms).where(eq(rooms.projectId, projectId)).orderBy(asc(rooms.createdAt)),
         );
-    return rows.map((row) => this.toRoom(row));
+    return rows.map((row) => this.toRoom(row)).filter((room) => room.kind !== "dm");
+  }
+
+  async listDirectMessages(organizationId: string, userId: string): Promise<Room[]> {
+    const { rooms } = this.t();
+    const rows = await many<typeof rooms.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(rooms)
+        .where(and(eq(rooms.organizationId, organizationId), eq(rooms.kind, "dm")))
+        .orderBy(asc(rooms.updatedAt)),
+    );
+    const visible: Room[] = [];
+    for (const row of rows) {
+      const room = this.toRoom(row);
+      if (this.userParticipatesInDm(room, userId)) visible.push(await this.presentDm(room, userId));
+    }
+    return visible;
+  }
+
+  async listDmCandidates(organizationId: string, userId: string): Promise<DmCandidate[]> {
+    const existing = await this.listDirectMessages(organizationId, userId);
+    const agents = await this.listAgents(organizationId);
+    const members = await this.listOrganizationMembers(organizationId);
+    const candidates: DmCandidate[] = [];
+    for (const agent of agents) {
+      const match = existing.find((room) => room.dmPeerKind === "agent" && room.dmPeerId === agent.id);
+      candidates.push({
+        peerKind: "agent",
+        peerId: agent.id,
+        name: agent.name,
+        handle: agent.handle,
+        avatarUrl: agent.avatarUrl,
+        existingRoomId: match?.id ?? null,
+      });
+    }
+    for (const member of members) {
+      if (member.userId === userId) continue;
+      const match = existing.find(
+        (room) =>
+          room.dmPeerKind === "user" &&
+          (room.dmPeerId === member.userId || room.dmUserId === member.userId) &&
+          room.participantIds.includes(member.userId),
+      );
+      candidates.push({
+        peerKind: "user",
+        peerId: member.userId,
+        name: member.displayName,
+        handle: member.handle,
+        avatarUrl: null,
+        existingRoomId: match?.id ?? null,
+      });
+    }
+    return candidates;
+  }
+
+  async openDirectMessage(organizationId: string, userId: string, input: CreateDmInput): Promise<Room> {
+    if (input.peerKind === "user" && input.peerId === userId) {
+      throw new StoreError(400, "invalid", "You cannot start a direct message with yourself.");
+    }
+    const pairKey =
+      input.peerKind === "agent"
+        ? agentDmPairKey(organizationId, userId, input.peerId)
+        : userDmPairKey(organizationId, userId, input.peerId);
+    const existing = await this.getRoomByPairKey(pairKey);
+    if (existing) {
+      if (!this.userParticipatesInDm(existing, userId)) throw new StoreError(404, "not_found", "Room not found.");
+      return this.presentDm(existing, userId);
+    }
+
+    let title = "Direct message";
+    let participantIds = [userId];
+    let dmUserId = userId;
+    let dmPeerId = input.peerId;
+    if (input.peerKind === "agent") {
+      const agent = await this.getAgent(input.peerId);
+      if (!agent || agent.organizationId !== organizationId) throw new StoreError(404, "not_found", "Agent not found.");
+      title = agent.name;
+    } else {
+      const member = await this.getOrganizationMember(organizationId, input.peerId);
+      const peer = await this.getUser(input.peerId);
+      if (!member || !peer) throw new StoreError(404, "not_found", "Teammate not found.");
+      title = peer.displayName;
+      const ordered = [userId, input.peerId].sort();
+      participantIds = ordered;
+      dmUserId = ordered[0]!;
+      dmPeerId = ordered[1]!;
+    }
+
+    const now = new Date();
+    const id = createId("rom");
+    const { rooms } = this.t();
+    try {
+      await run(
+        this.dialect,
+        this.db.insert(rooms).values({
+          id,
+          organizationId,
+          projectId: null,
+          kind: "dm",
+          title,
+          cardId: null,
+          participantIds: this.jsonValue(participantIds),
+          workingDir: null,
+          dmUserId,
+          dmPeerKind: input.peerKind,
+          dmPeerId,
+          dmPairKey: pairKey,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      const raced = await this.getRoomByPairKey(pairKey);
+      if (raced && this.userParticipatesInDm(raced, userId)) return this.presentDm(raced, userId);
+      throw error;
+    }
+    const room = await this.getRoom(id);
+    if (!room) throw new Error("Direct message insert failed");
+    return this.presentDm(room, userId);
+  }
+
+  async getRoomByPairKey(pairKey: string): Promise<Room | null> {
+    const { rooms } = this.t();
+    const row = await one<typeof rooms.$inferSelect>(this.dialect, this.db.select().from(rooms).where(eq(rooms.dmPairKey, pairKey)));
+    return row ? this.toRoom(row) : null;
+  }
+
+  userParticipatesInDm(room: Room, userId: string): boolean {
+    if (room.kind !== "dm") return false;
+    if (room.participantIds.includes(userId)) return true;
+    if (room.dmUserId === userId) return true;
+    if (room.dmPeerKind === "user" && room.dmPeerId === userId) return true;
+    return false;
+  }
+
+  async roomOrganizationId(room: Room): Promise<string | null> {
+    if (room.organizationId) return room.organizationId;
+    if (!room.projectId) return null;
+    return (await this.getProject(room.projectId))?.organizationId ?? null;
+  }
+
+  async userCanAccessRoom(room: Room, userId: string, organizationId: string): Promise<boolean> {
+    const roomOrg = await this.roomOrganizationId(room);
+    if (!roomOrg || roomOrg !== organizationId) return false;
+    if (room.kind === "dm") return this.userParticipatesInDm(room, userId);
+    const member = await this.getOrganizationMember(organizationId, userId);
+    return Boolean(member);
+  }
+
+  async presentDm(room: Room, viewerId: string): Promise<Room> {
+    if (room.kind !== "dm") return room;
+    if (room.dmPeerKind === "agent" && room.dmPeerId) {
+      const agent = await this.getAgent(room.dmPeerId);
+      return {
+        ...room,
+        title: agent?.name ?? room.title,
+        dmPeerName: agent?.name ?? room.title,
+        dmPeerHandle: agent?.handle ?? null,
+        dmPeerAvatarUrl: agent?.avatarUrl ?? null,
+      };
+    }
+    const peerId = room.dmUserId === viewerId ? room.dmPeerId : room.dmUserId;
+    const peer = peerId ? await this.getUser(peerId) : null;
+    return {
+      ...room,
+      title: peer?.displayName ?? room.title,
+      dmPeerName: peer?.displayName ?? room.title,
+      dmPeerHandle: peer?.handle ?? null,
+      dmPeerAvatarUrl: null,
+    };
   }
 
   async getRoom(id: string): Promise<Room | null> {
@@ -432,7 +614,8 @@ export class Store {
   }
 
   async createRoom(input: CreateRoomInput): Promise<Room> {
-    if (!(await this.getProject(input.projectId))) throw new StoreError(404, "not_found", "Project not found.");
+    const project = await this.getProject(input.projectId);
+    if (!project) throw new StoreError(404, "not_found", "Project not found.");
     const now = new Date();
     const id = createId("rom");
     const { rooms } = this.t();
@@ -440,12 +623,17 @@ export class Store {
       this.dialect,
       this.db.insert(rooms).values({
         id,
+        organizationId: project.organizationId,
         projectId: input.projectId,
         kind: input.kind,
         title: input.title,
         cardId: null,
         participantIds: this.jsonValue([LOCAL_PARTICIPANT]),
         workingDir: input.workingDir?.trim() ? input.workingDir.trim() : null,
+        dmUserId: null,
+        dmPeerKind: null,
+        dmPeerId: null,
+        dmPairKey: null,
         createdAt: now,
         updatedAt: now,
       }),
@@ -515,6 +703,9 @@ export class Store {
     const existing = await this.getRoom(roomId);
     if (!existing) throw new StoreError(404, "not_found", "Room not found.");
     if (existing.kind === "card") throw new StoreError(409, "conflict", "Room is already a card.");
+    if (existing.kind === "dm" || !existing.projectId) {
+      throw new StoreError(400, "invalid", "Direct messages cannot be turned into cards.");
+    }
     const now = new Date();
     const cardId = createId("crd");
     const title = input.title ?? existing.title;
@@ -702,8 +893,11 @@ export class Store {
     if (!message) throw new StoreError(404, "not_found", "Message not found.");
     const room = await this.getRoom(message.roomId);
     if (!room) throw new StoreError(404, "not_found", "Room not found.");
-    const project = await this.getProject(room.projectId);
-    if (!project || project.organizationId !== input.organizationId) {
+    const roomOrg = await this.roomOrganizationId(room);
+    if (!roomOrg || roomOrg !== input.organizationId) {
+      throw new StoreError(404, "not_found", "Message not found.");
+    }
+    if (room.kind === "dm" && !this.userParticipatesInDm(room, input.userId)) {
       throw new StoreError(404, "not_found", "Message not found.");
     }
     const { savedMessages } = this.t();
@@ -756,16 +950,18 @@ export class Store {
       const message = await this.getMessage(row.messageId);
       const room = await this.getRoom(row.roomId);
       if (!message || !room) continue;
+      if (room.kind === "dm" && !this.userParticipatesInDm(room, userId)) continue;
+      const presented = room.kind === "dm" ? await this.presentDm(room, userId) : room;
       items.push({
         id: row.id,
         userId: row.userId,
         organizationId: row.organizationId,
         messageId: row.messageId,
         roomId: row.roomId,
-        roomName: room.title,
-        roomKind: room.kind,
-        cardId: room.cardId,
-        projectId: room.projectId,
+        roomName: presented.title,
+        roomKind: presented.kind,
+        cardId: presented.cardId,
+        projectId: presented.projectId,
         authorName: message.authorName,
         body: message.body,
         createdAt: message.createdAt,
@@ -835,7 +1031,7 @@ export class Store {
     }
   }
 
-  async listActiveRuns(organizationId: string): Promise<ActiveAgentRun[]> {
+  async listActiveRuns(organizationId: string, viewerUserId?: string): Promise<ActiveAgentRun[]> {
     const { agentRuns } = this.t();
     const rows = await many<typeof agentRuns.$inferSelect>(
       this.dialect,
@@ -845,8 +1041,11 @@ export class Store {
     for (const row of rows) {
       const room = await this.getRoom(row.roomId);
       if (!room) continue;
-      const project = await this.getProject(room.projectId);
-      if (!project || project.organizationId !== organizationId) continue;
+      const roomOrg = await this.roomOrganizationId(room);
+      if (!roomOrg || roomOrg !== organizationId) continue;
+      if (room.kind === "dm") {
+        if (!viewerUserId || !this.userParticipatesInDm(room, viewerUserId)) continue;
+      }
       active.push({
         id: row.id,
         roomId: row.roomId,
@@ -2308,7 +2507,19 @@ export class Store {
 
   async addOrganizationMember(organizationId: string, userId: string, role: OrganizationRole = "member"): Promise<void> {
     const existing = await this.getOrganizationMember(organizationId, userId);
-    if (existing) return;
+    if (existing) {
+      if (existing.role !== role) {
+        const { organizationMembers } = this.t();
+        await run(
+          this.dialect,
+          this.db
+            .update(organizationMembers)
+            .set({ role })
+            .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.userId, userId))),
+        );
+      }
+      return;
+    }
     const { organizationMembers } = this.t();
     await run(
       this.dialect,
@@ -2439,14 +2650,19 @@ export class Store {
   }
 
   private toRoom(row: Tables["rooms"]["$inferSelect"]): Room {
+    const peerKind = row.dmPeerKind === "user" || row.dmPeerKind === "agent" ? row.dmPeerKind : null;
     return {
       id: row.id,
-      projectId: row.projectId,
+      organizationId: row.organizationId ?? null,
+      projectId: row.projectId ?? null,
       kind: asKind(row.kind),
       title: row.title,
       cardId: row.cardId,
       participantIds: asJson<string[]>(row.participantIds, []),
       workingDir: row.workingDir ?? null,
+      dmUserId: row.dmUserId ?? null,
+      dmPeerKind: peerKind,
+      dmPeerId: row.dmPeerId ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };

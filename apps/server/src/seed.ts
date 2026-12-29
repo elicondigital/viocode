@@ -109,16 +109,15 @@ export async function seedIfEmpty(store: Store, repoRoot: string | null, hosted 
     body: "Standalone channel. Turn it into a card when the thread should land on the board.",
   });
 
-  const dm = await store.createRoom({
-    projectId: project.id,
-    kind: "dm",
-    title: "Mock",
-  });
-  await store.addMessage({
-    roomId: dm.id,
-    authorType: "system",
-    authorId: "viocode",
-    authorName: "Viocode",
-    body: "Direct room. Mention @mock, @claude, @codex, or @opencode.",
-  });
+  const mock = await store.getAgentByHandle("mock", personal.id);
+  if (mock) {
+    const dm = await store.openDirectMessage(personal.id, local.id, { peerKind: "agent", peerId: mock.id });
+    await store.addMessage({
+      roomId: dm.id,
+      authorType: "system",
+      authorId: "viocode",
+      authorName: "Viocode",
+      body: "Private direct message with Mock. Every message you send here goes to this agent.",
+    });
+  }
 }

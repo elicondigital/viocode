@@ -60,9 +60,14 @@ export const updateCardSchema = z
 
 export const createRoomSchema = z.object({
   projectId: z.string().trim().min(1),
-  kind: z.enum(["channel", "dm"] as const),
+  kind: z.enum(["channel"] as const),
   title: z.string().trim().min(1).max(200),
   workingDir: z.string().trim().max(1000).nullable().optional(),
+});
+
+export const createDmSchema = z.object({
+  peerKind: z.enum(["user", "agent"] as const),
+  peerId: z.string().trim().min(1).max(80),
 });
 
 export const updateRoomSchema = z
@@ -278,6 +283,7 @@ export type AttachRepoInput = z.infer<typeof attachRepoSchema>;
 export type CreateCardInput = z.infer<typeof createCardSchema>;
 export type UpdateCardInput = z.infer<typeof updateCardSchema>;
 export type CreateRoomInput = z.infer<typeof createRoomSchema>;
+export type CreateDmInput = z.infer<typeof createDmSchema>;
 export type UpdateRoomInput = z.infer<typeof updateRoomSchema>;
 export type PromoteRoomInput = z.infer<typeof promoteRoomSchema>;
 export type CreateMessageInput = z.infer<typeof createMessageSchema>;

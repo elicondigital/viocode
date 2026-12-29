@@ -7,6 +7,7 @@ export const SCHEMA_MIGRATION_IDS = [
   "005_session_organization",
   "006_repair_memberships",
   "007_user_local_paths",
+  "008_private_dms",
 ] as const;
 
 export type SchemaMigrationId = (typeof SCHEMA_MIGRATION_IDS)[number];
