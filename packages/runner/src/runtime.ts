@@ -18,3 +18,10 @@ export function createRunnerRuntime(options: {
     scratchRoot: scratchRoot(dataDir),
   };
 }
+
+export function reloadAllowedFolders(runtime: RunnerRuntime, folders: string[]): boolean {
+  const next = resolveAllowedFolders(folders);
+  const changed = next.length !== runtime.allowedFolders.length || next.some((folder, index) => folder !== runtime.allowedFolders[index]);
+  runtime.allowedFolders = next;
+  return changed;
+}

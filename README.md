@@ -97,7 +97,7 @@ curl -fsSL http://127.0.0.1:8787/runner/install.sh | sh -s -- --server http://12
 
 That command downloads a self-contained runner bundle from the control plane, stores the token in `~/.config/viocode-runner/token` with owner-only permissions, and starts a per-user service. macOS uses launchd (`~/Library/LaunchAgents/io.viocode.runner.plist`). Linux uses a systemd user service (`~/.config/systemd/user/viocode-runner.service`). The service starts on login and restarts after crashes. Node.js 22 or newer is required. A git checkout and sudo are not required. Re-running the install command updates the existing install.
 
-One runner can serve many projects. The install command no longer pins a repository. `--allow` sets the folders the runner may use. The default is `~/Projects`. The server cannot make the runner work outside those folders. Paths are resolved through symlinks before the check. Add another folder later with `viocode-runner allow /path/to/folder`, then restart the runner service.
+One runner can serve many projects. The install command no longer pins a repository. `--allow` sets the folders the runner may use. The default is `~/Projects` when that folder already exists. The installer does not create missing folders. The server cannot make the runner work outside those folders. Paths are resolved through symlinks before the check. The installer writes `~/.local/bin/viocode-runner`. Add another folder later with `~/.local/bin/viocode-runner allow /path/to/folder`. The running runner picks up the new folder automatically.
 
 If you installed an older runner that used `--repo`, rerun the install command from Settings. Until you do, Viocode will not send that runner work for a folder other than the one it still reports.
 

@@ -76,7 +76,7 @@ Settings shows a copyable install command:
 curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> --token <bearer> --allow ~/Projects
 ```
 
-The control plane serves `GET /runner/install.sh`, `GET /runner/uninstall.sh`, and `GET /runner/bundle.tgz` without authentication. Those files contain no secrets or tenant data. The installer writes the runner to `~/.local/share/viocode-runner`, config to `~/.config/viocode-runner`, a local `uninstall.sh`, and a per-user launchd or systemd service. Uninstall is `curl -fsSL <control-plane>/runner/uninstall.sh | sh`, or `sh ~/.local/share/viocode-runner/uninstall.sh` when the control plane is offline. Both leave repositories and worktrees in place.
+The control plane serves `GET /runner/install.sh`, `GET /runner/uninstall.sh`, and `GET /runner/bundle.tgz` without authentication. Those files contain no secrets or tenant data. The installer writes the runner to `~/.local/share/viocode-runner`, config to `~/.config/viocode-runner`, a wrapper at `~/.local/bin/viocode-runner`, a local `uninstall.sh`, and a per-user launchd or systemd service. Uninstall is `curl -fsSL <control-plane>/runner/uninstall.sh | sh`, or `sh ~/.local/share/viocode-runner/uninstall.sh` when the control plane is offline. Both leave repositories and worktrees in place. Add an allowed folder with `~/.local/bin/viocode-runner allow /path/to/folder`.
 
 Auth uses the same Bearer token or session rules as the rest of the API. `VIOCODE_AUTH_MODE=local` accepts a runner without a token. `required` rejects a missing or invalid token.
 

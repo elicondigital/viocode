@@ -461,6 +461,41 @@ describe("runner websocket", () => {
     }
   });
 
+  it("picks up a newly allowed folder without restarting the runner", async () => {
+    const created = app();
+    const server = await listen(created);
+    const configDir = await mkdtemp(path.join(tmpdir(), "viocode-runner-reload-"));
+    tempDirs.push(configDir);
+    const first = await initRepo();
+    const second = await initRepo();
+    await writeFile(path.join(configDir, "config.json"), JSON.stringify({ server: `http://127.0.0.1:${server.port}`, allow: [first] }));
+    try {
+      const connection = startRunnerConnection({
+        server: `http://127.0.0.1:${server.port}`,
+        name: "reload-runner",
+        allowedFolders: [first],
+        configDir,
+        heartbeatMs: 150,
+        reconnect: false,
+        log: () => undefined,
+      });
+      closers.push(() => connection.close());
+      await waitFor(async () => {
+        const rows = await json<Array<{ allowedFolders: string[] }>>(await created.app.request("/api/runners"));
+        return rows[0]?.allowedFolders.includes(first) ? rows[0] : null;
+      });
+      await writeFile(path.join(configDir, "config.json"), JSON.stringify({ server: `http://127.0.0.1:${server.port}`, allow: [first, second] }));
+      const updated = await waitFor(async () => {
+        const rows = await json<Array<{ allowedFolders: string[] }>>(await created.app.request("/api/runners"));
+        return rows[0]?.allowedFolders.includes(second) ? rows[0] : null;
+      });
+      expect(updated.allowedFolders).toEqual(expect.arrayContaining([first, second]));
+    } finally {
+      connectionCloseAll();
+      await server.close();
+    }
+  });
+
   it("saves a runner folder that does not exist on the control plane host", async () => {
     const created = app();
     const server = await listen(created);

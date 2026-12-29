@@ -314,13 +314,13 @@ export function SettingsView({
             </button>
           </div>
           <p className="mt-1 text-xs text-muted">
-            Install `viocode-runner` on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to ~/Projects. The server cannot make the runner work outside those folders. Add more later with `viocode-runner allow /path/to/folder`, then restart the runner.
+            Install <code>viocode-runner</code> on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to <code>~/Projects</code> when that folder already exists. The server cannot make the runner work outside those folders. Add more later with <code>~/.local/bin/viocode-runner allow /path/to/folder</code>. The running runner picks up the new folder automatically.
           </p>
           {runners.length === 0 ? (
             <p className="mt-3 text-sm text-muted">
               {hosted
                 ? "No runner is connected for your account. CLI agents stay idle until you connect viocode-runner from your machine."
-                : "No runner is connected. Local `npm run dev` still executes CLIs in process when they are on PATH."}
+                : <>No runner is connected. Local <code>npm run dev</code> still executes CLIs in process when they are on PATH.</>}
             </p>
           ) : (
             <ul className="mt-3 space-y-2">
@@ -375,7 +375,7 @@ export function SettingsView({
           <div className="mt-3 rounded border border-line bg-ink p-3">
             <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Uninstall command</div>
             <p className="mt-1 text-xs text-muted">
-              Stops the service and removes the installed runner, service definition, stored token, and logs. Repositories and worktrees are left in place. If the control plane is offline, run `sh ~/.local/share/viocode-runner/uninstall.sh`. Logs live in ~/Library/Logs/viocode-runner on macOS and ~/.local/state/viocode-runner on Linux.
+              Stops the service and removes the installed runner, service definition, stored token, wrapper command, and logs. Repositories and worktrees are left in place. If the control plane is offline, run <code>sh ~/.local/share/viocode-runner/uninstall.sh</code>. Logs live in <code>~/Library/Logs/viocode-runner</code> on macOS and <code>~/.local/state/viocode-runner</code> on Linux.
             </p>
             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{uninstallCommand}</pre>
             <button

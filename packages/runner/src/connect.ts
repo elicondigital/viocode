@@ -2,10 +2,11 @@ import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { WebSocket } from "ws";
 import { RUNNER_PROTOCOL_VERSION, type RunnerClientMessage, type RunnerServerMessage } from "@viocode/core";
+import { allowedFoldersFromConfig, loadRunnerConfig } from "./config.js";
 import { detectClis } from "./detect.js";
 import { discoverGitRepos } from "./discover.js";
 import { executeDiff, executeInspect, executeJob } from "./execute.js";
-import { createRunnerRuntime, type RunnerRuntime } from "./runtime.js";
+import { createRunnerRuntime, reloadAllowedFolders, type RunnerRuntime } from "./runtime.js";
 import { runnerSocketUrl } from "./url.js";
 
 export interface ConnectOptions {
@@ -18,6 +19,7 @@ export interface ConnectOptions {
   heartbeatMs?: number;
   reconnect?: boolean;
   dataDir?: string;
+  configDir?: string;
   log?: (line: string) => void;
   onAuthRejected?: (reason: string) => void;
 }
@@ -58,6 +60,28 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
 
+  const refreshAllowlist = () => {
+    if (!options.configDir) return false;
+    const stored = loadRunnerConfig(options.configDir);
+    return reloadAllowedFolders(runtime, allowedFoldersFromConfig(stored, allowedFolders));
+  };
+
+  const announce = () => {
+    refreshAllowlist();
+    void detectClis().then((clis) => {
+      send({
+        type: "runner:hello",
+        runnerId,
+        name,
+        hostname: hostname(),
+        clis,
+        repos: discoverGitRepos(runtime.allowedFolders),
+        protocolVersion: RUNNER_PROTOCOL_VERSION,
+        allowedFolders: runtime.allowedFolders,
+      });
+    });
+  };
+
   const connect = () => {
     if (closed) return;
     const url = runnerSocketUrl(options.server);
@@ -67,24 +91,15 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     socket.on("open", () => {
       attempt = 0;
       log(`Connected to ${url} as ${name} (${runnerId}).`);
-      void detectClis().then((clis) => {
-        send({
-          type: "runner:hello",
-          runnerId,
-          name,
-          hostname: hostname(),
-          clis,
-          repos: discoverGitRepos(runtime.allowedFolders),
-          protocolVersion: RUNNER_PROTOCOL_VERSION,
-          allowedFolders: runtime.allowedFolders,
-        });
-      });
+      announce();
       heartbeat = setInterval(() => {
-        send({ type: "runner:heartbeat", runnerId });
+        if (refreshAllowlist()) announce();
+        else send({ type: "runner:heartbeat", runnerId });
       }, heartbeatMs);
       heartbeat.unref?.();
     });
     socket.on("message", (data) => {
+      refreshAllowlist();
       void handleMessage(String(data), runtime, send, runnerId);
     });
     socket.on("close", (code, reason) => {

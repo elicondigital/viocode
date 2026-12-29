@@ -328,12 +328,19 @@ fi
 ALLOW_LIST=""
 append_allow() {
   candidate="$1"
+  required="${2:-1}"
   [ -n "$candidate" ] || return 0
   resolved="$(resolve_allow_dir "$candidate")"
   if [ ! -d "$resolved" ]; then
-    mkdir -p "$resolved" || die "Could not create allowed folder: $resolved"
+    if [ "$required" = "1" ]; then
+      die "Allowed folder does not exist: $resolved"
+    fi
+    printf '%s\n' "Allowed folder does not exist yet: $resolved"
+    printf '%s\n' "Create it later, or add another folder with ~/.local/bin/viocode-runner allow /path/to/folder"
   fi
-  [ -d "$resolved" ] || die "Allowed folder is not a directory: $resolved"
+  if [ -e "$resolved" ] && [ ! -d "$resolved" ]; then
+    die "Allowed folder is not a directory: $resolved"
+  fi
   case "
 $ALLOW_LIST
 " in
@@ -354,7 +361,7 @@ if [ -n "$EXISTING_ALLOW" ]; then
   IFS='
 '
   for item in $EXISTING_ALLOW; do
-    append_allow "$item"
+    append_allow "$item" 0
   done
   IFS="$OLDIFS"
 fi
@@ -371,7 +378,7 @@ if [ -n "$REPO" ]; then
   append_allow "$REPO"
 fi
 if [ -z "$ALLOW_LIST" ]; then
-  append_allow "$HOME/Projects"
+  append_allow "$HOME/Projects" 0
 fi
 
 # Config is owner-only. The token is stored separately from the service definition.
@@ -447,6 +454,22 @@ done
 EOF
 chmod 700 "$INSTALL_DIR/run.sh"
 
+BIN_DIR="$HOME/.local/bin"
+WRAPPER="$BIN_DIR/viocode-runner"
+mkdir -p "$BIN_DIR"
+cat > "$WRAPPER" <<EOF
+#!/bin/sh
+set -eu
+NODE_BIN="$ESCAPED_NODE"
+RUNNER="$ESCAPED_INSTALL/viocode-runner.mjs"
+CONFIG_DIR="$ESCAPED_CONFIG"
+case " \$* " in
+  *" --config-dir "*) exec "\$NODE_BIN" "\$RUNNER" "\$@" ;;
+  *) exec "\$NODE_BIN" "\$RUNNER" "\$@" --config-dir "\$CONFIG_DIR" ;;
+esac
+EOF
+chmod 755 "$WRAPPER"
+
 if [ "$OS" = "Darwin" ]; then
   mkdir -p "$HOME/Library/LaunchAgents"
   cat > "$PLIST" <<EOF
@@ -520,7 +543,7 @@ for item in $ALLOW_LIST; do
   printf '  %s\n' "$item"
 done
 IFS="$OLDIFS"
-printf '%s\n' "Add another folder later with: viocode-runner allow /path/to/folder"
+printf '%s\n' "Add another folder later with: ~/.local/bin/viocode-runner allow /path/to/folder"
 printf '%s\n' "The service starts on login and restarts after crashes."
 printf '%s\n' "To uninstall later, even if the control plane is offline:"
 printf '%s\n' "  sh $INSTALL_DIR/uninstall.sh"

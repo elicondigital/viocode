@@ -104,7 +104,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     try {
       const next = addAllowedFolder(configDir, parsed.folder);
       console.log(`Allowed folders:\n${next.map((item) => `  ${item}`).join("\n")}`);
-      console.log("Restart the runner service so the new folder takes effect.");
+      console.log("The running runner picks up the new folder automatically.");
       return 0;
     } catch (error) {
       console.error(error instanceof Error ? error.message : "Could not add that folder.");
@@ -130,6 +130,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         token,
         allowedFolders,
         name,
+        configDir: parsed.configDir,
         onAuthRejected: () => {
           connection.close();
           resolve(RUNNER_AUTH_REJECTED_EXIT);
