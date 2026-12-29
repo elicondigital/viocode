@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
+  setHostedUi,
   type ActiveAgentRun,
   type AgentProfile,
   type AuthSessionInfo,
@@ -96,6 +97,7 @@ export function App() {
   useEffect(() => {
     api<AuthSessionInfo>("/api/auth/me")
       .then((next) => {
+        setHostedUi(Boolean(next.hosted));
         setSession(next);
         setNeedsLogin(false);
       })
@@ -108,7 +110,7 @@ export function App() {
   useEffect(() => {
     if (!session) return;
     void loadWorkspace().catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : "API is not reachable. Start it with npm run dev.");
+      setError(reason instanceof Error ? reason.message : session?.hosted ? "The Viocode API is not reachable." : "API is not reachable. Start it with npm run dev.");
     });
   }, [loadWorkspace, session]);
 
@@ -250,11 +252,18 @@ export function App() {
 
   if (!authReady) return <p className="p-6 text-sm text-muted">Loading Viocode.</p>;
   if (needsLogin || !session) {
+    const path = window.location.pathname;
+    const initialMode = path === "/signup" || path === "/register" ? "register" : "login";
     return (
       <LoginView
+        initialMode={initialMode}
         onAuthed={(next) => {
+          setHostedUi(Boolean(next.hosted));
           setSession(next);
           setNeedsLogin(false);
+          if (path === "/login" || path === "/signin" || path === "/signup" || path === "/register") {
+            window.history.replaceState({}, "", "/");
+          }
         }}
         onCancel={session?.authMode === "local" ? () => setNeedsLogin(false) : undefined}
       />
@@ -318,6 +327,7 @@ export function App() {
                 activeRuns={activeRuns}
                 agentsRunning={agentsRunning}
                 user={session.user}
+                hosted={Boolean(session.hosted)}
                 onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })}
                 onSelectProject={(projectId) => void selectProject(projectId)}
                 onCreateProject={createProject}
@@ -390,6 +400,8 @@ export function App() {
             {selection.type === "settings" ? (
               <SettingsView
                 project={project}
+                hosted={Boolean(session.hosted)}
+                publicUrl={session.publicUrl ?? null}
                 onProject={(next) => {
                   setProject(next);
                   setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));

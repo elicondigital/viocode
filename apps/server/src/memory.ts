@@ -52,7 +52,13 @@ export class MemoryStore {
     if (this.qdrant) {
       try {
         await this.qdrant.ensureCollection(vector.length);
-        const hits = await this.qdrant.search(vector, limit * 3);
+        const hits = await this.qdrant.search(
+          vector,
+          limit * 3,
+          filter.organizationId
+            ? { must: [{ key: "organizationId", match: { value: filter.organizationId } }] }
+            : undefined,
+        );
         const memories: AgentMemory[] = [];
         for (const hit of hits) {
           const memory = await this.store.getMemory(hit.id);
@@ -94,6 +100,7 @@ export class MemoryStore {
         payload: {
           agentId: memory.agentId,
           projectId: memory.projectId,
+          organizationId: memory.organizationId,
           scope: memory.scope,
           tier: memory.tier,
           text: memory.text,

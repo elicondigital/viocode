@@ -18,10 +18,14 @@ function shellQuote(value: string): string {
 
 export function SettingsView({
   project,
+  hosted = false,
+  publicUrl = null,
   onProject,
   onOrganizationsChanged,
 }: {
   project: Project | null;
+  hosted?: boolean;
+  publicUrl?: string | null;
   onProject: (project: Project) => void;
   onOrganizationsChanged: () => void;
 }) {
@@ -139,7 +143,9 @@ export function SettingsView({
     setNotice("Control plane URL saved.");
   }
 
-  const runnerServer = runnerConnectServer(controlPlaneUrl);
+  const runnerServer = hosted
+    ? (publicUrl || window.location.origin).replace(/\/$/, "")
+    : runnerConnectServer(controlPlaneUrl);
   const installCommand = [
     `curl -fsSL ${shellQuote(`${runnerServer}/runner/install.sh`)} | sh -s --`,
     `--server ${shellQuote(runnerServer)}`,
@@ -216,6 +222,7 @@ export function SettingsView({
 
       <div className="mt-6 max-w-2xl space-y-6">
         <OrganizationsPanel onChanged={onOrganizationsChanged} onError={setError} onNotice={setNotice} />
+        {hosted ? null : (
         <section className="rounded border border-line bg-panel p-4">
           <h2 className="text-sm font-medium">Control plane URL</h2>
           <p className="mt-1 text-xs text-muted">Point this browser at localhost or a self-hosted Viocode server. The UI is a web app, including on mobile.</p>
@@ -231,10 +238,15 @@ export function SettingsView({
             </button>
           </div>
         </section>
+        )}
 
         <section className="rounded border border-line bg-panel p-4">
-          <h2 className="text-sm font-medium">Local git repository</h2>
-          <p className="mt-1 text-xs text-muted">Type a local git checkout path. Each card gets an isolated worktree under this repository, either on the control plane host or on a connected runner.</p>
+          <h2 className="text-sm font-medium">{hosted ? "Runner git repository" : "Local git repository"}</h2>
+          <p className="mt-1 text-xs text-muted">
+            {hosted
+              ? "Type the git checkout path on the machine where your runner is connected. The hosted control plane never reads the server filesystem."
+              : "Type a local git checkout path. Each card gets an isolated worktree under this repository, either on the control plane host or on a connected runner."}
+          </p>
           <div className="mt-3 flex gap-2">
             <input
               value={repoPath}
@@ -259,7 +271,11 @@ export function SettingsView({
             Install `viocode-runner` on the machine that has your Claude Code, Codex, or OpenCode subscription. The installer needs Node.js 22 or newer, starts a per-user background service, and does not need a git checkout or sudo. The runner opens an outbound WebSocket, so you do not need port forwarding. Subscription tokens stay on that machine.
           </p>
           {runners.length === 0 ? (
-            <p className="mt-3 text-sm text-muted">No runner is connected. Local `npm run dev` still executes CLIs in process when they are on PATH.</p>
+            <p className="mt-3 text-sm text-muted">
+              {hosted
+                ? "No runner is connected for your account. CLI agents stay idle until you connect viocode-runner from your machine."
+                : "No runner is connected. Local `npm run dev` still executes CLIs in process when they are on PATH."}
+            </p>
           ) : (
             <ul className="mt-3 space-y-2">
               {runners.map((runner) => (
@@ -309,6 +325,7 @@ export function SettingsView({
               {copied === "uninstall" ? "Copied" : "Copy uninstall command"}
             </button>
           </div>
+          {hosted ? null : (
           <div className="mt-3 rounded border border-line bg-ink p-3">
             <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Foreground connect command</div>
             <p className="mt-1 text-xs text-muted">Use this from a Viocode checkout when you want the runner in the current terminal instead of the background service.</p>
@@ -321,11 +338,12 @@ export function SettingsView({
               {copied === "foreground" ? "Copied" : "Copy command"}
             </button>
           </div>
+          )}
         </section>
 
         <section className="rounded border border-line bg-panel p-4">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-sm font-medium">Local CLI subscriptions</h2>
+            <h2 className="text-sm font-medium">{hosted ? "Runner CLI subscriptions" : "Local CLI subscriptions"}</h2>
             <button
               type="button"
               onClick={() =>
@@ -338,7 +356,7 @@ export function SettingsView({
               }
               className="text-xs text-signal"
             >
-              Detect local CLIs
+              {hosted ? "Detect runner CLIs" : "Detect local CLIs"}
             </button>
           </div>
           <ul className="mt-3 space-y-2">

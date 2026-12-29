@@ -81,8 +81,12 @@ import { ensureRunnerBundle, readRunnerInstallFile, renderInstallScript, request
 import { readWebFile, resolveWebFile } from "./static.js";
 import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
 import { avatarFileResponse, isAllowedAvatarUrl, publicAvatarPath, storeAvatarFile } from "./avatars.js";
-import { fileResponse, storeUpload } from "./uploads.js";
+import { fileResponse, MAX_UPLOAD_BYTES, storeUpload } from "./uploads.js";
 import { attachLocalRepo, WorktreeManager } from "./worktree-manager.js";
+import { clientIp, loadHostedRuntime, originAllowed, requestIsHttps, type HostedRuntime } from "./hosted.js";
+import { createAuthRateLimiters } from "./rate-limit.js";
+import { applySecurityHeaders } from "./security-headers.js";
+import { assertSafeOptionalUrl, createGuardedFetch, type HostLookup } from "./ssrf.js";
 
 export interface AppOptions {
   databaseFile?: string;
@@ -100,6 +104,11 @@ export interface AppOptions {
   fetchImpl?: typeof fetch;
   runners?: RunnerRegistry;
   dataDir?: string;
+  hosted?: boolean;
+  publicUrl?: string | null;
+  allowSignup?: boolean;
+  trustProxy?: boolean;
+  lookupImpl?: HostLookup;
 }
 
 export interface ViocodeApp {
@@ -124,30 +133,41 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   const store = new Store(handle);
   const hub = new RoomHub();
   const policy = loadPolicy(repoRoot);
-  const secretBox = options.secretBox ?? loadSecretBox();
+  const hostedRuntime = loadHostedRuntime(process.env, {
+    hosted: options.hosted,
+    publicUrl: options.publicUrl,
+    allowSignup: options.allowSignup,
+    trustProxy: options.trustProxy,
+  });
+  const hosted = hostedRuntime.hosted;
+  const secretBox = options.secretBox ?? loadSecretBox(process.env, { hosted });
   const worktrees = new WorktreeManager();
   const runners = options.runners ?? new RunnerRegistry();
   const embeddings = createEmbeddingProvider();
   const qdrant = options.qdrantUrl ? new QdrantClient(options.qdrantUrl) : null;
   const memory = new MemoryStore(store, embeddings, qdrant);
+  const materializeWorktrees = hosted ? false : (options.materializeWorktrees ?? false);
+  const authMode = hosted ? "required" : resolveAuthMode(process.env, options.authMode);
+  const fetchImpl = createGuardedFetch(options.fetchImpl ?? fetch, { hosted, lookup: options.lookupImpl });
+  const rateLimiters = createAuthRateLimiters();
   const registry =
     options.registry ??
-    createRegistry({
-      anthropic: () => providerSecret(store, secretBox, "api-anthropic", currentOrganizationId()),
-      openai: async () => {
-        const openai = await providerSecret(store, secretBox, "api-openai", currentOrganizationId());
-        if (openai.apiKey) return openai;
-        return providerSecret(store, secretBox, "api-openrouter", currentOrganizationId());
+    createRegistry(
+      {
+        anthropic: () => providerSecret(store, secretBox, "api-anthropic", currentOrganizationId()),
+        openai: async () => {
+          const openai = await providerSecret(store, secretBox, "api-openai", currentOrganizationId());
+          if (openai.apiKey) return openai;
+          return providerSecret(store, secretBox, "api-openrouter", currentOrganizationId());
+        },
+        openrouter: () => providerSecret(store, secretBox, "api-openrouter", currentOrganizationId()),
       },
-      openrouter: () => providerSecret(store, secretBox, "api-openrouter", currentOrganizationId()),
-    });
+      fetchImpl,
+    );
   const syncAgents = options.syncAgents ?? false;
   const streamDelayMs = options.streamDelayMs ?? (syncAgents ? 0 : 36);
   const webRoot = options.webRoot === undefined ? defaultWebRoot(repoRoot) : options.webRoot;
-  const materializeWorktrees = options.materializeWorktrees ?? false;
-  const authMode = resolveAuthMode(process.env, options.authMode);
-  const fetchImpl = options.fetchImpl ?? fetch;
-  void ensureLocalUser(store);
+  if (!hosted) void ensureLocalUser(store);
 
   const app = new Hono<{ Variables: { user: AuthUser; tenant: TenantContext } }>();
 
@@ -164,14 +184,26 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
 
   app.use("*", async (c, next) => {
     const origin = c.req.header("origin");
-    if (origin) {
+    const https = requestIsHttps({
+      publicUrl: hostedRuntime.publicUrl,
+      forwardedProto: c.req.header("x-forwarded-proto"),
+      trustProxy: hostedRuntime.trustProxy,
+    });
+    if (origin && originAllowed({ origin, hosted, publicUrl: hostedRuntime.publicUrl, hostHeader: c.req.header("host") })) {
       c.header("Access-Control-Allow-Origin", origin);
       c.header("Access-Control-Allow-Credentials", "true");
       c.header("Access-Control-Allow-Headers", "content-type, authorization, x-viocode-org");
       c.header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+      c.header("Vary", "Origin");
     }
-    if (c.req.method === "OPTIONS") return c.body(null, 204);
+    if (c.req.method === "OPTIONS") {
+      const headers = new Headers();
+      applySecurityHeaders(headers, { hosted, https });
+      headers.forEach((value, key) => c.header(key, value));
+      return c.body(null, 204);
+    }
     await next();
+    applySecurityHeaders(c.res.headers, { hosted, https });
   });
 
   app.use("/api/*", async (c, next) => {
@@ -215,10 +247,27 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       dialect: handle.dialect,
       qdrant: Boolean(options.qdrantUrl),
       authMode,
+      hosted,
+      allowSignup: hostedRuntime.allowSignup,
+      publicUrl: hostedRuntime.publicUrl,
+    }),
+  );
+
+  app.get("/api/auth/status", (c) =>
+    c.json({
+      authMode,
+      hosted,
+      allowSignup: hostedRuntime.allowSignup,
+      publicUrl: hostedRuntime.publicUrl,
     }),
   );
 
   app.post("/api/auth/register", async (c) => {
+    if (!hostedRuntime.allowSignup) {
+      return c.json({ error: { code: "signup_closed", message: "Public sign-up is closed." } }, 403);
+    }
+    const limited = limitAuth(c, rateLimiters.register, hostedRuntime, "register");
+    if (limited) return limited;
     const parsed = registerSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     const password = hashPassword(parsed.data.password);
@@ -236,11 +285,13 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     await store.ensurePersonalOrganization(user);
     const token = newSessionToken();
     await store.createSession({ userId: user.id, tokenHash: hashToken(token), kind: "cookie", expiresAt: sessionExpiry() });
-    c.header("Set-Cookie", sessionCookie(token));
-    return c.json({ user, authMode }, 201);
+    c.header("Set-Cookie", sessionCookie(token, undefined, cookieSecure(c, hostedRuntime)));
+    return c.json({ user, authMode, hosted, allowSignup: hostedRuntime.allowSignup, publicUrl: hostedRuntime.publicUrl }, 201);
   });
 
   app.post("/api/auth/login", async (c) => {
+    const limited = limitAuth(c, rateLimiters.login, hostedRuntime, "login");
+    if (limited) return limited;
     const parsed = loginSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     const byHandle = await lookupLogin(store, parsed.data.email);
@@ -249,9 +300,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     }
     const token = newSessionToken();
     await store.createSession({ userId: byHandle.id, tokenHash: hashToken(token), kind: "cookie", expiresAt: sessionExpiry() });
-    c.header("Set-Cookie", sessionCookie(token));
+    c.header("Set-Cookie", sessionCookie(token, undefined, cookieSecure(c, hostedRuntime)));
     const { passwordHash: _hash, passwordSalt: _salt, ...user } = byHandle;
-    return c.json({ user, authMode });
+    return c.json({ user, authMode, hosted, allowSignup: hostedRuntime.allowSignup, publicUrl: hostedRuntime.publicUrl });
   });
 
   app.post("/api/auth/logout", async (c) => {
@@ -263,7 +314,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     });
     const token = c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? cookieToken(c.req.header("cookie"));
     if (token) await store.deleteSessionByTokenHash(hashToken(token));
-    c.header("Set-Cookie", clearSessionCookie());
+    c.header("Set-Cookie", clearSessionCookie(cookieSecure(c, hostedRuntime)));
     return c.json({ ok: true, userId: user?.id ?? null });
   });
 
@@ -276,7 +327,13 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     });
     if (!user) return c.json({ error: { code: "unauthorized", message: "Sign in required." } }, 401);
     const account = await store.getUser(user.id);
-    return c.json({ user: account ?? user, authMode });
+    return c.json({
+      user: account ?? user,
+      authMode,
+      hosted,
+      allowSignup: hostedRuntime.allowSignup,
+      publicUrl: hostedRuntime.publicUrl,
+    });
   });
 
   app.post("/api/auth/tokens", async (c) => {
@@ -307,7 +364,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
 
   app.get("/api/agents", async (c) => c.json(await describeRegistry(registry)));
 
-  app.get("/api/runners", (c) => c.json(runners.list(c.get("tenant").organization.id)));
+  app.get("/api/runners", (c) =>
+    c.json(runners.list(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined)),
+  );
 
   app.get("/api/organizations", async (c) => {
     return c.json(await store.listOrganizationsForUser(c.get("user").id));
@@ -329,6 +388,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/organizations/join", async (c) => {
     const parsed = joinOrganizationSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    const limited = limitAuth(c, rateLimiters.invite, hostedRuntime, "invite");
+    if (limited) return limited;
     const org = await store.getOrganizationByName(parsed.data.name);
     if (!org || org.inviteCode !== parsed.data.code) {
       return c.json({ error: { code: "not_found", message: "No organization matches that name and invite code." } }, 404);
@@ -369,14 +430,26 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
 
   app.get("/api/settings", async (c) => {
     const settings = await store.getSettings(c.get("tenant").organization.id);
-    return c.json({ ...settings, secretWarning: secretBox.warning });
+    const controlPlaneUrl = hosted && hostedRuntime.publicUrl ? hostedRuntime.publicUrl : settings.controlPlaneUrl;
+    return c.json({ ...settings, controlPlaneUrl, secretWarning: hosted ? null : secretBox.warning, hosted, publicUrl: hostedRuntime.publicUrl });
   });
 
   app.patch("/api/settings", async (c) => {
     const parsed = updateSettingsSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const settings = await store.updateSettings(parsed.data, c.get("tenant").organization.id);
-    return c.json({ ...settings, secretWarning: secretBox.warning });
+    if (hosted && parsed.data.controlPlaneUrl && hostedRuntime.publicUrl && parsed.data.controlPlaneUrl.replace(/\/$/, "") !== hostedRuntime.publicUrl) {
+      return c.json({ error: { code: "invalid", message: "Hosted mode uses the public app URL. The control plane URL cannot be changed." } }, 400);
+    }
+    try {
+      await assertSafeOptionalUrl(parsed.data.ollamaBaseUrl, { hosted, lookup: options.lookupImpl });
+    } catch (error) {
+      return c.json({ error: { code: "invalid", message: error instanceof Error ? error.message : "Invalid URL." } }, 400);
+    }
+    const settings = await store.updateSettings(
+      hosted ? { ...parsed.data, controlPlaneUrl: hostedRuntime.publicUrl ?? parsed.data.controlPlaneUrl } : parsed.data,
+      c.get("tenant").organization.id,
+    );
+    return c.json({ ...settings, secretWarning: hosted ? null : secretBox.warning, hosted, publicUrl: hostedRuntime.publicUrl });
   });
 
   app.get("/api/providers", async (c) => {
@@ -400,6 +473,11 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.put("/api/providers", async (c) => {
     const parsed = upsertProviderSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    try {
+      await assertSafeOptionalUrl(parsed.data.baseUrl, { hosted, lookup: options.lookupImpl });
+    } catch (error) {
+      return c.json({ error: { code: "invalid", message: error instanceof Error ? error.message : "Invalid URL." } }, 400);
+    }
     const encryptedSecret =
       parsed.data.secret === undefined
         ? undefined
@@ -418,7 +496,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/providers/detect", async (c) => {
-    const remote = runners.detectedClis(c.get("tenant").organization.id);
+    const remote = runners.detectedClis(c.get("tenant").organization.id, hosted ? c.get("user").id : undefined);
     const detected = [];
     for (const spec of CLI_AGENT_SPECS) {
       const remoteAvailable =
@@ -427,7 +505,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         id: spec.id,
         label: spec.label,
         command: spec.command,
-        available: (await commandOnPath(spec.command)) || remoteAvailable,
+        available: hosted ? remoteAvailable : (await commandOnPath(spec.command)) || remoteAvailable,
       });
     }
     return c.json(detected);
@@ -493,8 +571,15 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       if (contentType.includes("application/json")) {
         const parsed = setAgentAvatarSchema.safeParse(await readJson(c));
         if (!parsed.success) return invalid(c, parsed.error);
-        if (!isAllowedAvatarUrl(parsed.data.avatarUrl)) {
+        if (!isAllowedAvatarUrl(parsed.data.avatarUrl, hosted)) {
           return c.json({ error: { code: "invalid", message: "Avatar URL must be http(s) or an uploaded image path." } }, 400);
+        }
+        if (hosted && /^https?:\/\//i.test(parsed.data.avatarUrl)) {
+          try {
+            await assertSafeOptionalUrl(parsed.data.avatarUrl, { hosted, lookup: options.lookupImpl });
+          } catch (error) {
+            return c.json({ error: { code: "invalid", message: error instanceof Error ? error.message : "Invalid avatar URL." } }, 400);
+          }
         }
         const updated = await store.setAgentAvatar(agent.id, parsed.data.avatarUrl);
         return c.json(await publicAgent(store, secretBox, updated));
@@ -523,7 +608,16 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/agent-profiles/:agentId/avatar", async (c) => {
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
-    if (agent.avatarUrl && /^https?:\/\//i.test(agent.avatarUrl)) return c.redirect(agent.avatarUrl);
+    if (agent.avatarUrl && /^https?:\/\//i.test(agent.avatarUrl)) {
+      if (hosted) {
+        try {
+          await assertSafeOptionalUrl(agent.avatarUrl, { hosted, lookup: options.lookupImpl });
+        } catch {
+          return missing(c, "Avatar not found.");
+        }
+      }
+      return c.redirect(agent.avatarUrl);
+    }
     return avatarFileResponse({ dataDir, agentId: agent.id, rangeHeader: c.req.header("range") });
   });
 
@@ -652,6 +746,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/projects", async (c) => {
     const parsed = createProjectSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    if (hosted && parsed.data.repoRoot && !runnerHasRepo(runners, parsed.data.repoRoot, c.get("tenant").organization.id, c.get("user").id)) {
+      return c.json({ error: { code: "invalid", message: "Hosted mode only accepts a repository path from a runner connected to your account." } }, 400);
+    }
     const project = await store.createProject(parsed.data, c.get("tenant").organization.id);
     await store.addProjectMember(project.id, c.get("user").id, "owner");
     return c.json(project, 201);
@@ -668,6 +765,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!parsed.success) return invalid(c, parsed.error);
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
+    if (hosted && parsed.data.repoRoot && !runnerHasRepo(runners, parsed.data.repoRoot, c.get("tenant").organization.id, c.get("user").id)) {
+      return c.json({ error: { code: "invalid", message: "Hosted mode only accepts a repository path from a runner connected to your account." } }, 400);
+    }
     return c.json(await store.updateProject(project.id, parsed.data));
   });
 
@@ -676,6 +776,21 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!project) return missing(c, "Project not found.");
     const parsed = attachRepoSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    if (hosted) {
+      const requested = parsed.data.repoPath;
+      if (!runnerHasRepo(runners, requested, c.get("tenant").organization.id, c.get("user").id)) {
+        return c.json(
+          {
+            error: {
+              code: "invalid",
+              message: "Hosted mode does not read the server filesystem. Connect your runner and attach a repository path from that machine.",
+            },
+          },
+          400,
+        );
+      }
+      return c.json(await store.updateProject(project.id, { repoRoot: requested }));
+    }
     try {
       const repoRootPath = await attachLocalRepo(parsed.data.repoPath);
       return c.json(await store.updateProject(project.id, { repoRoot: repoRootPath }));
@@ -733,7 +848,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     const board = await store.board(project.id);
-    if (project.repoRoot) {
+    if (!hosted && project.repoRoot) {
       for (const column of board.columns) {
         for (const card of column.cards) {
           const worktreePath = worktrees.resolveWorktreePath(project.repoRoot, card);
@@ -777,7 +892,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
     try {
-      return c.json(await syncProjectTracker({ store, secretBox, projectId: project.id, fetchImpl }));
+      return c.json(await syncProjectTracker({ store, secretBox, projectId: project.id, fetchImpl, allowEnvFallback: !hosted }));
     } catch (error) {
       const status = (error as { status?: number }).status;
       const code = (error as { code?: string }).code;
@@ -806,6 +921,11 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!project) return missing(c, "Project not found.");
     const parsed = upsertGitIntegrationSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    try {
+      await assertSafeOptionalUrl(parsed.data.baseUrl, { hosted, lookup: options.lookupImpl });
+    } catch (error) {
+      return c.json({ error: { code: "invalid", message: error instanceof Error ? error.message : "Invalid URL." } }, 400);
+    }
     const encryptedToken =
       parsed.data.token === undefined ? undefined : parsed.data.token ? encryptSecret(parsed.data.token, secretBox.key) : null;
     const saved = await store.upsertGitIntegration(project.id, {
@@ -832,6 +952,11 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!project) return missing(c, "Project not found.");
     const parsed = upsertJiraConfigSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    try {
+      await assertSafeOptionalUrl(parsed.data.baseUrl, { hosted, lookup: options.lookupImpl });
+    } catch (error) {
+      return c.json({ error: { code: "invalid", message: error instanceof Error ? error.message : "Invalid URL." } }, 400);
+    }
     const encryptedToken =
       parsed.data.token === undefined ? undefined : parsed.data.token ? encryptSecret(parsed.data.token, secretBox.key) : null;
     const saved = await store.upsertJiraConfig(project.id, {
@@ -867,7 +992,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const card = await store.updateCard(existing.id, parsed.data);
     hub.publish(card.roomId, { type: "card", action: "updated", card });
     if (parsed.data.status) {
-      await pushCardToJira({ store, secretBox, cardId: card.id, fetchImpl }).catch(() => undefined);
+      await pushCardToJira({ store, secretBox, cardId: card.id, fetchImpl, allowEnvFallback: !hosted }).catch(() => undefined);
     }
     return c.json(card);
   });
@@ -877,7 +1002,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!card) return missing(c, "Card not found.");
     const parsed = jiraPushCommentSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    await pushCardToJira({ store, secretBox, cardId: card.id, comment: parsed.data.body, fetchImpl });
+    await pushCardToJira({ store, secretBox, cardId: card.id, comment: parsed.data.body, fetchImpl, allowEnvFallback: !hosted });
     return c.json({ ok: true });
   });
 
@@ -905,6 +1030,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         cardId: card.id,
         user: c.get("user"),
         fetchImpl,
+        hosted,
+        allowEnvFallback: !hosted,
       });
       return c.json(result);
     } catch (error) {
@@ -929,7 +1056,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const project = await requireProject(store, c.get("tenant").organization.id, card.projectId);
     if (!project) return missing(c, "Project not found.");
     try {
-      return c.json(await syncPullRequest({ store, hub, secretBox, project, cardId: card.id, fetchImpl }));
+      return c.json(await syncPullRequest({ store, hub, secretBox, project, cardId: card.id, fetchImpl, allowEnvFallback: !hosted }));
     } catch (error) {
       if (error instanceof StoreError) throw error;
       const message = error instanceof Error ? error.message : "Could not sync the pull request.";
@@ -953,6 +1080,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         fetchImpl,
         runners,
         organizationId: c.get("tenant").organization.id,
+        userId: hosted ? c.get("user").id : undefined,
+        hosted,
+        allowEnvFallback: !hosted,
       }),
     );
   });
@@ -1091,6 +1221,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         decryptEnv: async (agentId) => decryptAgentEnv(store, secretBox, agentId),
         runners,
         organizationId,
+        userId: user.id,
+        hosted,
         parentMessageId,
         triggerMessageId: message.id,
       });
@@ -1165,6 +1297,10 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!file || typeof file === "string") {
       return c.json({ error: { code: "invalid", message: "A file is required." } }, 400);
     }
+    const declaredSize = Number(c.req.header("content-length") ?? "0");
+    if (Number.isFinite(declaredSize) && declaredSize > MAX_UPLOAD_BYTES + 1024 * 1024) {
+      return c.json({ error: { code: "invalid", message: "Files must be 50MB or smaller." } }, 400);
+    }
     try {
       const bytes = Buffer.from(await file.arrayBuffer());
       const stored = await storeUpload({
@@ -1206,11 +1342,14 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/runner/install.sh", (c) => {
     const source = readRunnerInstallFile(repoRoot, "install.sh");
     if (!source) return c.json({ error: { code: "not_found", message: "Runner installer is not available." } }, 404);
-    const origin = requestOrigin(c.req.url, {
-      proto: c.req.header("x-forwarded-proto"),
-      host: c.req.header("host"),
-      forwardedHost: c.req.header("x-forwarded-host"),
-    });
+    const origin =
+      hosted && hostedRuntime.publicUrl
+        ? hostedRuntime.publicUrl
+        : requestOrigin(c.req.url, {
+            proto: hostedRuntime.trustProxy ? c.req.header("x-forwarded-proto") : undefined,
+            host: c.req.header("host"),
+            forwardedHost: hostedRuntime.trustProxy ? c.req.header("x-forwarded-host") : undefined,
+          });
     return c.body(renderInstallScript(source, origin), 200, {
       "content-type": "text/plain; charset=utf-8",
       "cache-control": "no-cache",
@@ -1259,9 +1398,9 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     memory,
     worktrees,
     runners,
-    seed: () => seedIfEmpty(store, repoRoot),
-    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode, runners),
-    startBackgroundSync: () => startBackgroundSync(store, secretBox, fetchImpl),
+    seed: () => seedIfEmpty(store, repoRoot, hosted),
+    attachWebSocket: (server) => attachWebSocket(server, hub, store, authMode, runners, hostedRuntime),
+    startBackgroundSync: () => startBackgroundSync(store, secretBox, fetchImpl, !hosted),
     close: () => {
       runners.close();
       void handle.close();
@@ -1359,6 +1498,7 @@ function attachWebSocket(
   store: Store,
   authMode: AuthMode,
   runners: RunnerRegistry,
+  hostedRuntime: HostedRuntime,
 ): WebSocketServer {
   const rooms = new WebSocketServer({ noServer: true });
   const runnerWss = new WebSocketServer({ noServer: true });
@@ -1370,9 +1510,14 @@ function attachWebSocket(
       socket.close(1008, "roomId is required");
       return;
     }
-    void resolveSocketUser(store, authMode, request).then((user) => {
+    void resolveSocketUser(store, authMode, request).then(async (user) => {
       if (!user) {
         socket.close(1008, "Sign in required");
+        return;
+      }
+      const allowed = await userCanAccessRoom(store, user.id, roomId);
+      if (!allowed) {
+        socket.close(1008, "Room not found");
         return;
       }
       socket.send(JSON.stringify({ type: "ready", roomId }));
@@ -1407,6 +1552,27 @@ function attachWebSocket(
   });
 
   server.on("upgrade", (request, socket, head) => {
+    const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
+    const hostHeader = typeof request.headers.host === "string" ? request.headers.host : undefined;
+    if (
+      origin &&
+      !originAllowed({
+        origin,
+        hosted: hostedRuntime.hosted,
+        publicUrl: hostedRuntime.publicUrl,
+        hostHeader,
+      })
+    ) {
+      socket.destroy();
+      return;
+    }
+    if (hostedRuntime.hosted && !origin) {
+      const url = new URL(request.url ?? "/", "http://localhost");
+      if (url.pathname === "/ws") {
+        socket.destroy();
+        return;
+      }
+    }
     const url = new URL(request.url ?? "/", "http://localhost");
     if (url.pathname === "/ws") {
       rooms.handleUpgrade(request, socket, head, (ws) => {
@@ -1424,6 +1590,15 @@ function attachWebSocket(
   });
 
   return rooms;
+}
+
+async function userCanAccessRoom(store: Store, userId: string, roomId: string): Promise<boolean> {
+  const room = await store.getRoom(roomId);
+  if (!room) return false;
+  const project = await store.getProject(room.projectId);
+  if (!project?.organizationId) return false;
+  const member = await store.getOrganizationMember(project.organizationId, userId);
+  return Boolean(member);
 }
 
 function resolveSocketUser(
@@ -1451,6 +1626,12 @@ function canAttachRunnerRepo(runners: RunnerRegistry, repoPath: string, organiza
   const resolved = path.resolve(repoPath);
   if (online.some((runner) => runner.repos.includes(repoPath) || runner.repos.includes(resolved))) return true;
   return looksLikeAbsolutePath(repoPath);
+}
+
+function runnerHasRepo(runners: RunnerRegistry, repoPath: string, organizationId: string, userId: string): boolean {
+  const online = runners.list(organizationId, userId);
+  if (online.length === 0) return false;
+  return online.some((runner) => runner.repos.includes(repoPath) || runner.repos.length === 0);
 }
 
 function loadPolicy(repoRoot: string): GuardrailPolicy {
@@ -1482,14 +1663,14 @@ function cookieToken(header: string | undefined): string | null {
   return null;
 }
 
-function startBackgroundSync(store: Store, secretBox: SecretBox, fetchImpl: typeof fetch): () => void {
+function startBackgroundSync(store: Store, secretBox: SecretBox, fetchImpl: typeof fetch, allowEnvFallback: boolean): () => void {
   const timer = setInterval(() => {
     void store.listEnabledJiraConfigs().then(async (configs) => {
       for (const config of configs) {
         if (!config.syncIntervalSeconds) continue;
         const last = config.lastSyncedAt ? new Date(config.lastSyncedAt).getTime() : 0;
         if (Date.now() - last < config.syncIntervalSeconds * 1000) continue;
-        await syncProjectTracker({ store, secretBox, projectId: config.projectId, fetchImpl }).catch(() => undefined);
+        await syncProjectTracker({ store, secretBox, projectId: config.projectId, fetchImpl, allowEnvFallback }).catch(() => undefined);
       }
     });
   }, 15_000);
@@ -1519,4 +1700,37 @@ function invalid(c: { json: (body: unknown, status?: 400) => Response }, error: 
 
 function missing(c: { json: (body: unknown, status?: 404) => Response }, message: string) {
   return c.json({ error: { code: "not_found", message } }, 404);
+}
+
+function cookieSecure(
+  c: { req: { header: (name: string) => string | undefined } },
+  hostedRuntime: HostedRuntime,
+): boolean {
+  return requestIsHttps({
+    publicUrl: hostedRuntime.publicUrl,
+    forwardedProto: c.req.header("x-forwarded-proto"),
+    trustProxy: hostedRuntime.trustProxy,
+  });
+}
+
+function limitAuth(
+  c: {
+    req: { header: (name: string) => string | undefined };
+    json: (body: unknown, status?: 429) => Response;
+    header: (name: string, value: string) => void;
+  },
+  limiter: { hit: (key: string) => { ok: boolean; retryAfterSeconds: number } },
+  hostedRuntime: HostedRuntime,
+  action: string,
+): Response | null {
+  if (!hostedRuntime.hosted) return null;
+  const ip = clientIp({
+    forwardedFor: c.req.header("x-forwarded-for"),
+    realIp: c.req.header("x-real-ip"),
+    trustProxy: hostedRuntime.trustProxy,
+  });
+  const result = limiter.hit(`${action}:${ip}`);
+  if (result.ok) return null;
+  c.header("Retry-After", String(result.retryAfterSeconds));
+  return c.json({ error: { code: "rate_limited", message: "Too many attempts. Try again later." } }, 429);
 }

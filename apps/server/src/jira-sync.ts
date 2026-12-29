@@ -8,6 +8,7 @@ export async function syncProjectTracker(options: {
   secretBox: SecretBox;
   projectId: string;
   fetchImpl?: typeof fetch;
+  allowEnvFallback?: boolean;
 }): Promise<{ direction: "pull" | "push" | "bidirectional"; created: number; updated: number; skipped: number }> {
   const project = await options.store.getProject(options.projectId);
   if (!project) throw new Error("Project not found");
@@ -18,7 +19,7 @@ export async function syncProjectTracker(options: {
   }
   const config = await options.store.getJiraConfig(project.id);
   if (!config?.enabled || !config.encryptedToken || !config.baseUrl || !config.projectKey) {
-    const env = envJira();
+    const env = options.allowEnvFallback === false ? null : envJira();
     if (!env) {
       const error = new Error("Jira is not configured for this project.");
       (error as { status?: number; code?: string }).status = 409;
@@ -47,12 +48,13 @@ export async function pushCardToJira(options: {
   cardId: string;
   comment?: string;
   fetchImpl?: typeof fetch;
+  allowEnvFallback?: boolean;
 }): Promise<void> {
   const card = await options.store.getCard(options.cardId);
   if (!card?.externalKey) return;
   const project = await options.store.getProject(card.projectId);
   if (!project || project.issueTracker !== "jira") return;
-  const tracker = await trackerFor(options.store, options.secretBox, project.id, options.fetchImpl);
+  const tracker = await trackerFor(options.store, options.secretBox, project.id, options.fetchImpl, options.allowEnvFallback);
   if (!tracker) return;
   const config = await options.store.getJiraConfig(project.id);
   if (config && config.syncDirection === "pull") return;
@@ -125,6 +127,7 @@ async function trackerFor(
   secretBox: SecretBox,
   projectId: string,
   fetchImpl?: typeof fetch,
+  allowEnvFallback?: boolean,
 ): Promise<JiraIssueTracker | null> {
   const config = await store.getJiraConfig(projectId);
   if (config?.enabled && config.encryptedToken && config.baseUrl && config.projectKey) {
@@ -142,6 +145,7 @@ async function trackerFor(
       fetchImpl ?? fetch,
     );
   }
+  if (allowEnvFallback === false) return null;
   const env = envJira();
   return env ? new JiraIssueTracker(env, fetchImpl ?? fetch) : null;
 }

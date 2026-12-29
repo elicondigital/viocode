@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileResponse, resolveUploadType, sanitizeFilename } from "./uploads.js";
+import { assertUploadMagic, fileResponse, resolveUploadType, sanitizeFilename } from "./uploads.js";
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
@@ -26,9 +26,18 @@ export function isExternalAvatarUrl(value: string): boolean {
   return /^https?:\/\//i.test(value.trim());
 }
 
-export function isAllowedAvatarUrl(value: string): boolean {
+export function isAllowedAvatarUrl(value: string, hosted = false): boolean {
   const trimmed = value.trim();
-  if (isExternalAvatarUrl(trimmed)) return true;
+  if (isExternalAvatarUrl(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) return false;
+      if (hosted && parsed.protocol !== "https:") return false;
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  }
   return trimmed.startsWith("/api/agent-profiles/") || trimmed.startsWith("/api/uploads/");
 }
 
@@ -44,6 +53,7 @@ export async function storeAvatarFile(options: {
   const filename = sanitizeFilename(options.filename);
   const resolved = resolveUploadType(filename, options.mimeType);
   if (!resolved.mimeType.startsWith("image/")) throw new Error("Profile pictures must be png, jpg, jpeg, webp, or gif.");
+  assertUploadMagic(options.bytes, resolved.mimeType);
   mkdirSync(avatarsDir(options.dataDir), { recursive: true });
   await writeFile(avatarFilePath(options.dataDir, options.agentId), options.bytes);
   await writeFile(

@@ -23,6 +23,9 @@ export async function buildReview(options: {
   fetchImpl?: typeof fetch;
   runners?: RunnerRegistry;
   organizationId?: string;
+  userId?: string;
+  hosted?: boolean;
+  allowEnvFallback?: boolean;
 }): Promise<ReviewPayload> {
   const card = await options.store.getCard(options.cardId);
   if (!card) throw new Error("Card not found");
@@ -39,7 +42,7 @@ export async function buildReview(options: {
   };
   const extras = { comments, checks: [] as ReviewPayload["checks"], approval, canPush, guardrails: base };
 
-  if (options.worktrees && options.project.repoRoot) {
+  if (!options.hosted && options.worktrees && options.project.repoRoot) {
     const worktreePath = options.worktrees.resolveWorktreePath(options.project.repoRoot, card);
     if (existsSync(worktreePath)) {
       try {
@@ -74,6 +77,7 @@ export async function buildReview(options: {
         branchName: card.branchName,
         worktreePath: card.worktreePath,
         organizationId: options.organizationId ?? options.project.organizationId ?? undefined,
+        userId: options.userId,
       });
       if (remote && remote.files.length > 0) {
         return {
@@ -103,6 +107,7 @@ export async function buildReview(options: {
           secretBox: options.secretBox,
           project: options.project,
           fetchImpl: options.fetchImpl,
+          allowEnvFallback: options.allowEnvFallback,
         })
       : null;
   const provider = resolved?.provider ?? null;

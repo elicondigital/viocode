@@ -1,7 +1,8 @@
 import { ensureLocalUser } from "./auth.js";
 import type { Store } from "./store.js";
 
-export async function seedIfEmpty(store: Store, repoRoot: string | null): Promise<void> {
+export async function seedIfEmpty(store: Store, repoRoot: string | null, hosted = false): Promise<void> {
+  if (hosted) return;
   const local = await ensureLocalUser(store);
   const personal = await store.ensurePersonalOrganization(local);
   await store.backfillOrganization(personal.id);

@@ -10,8 +10,11 @@ export interface SecretBox {
   warning: string | null;
 }
 
-export function loadSecretBox(env: NodeJS.ProcessEnv = process.env): SecretBox {
+export function loadSecretBox(env: NodeJS.ProcessEnv = process.env, options: { hosted?: boolean } = {}): SecretBox {
   const configured = env.VIOCODE_SECRET_KEY?.trim();
+  if (options.hosted && !configured) {
+    throw new Error("VIOCODE_HOSTED requires VIOCODE_SECRET_KEY. Generate one with: openssl rand -hex 32");
+  }
   const usingDevFallback = !configured;
   if (usingDevFallback && !warnedFallback) {
     warnedFallback = true;

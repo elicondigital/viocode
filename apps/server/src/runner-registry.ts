@@ -134,10 +134,11 @@ export class RunnerRegistry {
     });
   }
 
-  list(organizationId?: string): ConnectedRunnerInfo[] {
+  list(organizationId?: string, userId?: string): ConnectedRunnerInfo[] {
     this.dropStale();
     return [...this.sessions.values()]
       .filter((session) => !organizationId || session.organizationId === organizationId)
+      .filter((session) => !userId || session.userId === userId)
       .map((session) => ({
         id: session.id,
         name: session.name,
@@ -149,12 +150,15 @@ export class RunnerRegistry {
       }));
   }
 
-  findMatch(adapterId: string, repoPath?: string | null, organizationId?: string): RunnerSession | null {
+  findMatch(adapterId: string, repoPath?: string | null, organizationId?: string, userId?: string): RunnerSession | null {
     this.dropStale();
     const command = cliCommandForAdapter(adapterId);
     if (!command || command === "mock") return null;
     const online = [...this.sessions.values()].filter(
-      (session) => session.clis[command] && (!organizationId || session.organizationId === organizationId),
+      (session) =>
+        session.clis[command] &&
+        (!organizationId || session.organizationId === organizationId) &&
+        (!userId || session.userId === userId),
     );
     if (online.length === 0) return null;
     if (repoPath) {
@@ -164,9 +168,11 @@ export class RunnerRegistry {
     return online[0] ?? null;
   }
 
-  findForDiff(repoPath?: string | null, organizationId?: string): RunnerSession | null {
+  findForDiff(repoPath?: string | null, organizationId?: string, userId?: string): RunnerSession | null {
     this.dropStale();
-    const online = [...this.sessions.values()].filter((session) => !organizationId || session.organizationId === organizationId);
+    const online = [...this.sessions.values()].filter(
+      (session) => (!organizationId || session.organizationId === organizationId) && (!userId || session.userId === userId),
+    );
     if (online.length === 0) return null;
     if (repoPath) {
       const matched = online.find((session) => session.repos.length === 0 || session.repos.includes(repoPath));
@@ -175,11 +181,12 @@ export class RunnerRegistry {
     return online[0] ?? null;
   }
 
-  detectedClis(organizationId?: string): RunnerCliDetection {
+  detectedClis(organizationId?: string, userId?: string): RunnerCliDetection {
     this.dropStale();
     const detected: RunnerCliDetection = { claude: false, codex: false, opencode: false, git: false };
     for (const session of this.sessions.values()) {
       if (organizationId && session.organizationId !== organizationId) continue;
+      if (userId && session.userId !== userId) continue;
       detected.claude ||= session.clis.claude;
       detected.codex ||= session.clis.codex;
       detected.opencode ||= session.clis.opencode;
@@ -245,8 +252,9 @@ export class RunnerRegistry {
     branchName: string;
     worktreePath: string;
     organizationId?: string;
+    userId?: string;
   }): Promise<RunnerDiffResult | null> {
-    const session = this.findForDiff(options.repoPath, options.organizationId);
+    const session = this.findForDiff(options.repoPath, options.organizationId, options.userId);
     if (!session) return this.cachedDiffs.get(options.cardId) ?? null;
     const requestId = `dif_${randomBytes(8).toString("hex")}`;
     try {

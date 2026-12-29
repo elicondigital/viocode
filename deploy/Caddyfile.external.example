@@ -1,0 +1,8 @@
+# Use this when the VPS already has Caddy on ports 80 and 443.
+# Point DNS for app.viocode.dev at this server, then reload Caddy.
+# The Compose stack publishes the app on 127.0.0.1:8787 by default.
+
+app.viocode.dev {
+	encode gzip
+	reverse_proxy 127.0.0.1:8787
+}

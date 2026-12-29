@@ -152,6 +152,8 @@ make down
 
 The older single-container SQLite compose file is replaced by this stack. If you only want the Node process, keep using `npm run dev` or `npm start`.
 
+For a public hosted instance, see [docs/hosted.md](docs/hosted.md). That path is opt-in with `VIOCODE_HOSTED=1` and `docker-compose.prod.yml`. Sign in at `/login` and sign up at `/signup`.
+
 ### Configuration
 
 Copy `.env.example` if you want to override the host, port, data directory, or provider credentials. The interesting switches:
@@ -179,7 +181,7 @@ Secrets are never returned raw. The API sends masked previews only. Local CLI su
 2. **Factory execution.** Worktrees, local and API providers, agent profiles, semantic memory, real diffs, inline review, Docker Postgres and Qdrant.
 3. **Live review, Jira, and accounts.** Approval-gated GitHub and Bitbucket push and pull requests, optional two-way Jira sync, and local or required auth.
 4. **Local runner.** Replace the Electron shell with `viocode-runner`, an outbound WebSocket daemon that uses the user's own CLI subscriptions.
-5. **Hosted cloud.** Organizations on `organization_id`, and hosted runners on [viocode.dev](https://viocode.dev). The self-hosted path stays the default for this repo.
+5. **Hosted cloud.** Organizations on `organization_id`, and a free hosted control plane at [app.viocode.dev](https://app.viocode.dev). The marketing site is [viocode.dev](https://viocode.dev). The self-hosted path stays the default for this repo.
 
 ## License
 

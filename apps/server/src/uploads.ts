@@ -64,6 +64,33 @@ export function resolveUploadType(filename: string, mimeType: string): { mimeTyp
   throw new Error("Only png, jpg, jpeg, webp, gif, mp4, webm, and mov files are allowed.");
 }
 
+export function sniffUploadMime(bytes: Buffer): string | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 6) {
+    const gif = bytes.subarray(0, 6).toString("ascii");
+    if (gif === "GIF87a" || gif === "GIF89a") return "image/gif";
+  }
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return "video/webm";
+  if (bytes.length >= 12 && bytes.subarray(4, 8).toString("ascii") === "ftyp") {
+    const brand = bytes.subarray(8, 12).toString("ascii");
+    if (brand.startsWith("qt")) return "video/quicktime";
+    return "video/mp4";
+  }
+  return null;
+}
+
+export function assertUploadMagic(bytes: Buffer, mimeType: string): void {
+  const sniffed = sniffUploadMime(bytes);
+  if (!sniffed) throw new Error("The file contents do not match an allowed image or video type.");
+  if (sniffed !== mimeType && !(mimeType === "video/mp4" && sniffed === "video/quicktime") && !(mimeType === "video/quicktime" && sniffed === "video/mp4")) {
+    throw new Error("The file contents do not match the declared file type.");
+  }
+}
+
 export async function storeUpload(options: {
   dataDir: string;
   filename: string;
@@ -74,6 +101,7 @@ export async function storeUpload(options: {
   if (options.bytes.byteLength > MAX_UPLOAD_BYTES) throw new Error("Files must be 50MB or smaller.");
   const filename = sanitizeFilename(options.filename);
   const resolved = resolveUploadType(filename, options.mimeType);
+  assertUploadMagic(options.bytes, resolved.mimeType);
   const id = createId("att");
   const dir = ensureUploadsDir(options.dataDir);
   const storagePath = path.join(dir, id);
@@ -125,6 +153,7 @@ export function fileResponse(options: {
     "accept-ranges": "bytes",
     "content-disposition": `inline; filename="${options.filename.replace(/"/g, "")}"`,
     "cache-control": "private, max-age=3600",
+    "x-content-type-options": "nosniff",
   });
   if (options.rangeHeader && !range) {
     headers.set("content-range", `bytes */${size}`);
