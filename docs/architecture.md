@@ -34,7 +34,7 @@ All three store messages in `messages` and stream over the same socket, `GET /ws
 | `@opencode` | `cli-opencode` |
 | anything else | Human mention, stored, not dispatched |
 
-The runner passes the profile instructions, retrieved memories, and decrypted per-agent env vars into the adapter or the connected local runner.
+The runner passes the profile instructions, retrieved memories, decrypted per-agent env vars, and a bounded transcript of the current room into the adapter or the connected local runner. Earlier messages identify each author, keep chronological order, and stay separate from the current triggering message. Thread replies also include the parent and nearby room context. History is loaded only from the current room. Mentions and card or memory directives in earlier messages are neutralized so they cannot retrigger handoffs or side effects.
 
 ### Live streaming
 

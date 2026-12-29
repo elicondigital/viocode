@@ -99,6 +99,9 @@ export async function composeAgentInstructions(options: {
         .join("\n")}`,
     );
   }
+  sections.push(
+    "The current request is the message under \"Current message (act on this now):\". Earlier room messages are context for references and pending work. Do not redo requests that were already completed.",
+  );
   sections.push(CARD_DIRECTIVE_INSTRUCTIONS);
 
   const memories = [...lookup, ...collective].map((item) => item.text);

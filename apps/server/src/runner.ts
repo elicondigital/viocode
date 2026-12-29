@@ -16,6 +16,7 @@ import type { RunnerRegistry } from "./runner-registry.js";
 import type { Store } from "./store.js";
 import type { WorktreeManager } from "./worktree-manager.js";
 import { composeAgentInstructions, MAX_AGENT_HOPS, mentionedAgentHandles } from "./agent-context.js";
+import { composeRoomConversation } from "./room-history.js";
 import { ensureApprovalRequest } from "./factory.js";
 import { applyCardDirectives, parseCardDirectives, stripCardDirectives } from "./card-directives.js";
 import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
@@ -50,6 +51,7 @@ export async function startAgentRuns(options: {
   runners?: RunnerRegistry;
   organizationId?: string;
   parentMessageId?: string | null;
+  triggerMessageId?: string | null;
   hopDepth?: number;
 }): Promise<void> {
   const runAll = () => Promise.all(options.targets.map((target) => runAdapter(options, target)));
@@ -99,6 +101,7 @@ async function runAdapter(
     runners?: RunnerRegistry;
     organizationId?: string;
     parentMessageId?: string | null;
+    triggerMessageId?: string | null;
     hopDepth?: number;
     sync: boolean;
   },
@@ -173,6 +176,14 @@ async function runAdapter(
     room: options.room,
     card,
   });
+  const conversation = await composeRoomConversation({
+    store: options.store,
+    room: options.room,
+    organizationId: options.organizationId,
+    triggerMessageId: options.triggerMessageId,
+    parentMessageId: options.parentMessageId,
+    fallbackBody: options.prompt,
+  });
   const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
 
   try {
@@ -185,7 +196,7 @@ async function runAdapter(
           room: options.room,
           card,
           projectRepo: repoPathForRunner(effectiveRepo, remoteRunner.repos),
-          prompt: options.prompt,
+          prompt: conversation.prompt,
           instructions: composed.instructions,
           memories: composed.memories,
           env,
@@ -199,7 +210,7 @@ async function runAdapter(
       ? null
       : await adapter.run(
           {
-            prompt: options.prompt,
+            prompt: conversation.prompt,
             roomId: options.room.id,
             cardId: options.room.cardId ?? undefined,
             cwd,
@@ -369,7 +380,7 @@ async function runAdapter(
         contributorName: target.agent.name,
       });
     }
-    await delegateMentions(options, target, displayBody);
+    await delegateMentions(options, target, displayBody, message.id);
     options.hub.publish(options.room.id, {
       type: "agent",
       runId: run.id,
@@ -420,10 +431,12 @@ async function delegateMentions(
     runners?: RunnerRegistry;
     organizationId?: string;
     parentMessageId?: string | null;
+    triggerMessageId?: string | null;
     hopDepth?: number;
   },
   target: RunTarget,
   body: string,
+  triggerMessageId: string,
 ): Promise<void> {
   const hopDepth = options.hopDepth ?? 0;
   if (hopDepth >= MAX_AGENT_HOPS) return;
@@ -441,6 +454,7 @@ async function delegateMentions(
     ...options,
     prompt: body,
     targets,
+    triggerMessageId,
     hopDepth: hopDepth + 1,
   });
 }

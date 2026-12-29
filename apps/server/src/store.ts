@@ -68,7 +68,7 @@ import {
   type UserRole,
   type WorkflowColumn,
 } from "@viocode/core";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { asJson, isUniqueViolation, many, one, run } from "./query.js";
 
 export class StoreError extends Error {
@@ -569,6 +569,34 @@ export class Store {
       this.db.select().from(messages).where(eq(messages.roomId, roomId)).orderBy(asc(messages.createdAt)),
     );
     return this.hydrateMessages(rows, userId);
+  }
+
+  async listRecentMessages(roomId: string, limit: number, userId?: string): Promise<Message[]> {
+    const { messages } = this.t();
+    const rows = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(messages)
+        .where(eq(messages.roomId, roomId))
+        .orderBy(desc(messages.createdAt))
+        .limit(Math.max(1, limit)),
+    );
+    return this.hydrateMessages(rows.reverse(), userId);
+  }
+
+  async listRecentRootMessages(roomId: string, limit: number, userId?: string): Promise<Message[]> {
+    const { messages } = this.t();
+    const rows = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.roomId, roomId), isNull(messages.parentMessageId)))
+        .orderBy(desc(messages.createdAt))
+        .limit(Math.max(1, limit)),
+    );
+    return this.hydrateMessages(rows.reverse(), userId);
   }
 
   async listRootMessages(roomId: string, userId?: string): Promise<Message[]> {
