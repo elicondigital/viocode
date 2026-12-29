@@ -39,6 +39,21 @@ describe("runner CLI helpers", () => {
     });
   });
 
+  it("parses the permissions command", () => {
+    expect(parseArgs(["permissions"])).toEqual({
+      command: "permissions",
+      help: false,
+      allow: [],
+    });
+    expect(parseArgs(["permissions", "read", "--config-dir", "/tmp/viocode-runner"])).toEqual({
+      command: "permissions",
+      help: false,
+      level: "read",
+      configDir: "/tmp/viocode-runner",
+      allow: [],
+    });
+  });
+
   it("treats the bundled runner filename as a direct CLI entry", () => {
     expect(isDirectRun("file:///tmp/viocode-runner.mjs", "/tmp/viocode-runner.mjs")).toBe(true);
     expect(isDirectRun("file:///repo/packages/runner/src/cli.ts", "/repo/packages/runner/src/cli.ts")).toBe(true);

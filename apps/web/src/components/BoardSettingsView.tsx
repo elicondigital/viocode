@@ -166,7 +166,7 @@ export function BoardSettingsView({
             </p>
             {runners[0]?.needsUpgrade ? (
               <p className="mt-2 text-xs text-hold">
-                This runner is outdated and still pins one repository. Copy the new install command from Personal settings and rerun it on your computer.
+                This runner is outdated. Copy the new install command from Personal settings and rerun it on your computer.
               </p>
             ) : null}
             <div className="mt-3 flex gap-2">

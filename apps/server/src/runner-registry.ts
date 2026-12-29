@@ -3,6 +3,8 @@ import type { WebSocket } from "ws";
 import {
   cliCommandForAdapter,
   parseUnifiedDiff,
+  requestedPermissionForJob,
+  RUNNER_ALLOWLIST_PROTOCOL_VERSION,
   RUNNER_PROTOCOL_VERSION,
   type ConnectedRunnerInfo,
   type ReviewFile,
@@ -62,6 +64,7 @@ interface RunnerSession {
   repos: string[];
   allowedFolders: string[];
   protocolVersion: number;
+  permissionLevel: string | null;
   lastSeen: number;
   socket: WebSocket;
   userId: string;
@@ -106,6 +109,7 @@ export class RunnerRegistry {
           repos: message.repos,
           allowedFolders: message.allowedFolders ?? [],
           protocolVersion: message.protocolVersion ?? 1,
+          permissionLevel: message.permissionLevel ?? null,
           lastSeen: Date.now(),
           socket,
           userId,
@@ -192,6 +196,7 @@ export class RunnerRegistry {
         allowedFolders: session.allowedFolders,
         protocolVersion: session.protocolVersion,
         needsUpgrade: session.protocolVersion < RUNNER_PROTOCOL_VERSION,
+        permissionLevel: session.permissionLevel,
         lastSeen: new Date(session.lastSeen).toISOString(),
       }));
   }
@@ -229,11 +234,11 @@ export class RunnerRegistry {
   }
 
   runnerSupportsAllowlist(session: { protocolVersion: number }): boolean {
-    return session.protocolVersion >= RUNNER_PROTOCOL_VERSION;
+    return session.protocolVersion >= RUNNER_ALLOWLIST_PROTOCOL_VERSION;
   }
 
   legacyRunnerAllowsPath(session: { protocolVersion: number; repos: string[] }, repoPath: string | null): boolean {
-    if (session.protocolVersion >= RUNNER_PROTOCOL_VERSION) return true;
+    if (session.protocolVersion >= RUNNER_ALLOWLIST_PROTOCOL_VERSION) return true;
     if (!repoPath) return false;
     return session.repos.includes(repoPath);
   }
@@ -245,7 +250,7 @@ export class RunnerRegistry {
   }): Promise<RunnerInspectResult | null> {
     const session = this.findOnline(options.organizationId, options.userId);
     if (!session) return null;
-    if (session.protocolVersion < RUNNER_PROTOCOL_VERSION) {
+    if (session.protocolVersion < RUNNER_ALLOWLIST_PROTOCOL_VERSION) {
       const requested = options.path?.trim() || "";
       const allowed = !requested || session.repos.includes(requested);
       return {
@@ -323,6 +328,8 @@ export class RunnerRegistry {
     repoPath: string | null;
     branchName: string | null;
     worktreePath: string | null;
+    roomKind?: "card" | "channel" | "dm";
+    requestedPermission?: string;
     onChunk: (text: string, stream: "stdout" | "stderr") => void;
   }): Promise<RunnerJobResult> {
     const session = this.sessions.get(options.runnerId);
@@ -347,6 +354,11 @@ export class RunnerRegistry {
         repoPath: options.repoPath,
         branchName: options.branchName,
         worktreePath: options.worktreePath,
+        roomKind: options.roomKind,
+        requestedPermission: options.requestedPermission ?? requestedPermissionForJob({
+          cardId: options.cardId,
+          roomKind: options.roomKind,
+        }),
       });
     });
     if (options.cardId) {

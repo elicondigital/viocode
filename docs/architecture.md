@@ -62,13 +62,13 @@ interface AgentAdapter {
 | Id | Implementation |
 | --- | --- |
 | `mock` | In-process adapter. Writes a small file when a worktree cwd is set. |
-| `cli-claude` | Spawns `claude` with args `["-p", prompt]`. |
-| `cli-codex` | Spawns `codex` with args `["exec", prompt]`. |
-| `cli-opencode` | Spawns `opencode` with args `["run", prompt]`. |
+| `cli-claude` | Spawns `claude` with `-p` plus per-job permission flags. Chat uses `--permission-mode dontAsk` and pre-approves read tools plus `viocode-github`. Card work uses `--permission-mode acceptEdits` and allows ordinary development commands. Hooks and user settings stay loaded. |
+| `cli-codex` | Spawns `codex -a never exec --sandbox ...`. Chat uses `read-only`, except a scratch-directory chat with a Git token uses `workspace-write` plus network so the GitHub helper can run. Card work uses `workspace-write` with network. |
+| `cli-opencode` | Spawns `opencode run` and sets job-scoped `OPENCODE_PERMISSION`. Chat denies edits. Card work allows edits and ordinary commands, and denies `git push` and `gh pr create`. |
 | `api-claude` | Anthropic Messages API streaming. |
 | `api-openai`, `api-codex` | OpenAI Chat Completions streaming, with Responses as a fallback. |
 
-CLI adapters use `spawn` with an argument array. Per-agent env vars are merged into that subprocess environment only.
+CLI adapters use `spawn` with an argument array. Per-agent env vars are merged into that subprocess environment only after Viocode drops escalating keys such as `PATH`, `NODE_OPTIONS`, and CLI config variables. The local runner permission maximum defaults to `workspace`. Chat jobs request `read`. Card jobs request `workspace`. The server cannot raise a job above the local maximum.
 
 When a local CLI agent is invoked and a matching connected runner is online, the control plane dispatches `runner:execute` over `/ws/runner` and streams `runner:chunk` frames into the room. When no runner is connected, `npm run dev` keeps the in-process local execution fallback.
 
@@ -84,14 +84,14 @@ Personal settings shows a copyable install command:
 curl -fsSL <control-plane>/runner/install.sh | sh -s -- --server <url> --token <bearer> --allow ~/Projects
 ```
 
-The control plane serves `GET /runner/install.sh`, `GET /runner/uninstall.sh`, and `GET /runner/bundle.tgz` without authentication. Those files contain no secrets or tenant data. The installer writes the runner to `~/.local/share/viocode-runner`, config to `~/.config/viocode-runner`, a wrapper at `~/.local/bin/viocode-runner`, a local `uninstall.sh`, and a per-user launchd or systemd service. Uninstall is `curl -fsSL <control-plane>/runner/uninstall.sh | sh`, or `sh ~/.local/share/viocode-runner/uninstall.sh` when the control plane is offline. Both leave repositories and worktrees in place. Add an allowed folder with `~/.local/bin/viocode-runner allow /path/to/folder`.
+The control plane serves `GET /runner/install.sh`, `GET /runner/uninstall.sh`, and `GET /runner/bundle.tgz` without authentication. Those files contain no secrets or tenant data. The installer writes the runner to `~/.local/share/viocode-runner`, config to `~/.config/viocode-runner`, a wrapper at `~/.local/bin/viocode-runner`, a local `uninstall.sh`, and a per-user launchd or systemd service. Uninstall is `curl -fsSL <control-plane>/runner/uninstall.sh | sh`, or `sh ~/.local/share/viocode-runner/uninstall.sh` when the control plane is offline. Both leave repositories and worktrees in place. Add an allowed folder with `~/.local/bin/viocode-runner allow /path/to/folder`. View or change the permission maximum with `~/.local/bin/viocode-runner permissions`.
 
 Auth uses the same Bearer token or session rules as the rest of the API. `VIOCODE_AUTH_MODE=local` accepts a runner without a token. `required` rejects a missing or invalid token.
 
 After connect, the runner sends:
 
 ```json
-{ "type": "runner:hello", "runnerId": "rnr_...", "name": "laptop", "hostname": "laptop", "clis": { "claude": true, "codex": false, "opencode": true, "git": true }, "repos": ["/home/you/Projects/app"], "protocolVersion": 2, "allowedFolders": ["/home/you/Projects"] }
+{ "type": "runner:hello", "runnerId": "rnr_...", "name": "laptop", "hostname": "laptop", "clis": { "claude": true, "codex": false, "opencode": true, "git": true }, "repos": ["/home/you/Projects/app"], "protocolVersion": 3, "allowedFolders": ["/home/you/Projects"], "permissionLevel": "workspace" }
 ```
 
 The runner heartbeats, answers `runner:ping`, and reconnects with exponential backoff. The control plane tracks sessions in `RunnerRegistry` and lists them at `GET /api/runners`.
@@ -157,6 +157,8 @@ The loader reads `guardrails.yaml` from the repo root and falls back to `guardra
 GitHub, Bitbucket Cloud, and Bitbucket Server remain behind `GitProvider`. Each project can store provider, base URL, owner or workspace, repo slug, default base branch, and an encrypted token. If the executing agent profile has `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, that token is used for the push and pull request. Tokens are never written into git remote URLs on disk.
 
 When `guardrails.yaml` requires approval for `push` or `open_pull_request`, the runner creates an `approval_requests` row. The Review panel shows Approve Push and Open PR, or Reject. Approval pushes the worktree branch with an HTTP extra header, opens or updates the pull request, stores `prUrl`, `prNumber`, and `prStatus` on the card, and posts a system message. Sync PR Comments and Status imports remote review comments and check state.
+
+CLI permission flags deny `git push` and `gh pr create` where the CLI can express that rule. That is not a complete sandbox. A card job that can run ordinary commands may still find another way to publish a branch if the token and network are available. The enforceable approval gate remains the Viocode Review panel: the control plane pushes and opens the pull request only after a person approves.
 
 ## 8. Data
 

@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { openConfiguredDatabase, openSqliteHandle, type DatabaseHandle } from "@viocode/db";
 import {
   CLI_AGENT_SPECS,
+  RUNNER_ALLOWLIST_PROTOCOL_VERSION,
   approvalDecisionSchema,
   attachRepoSchema,
   createAgentSchema,
@@ -407,7 +408,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     return c.json({
       allowedFolders: inspected.allowedFolders,
       repos: inspected.repos,
-      needsUpgrade: Boolean(runners.findOnline(c.get("tenant").organization.id, runnerUserId)?.protocolVersion === 1),
+      needsUpgrade: Boolean((runners.findOnline(c.get("tenant").organization.id, runnerUserId)?.protocolVersion ?? 0) < RUNNER_ALLOWLIST_PROTOCOL_VERSION),
     });
   });
 

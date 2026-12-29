@@ -2,6 +2,8 @@ import {
   cliCommandForAdapter,
   evaluatePlan,
   isLocalCliAdapter,
+  redactSecretValues,
+  secretValuesFromEnv,
   summarizeEvaluation,
   type AgentProfile,
   type AgentRunStatus,
@@ -291,6 +293,7 @@ async function runAdapter(
         );
     const result = dispatched ?? local;
     if (!result) throw new Error("Agent run produced no result.");
+    result.output = redactSecretValues(result.output, secretValuesFromEnv(env));
 
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
@@ -588,6 +591,8 @@ async function dispatchToRunner(options: {
     repoPath: options.projectRepo,
     branchName: options.card?.branchName ?? null,
     worktreePath: options.card?.worktreePath ?? null,
+    roomKind: options.room.kind,
+    requestedPermission: options.room.kind === "card" || options.card ? "workspace" : "read",
     onChunk: (text) => {
       options.hub.publish(options.room.id, {
         type: "agent",

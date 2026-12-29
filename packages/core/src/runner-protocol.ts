@@ -13,7 +13,7 @@ export interface RunnerCliDetection {
   git: boolean;
 }
 
-export const RUNNER_PROTOCOL_VERSION = 2;
+export const RUNNER_PROTOCOL_VERSION = 3;
 
 export interface RunnerPathInspection {
   path: string;
@@ -35,6 +35,7 @@ export interface ConnectedRunnerInfo {
   allowedFolders: string[];
   protocolVersion: number;
   needsUpgrade: boolean;
+  permissionLevel?: string | null;
   lastSeen: string;
 }
 
@@ -52,6 +53,7 @@ export type RunnerClientMessage =
       repos: string[];
       protocolVersion?: number;
       allowedFolders?: string[];
+      permissionLevel?: string;
     }
   | { type: "runner:heartbeat"; runnerId: string }
   | {
@@ -103,6 +105,8 @@ export type RunnerServerMessage =
       repoPath: string | null;
       branchName: string | null;
       worktreePath: string | null;
+      roomKind?: "card" | "channel" | "dm";
+      requestedPermission?: string;
     }
   | {
       type: "runner:diff";

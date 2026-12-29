@@ -1,5 +1,6 @@
 import type { AgentRunStatus, GuardedAction } from "./models.js";
 import type { AgentPlan } from "./guardrails.js";
+import { buildCliArgs, DEFAULT_PERMISSION_LEVEL } from "./permissions.js";
 
 export interface AgentStreamEvent {
   type: "status" | "token" | "error" | "done";
@@ -45,7 +46,7 @@ export interface CliAgentSpec {
   id: string;
   label: string;
   command: string;
-  buildArgs: (prompt: string) => string[];
+  buildArgs: (prompt: string, options?: { level?: "read" | "workspace" | "full"; cwdIsScratch?: boolean; hasGitToken?: boolean }) => string[];
 }
 
 export const AGENT_PROVIDERS = [
@@ -64,19 +65,34 @@ export const CLI_AGENT_SPECS: readonly CliAgentSpec[] = [
     id: "cli-claude",
     label: "Claude Code",
     command: "claude",
-    buildArgs: (prompt) => ["-p", prompt],
+    buildArgs: (prompt, options) =>
+      buildCliArgs("claude", prompt, {
+        level: options?.level ?? DEFAULT_PERMISSION_LEVEL,
+        cwdIsScratch: options?.cwdIsScratch,
+        hasGitToken: options?.hasGitToken,
+      }),
   },
   {
     id: "cli-codex",
     label: "Codex",
     command: "codex",
-    buildArgs: (prompt) => ["exec", prompt],
+    buildArgs: (prompt, options) =>
+      buildCliArgs("codex", prompt, {
+        level: options?.level ?? DEFAULT_PERMISSION_LEVEL,
+        cwdIsScratch: options?.cwdIsScratch,
+        hasGitToken: options?.hasGitToken,
+      }),
   },
   {
     id: "cli-opencode",
     label: "OpenCode",
     command: "opencode",
-    buildArgs: (prompt) => ["run", prompt],
+    buildArgs: (prompt, options) =>
+      buildCliArgs("opencode", prompt, {
+        level: options?.level ?? DEFAULT_PERMISSION_LEVEL,
+        cwdIsScratch: options?.cwdIsScratch,
+        hasGitToken: options?.hasGitToken,
+      }),
   },
 ];
 

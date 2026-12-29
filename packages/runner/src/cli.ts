@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { addAllowedFolder, allowedFoldersFromConfig, defaultRunnerConfigDir, loadRunnerConfig } from "./config.js";
+import { isPermissionLevel, PERMISSION_LEVELS, describePermissionLevel } from "@viocode/core";
+import {
+  addAllowedFolder,
+  allowedFoldersFromConfig,
+  defaultRunnerConfigDir,
+  loadRunnerConfig,
+  permissionLevelFromConfig,
+  savePermissionLevel,
+} from "./config.js";
 import { detectClis, formatDetection } from "./detect.js";
 import { startRunnerConnection } from "./connect.js";
 import { applyUserToolPath } from "./paths.js";
@@ -17,6 +25,7 @@ interface ParsedArgs {
   name?: string;
   configDir?: string;
   folder?: string;
+  level?: string;
   help: boolean;
 }
 
@@ -33,6 +42,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (parsed.command === "allow" && !flag.startsWith("-")) {
       parsed.folder = flag;
+      continue;
+    }
+    if (parsed.command === "permissions" && !flag.startsWith("-")) {
+      parsed.level = flag;
       continue;
     }
     const value = args.shift();
@@ -56,10 +69,12 @@ Usage:
   viocode-runner connect --server <http(s)-or-ws(s)-url> [--token <bearer-token>] [--allow <folder>] [--name <runner-label>]
   viocode-runner connect --config-dir <dir>
   viocode-runner allow [<folder>] [--config-dir <dir>]
+  viocode-runner permissions [<read|workspace|full>] [--config-dir <dir>]
 
 The runner opens an outbound WebSocket to the Viocode control plane.
 Local Claude Code, Codex, and OpenCode subscriptions stay on this machine.
 Allowed folders default to ~/Projects. The server cannot make the runner work outside those folders.
+The default permission maximum is workspace. The server may request less and cannot grant more.
 `);
 }
 
@@ -110,6 +125,27 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       console.error(error instanceof Error ? error.message : "Could not add that folder.");
       return 1;
     }
+  }
+  if (parsed.command === "permissions") {
+    const configDir = parsed.configDir ?? defaultRunnerConfigDir(process.env.HOME ?? "");
+    const stored = loadRunnerConfig(configDir);
+    const current = permissionLevelFromConfig(stored);
+    if (!parsed.level) {
+      console.log(`Permission maximum: ${current}`);
+      console.log(describePermissionLevel(current));
+      console.log(`Change it with: viocode-runner permissions <${PERMISSION_LEVELS.join("|")}>`);
+      console.log("The running runner picks up the new maximum automatically.");
+      return 0;
+    }
+    if (!isPermissionLevel(parsed.level)) {
+      console.error(`Permission level must be one of: ${PERMISSION_LEVELS.join(", ")}.`);
+      return 1;
+    }
+    const next = savePermissionLevel(configDir, parsed.level);
+    console.log(`Permission maximum: ${next}`);
+    console.log(describePermissionLevel(next));
+    console.log("The running runner picks up the new maximum automatically.");
+    return 0;
   }
   if (parsed.command === "connect") {
     const stored = parsed.configDir ? loadRunnerConfig(parsed.configDir) : {};

@@ -17,7 +17,20 @@ describe("CLI agent adapters", () => {
     expect(result.status).toBe("failed");
     expect(result.output).toContain("not on PATH");
     expect(events[0]).toContain("claude");
-    expect(spec.buildArgs("hello")).toEqual(["-p", "hello"]);
+    expect(spec.buildArgs("hello", { level: "workspace" })).toEqual([
+      "--permission-mode",
+      "acceptEdits",
+      "--permission-prompts",
+      "none",
+      "--allowedTools",
+      "Bash,Read,Edit,Write,Glob,Grep",
+      "--disallowedTools",
+      "Bash(git push *),Bash(git push),Bash(gh pr create *),Bash(gh pr merge *),Bash(gh pr create)",
+      "-p",
+      "hello",
+    ]);
+    expect(spec.buildArgs("hello").includes("--bare")).toBe(false);
+    expect(spec.buildArgs("hello").includes("--restricted")).toBe(false);
   });
 
   it("does not suggest @mock when a CLI is missing in a direct message", async () => {

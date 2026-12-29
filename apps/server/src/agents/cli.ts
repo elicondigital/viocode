@@ -1,8 +1,18 @@
-import { constants } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { spawn } from "node:child_process";
-import type { AgentAdapter, AgentRunInput, AgentRunResult, CliAgentSpec } from "@viocode/core";
+import { homedir, tmpdir } from "node:os";
+import {
+  createSecretRedactor,
+  parsePermissionLevel,
+  prepareCliJob,
+  redactSecretValues,
+  type AgentAdapter,
+  type AgentRunInput,
+  type AgentRunResult,
+  type CliAgentSpec,
+} from "@viocode/core";
 
 function composeCliPrompt(input: AgentRunInput): string {
   const parts: string[] = [];
@@ -28,6 +38,18 @@ export async function commandOnPath(command: string, pathEnv = process.env.PATH 
     }
   }
   return false;
+}
+
+function localPermissionMax(): string {
+  const home = process.env.HOME ?? homedir();
+  const configHome = process.env.XDG_CONFIG_HOME?.trim() || (home ? join(home, ".config") : "");
+  try {
+    const raw = readFileSync(join(configHome, "viocode-runner", "config.json"), "utf8");
+    const parsed = JSON.parse(raw) as { permissions?: unknown };
+    return parsePermissionLevel(parsed.permissions);
+  } catch {
+    return parsePermissionLevel(undefined);
+  }
 }
 
 export function createCliAdapter(
@@ -56,27 +78,51 @@ export function createCliAdapter(
           resolve(result);
         };
         const prompt = composeCliPrompt(input);
-        const child = spawn(spec.command, spec.buildArgs(prompt), {
+        const prepared = prepareCliJob({
+          command: spec.command,
+          prompt,
+          serverEnv: input.env,
+          localMax: localPermissionMax(),
+          cardId: input.cardId,
+          roomKind: input.roomKind ?? (input.cardId ? "card" : "channel"),
           cwd: input.cwd,
-          env: { ...process.env, ...input.env },
+          toolsRoot: join(tmpdir(), "viocode-cli-tools"),
+        });
+        const child = spawn(spec.command, prepared.args, {
+          cwd: input.cwd,
+          env: prepared.env,
           stdio: ["ignore", "pipe", "pipe"],
           signal: input.signal,
         });
+        const stdoutRedactor = createSecretRedactor(prepared.secrets);
+        const stderrRedactor = createSecretRedactor(prepared.secrets);
         let stdout = "";
         let stderr = "";
         child.stdout.on("data", (chunk: Buffer) => {
-          const text = chunk.toString();
+          const text = stdoutRedactor.push(chunk.toString());
+          if (!text) return;
           stdout += text;
           sink.emit({ type: "token", text });
         });
         child.stderr.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString();
+          const text = stderrRedactor.push(chunk.toString());
+          if (!text) return;
+          stderr += text;
         });
         child.on("error", (error) => {
           sink.emit({ type: "error", message: error.message });
           finish({ status: "failed", output: error.message });
         });
         child.on("close", (code) => {
+          const stdoutTail = stdoutRedactor.flush();
+          const stderrTail = stderrRedactor.flush();
+          if (stdoutTail) {
+            stdout += stdoutTail;
+            sink.emit({ type: "token", text: stdoutTail });
+          }
+          if (stderrTail) stderr += stderrTail;
+          stdout = redactSecretValues(stdout, prepared.secrets);
+          stderr = redactSecretValues(stderr, prepared.secrets);
           if (code === 0) finish({ status: "succeeded", output: stdout });
           else finish({ status: "failed", output: (stderr || stdout || `${spec.command} exited ${code ?? "unknown"}`).trim() });
         });

@@ -4,8 +4,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   CLI_AGENT_SPECS,
+  createSecretRedactor,
   evaluatePath,
   loadGuardrailFile,
+  prepareCliJob,
+  redactSecretValues,
+  sanitizeServerEnv,
   type RunnerClientMessage,
   type RunnerJobCommand,
   type RunnerPathInspection,
@@ -29,7 +33,7 @@ export async function executeJob(
 ): Promise<void> {
   try {
     const cwd = await prepareCwd(job, runtime);
-    const output = await runCommand(job, cwd, send);
+    const output = await runCommand(job, cwd, runtime, send);
     const files = cwd && (await isGitRepo(cwd)) ? await changedFiles(cwd) : [];
     const diff = cwd && (await isGitRepo(cwd)) ? await unifiedDiff(cwd) : { files: [], unified: "" };
     const guardrails = cwd ? evaluateWorktree(cwd, files) : undefined;
@@ -37,7 +41,7 @@ export async function executeJob(
       type: "runner:complete",
       jobId: job.jobId,
       status: output.status,
-      output: output.text,
+      output: redactSecretValues(output.text, secretValuesForJob(job)),
       changedFiles: files,
       unifiedDiff: diff.unified,
       worktreePath: cwd,
@@ -155,6 +159,7 @@ async function prepareCwd(job: ExecuteJob, runtime: RunnerRuntime): Promise<stri
 async function runCommand(
   job: ExecuteJob,
   cwd: string | null,
+  runtime: RunnerRuntime,
   send: (message: RunnerClientMessage) => void,
 ): Promise<{ status: "succeeded" | "failed"; text: string }> {
   const prompt = composePrompt(job);
@@ -166,7 +171,19 @@ async function runCommand(
   if (!(await commandOnPath(spec.command))) {
     throw new Error(`${spec.label} is not on PATH (looked for ${spec.command}).`);
   }
-  return spawnCli(spec.command, spec.buildArgs(prompt), cwd, job.env ?? {}, job.jobId, send);
+  const prepared = prepareCliJob({
+    command: spec.command,
+    prompt,
+    serverEnv: job.env,
+    localMax: runtime.permissionMax,
+    requested: job.requestedPermission,
+    cardId: job.cardId,
+    roomKind: job.roomKind ?? (job.cardId ? "card" : "channel"),
+    cwd,
+    scratchRoot: runtime.scratchRoot,
+    toolsRoot: runtime.dataDir,
+  });
+  return spawnCli(spec.command, prepared.args, cwd, prepared.env, prepared.secrets, job.jobId, send);
 }
 
 async function runMock(
@@ -183,7 +200,9 @@ async function runMock(
   const text = [
     "Mock runner.",
     `Prompt: ${prompt.trim()}`,
-    job.env && Object.keys(job.env).length > 0 ? `Env keys: ${Object.keys(job.env).join(", ")}` : "No extra env vars.",
+    job.env && Object.keys(sanitizeServerEnv(job.env)).length > 0
+      ? `Env keys: ${Object.keys(sanitizeServerEnv(job.env)).join(", ")}`
+      : "No extra env vars.",
   ].join("\n");
   for (const part of text.split(/(\s+)/)) {
     send({ type: "runner:chunk", jobId: job.jobId, stream: "stdout", text: part });
@@ -195,7 +214,8 @@ function spawnCli(
   command: string,
   args: string[],
   cwd: string | null,
-  env: Record<string, string>,
+  env: NodeJS.ProcessEnv,
+  secrets: string[],
   jobId: string,
   send: (message: RunnerClientMessage) => void,
 ): Promise<{ status: "succeeded" | "failed"; text: string }> {
@@ -206,27 +226,48 @@ function spawnCli(
     }
     const child = spawn(command, args, {
       cwd,
-      env: { ...process.env, ...env },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const stdoutRedactor = createSecretRedactor(secrets);
+    const stderrRedactor = createSecretRedactor(secrets);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => {
-      const text = chunk.toString();
+      const text = stdoutRedactor.push(chunk.toString());
+      if (!text) return;
       stdout += text;
       send({ type: "runner:chunk", jobId, stream: "stdout", text });
     });
     child.stderr.on("data", (chunk: Buffer) => {
-      const text = chunk.toString();
+      const text = stderrRedactor.push(chunk.toString());
+      if (!text) return;
       stderr += text;
       send({ type: "runner:chunk", jobId, stream: "stderr", text });
     });
     child.on("error", (error) => reject(error));
     child.on("close", (code) => {
+      const stdoutTail = stdoutRedactor.flush();
+      const stderrTail = stderrRedactor.flush();
+      if (stdoutTail) {
+        stdout += stdoutTail;
+        send({ type: "runner:chunk", jobId, stream: "stdout", text: stdoutTail });
+      }
+      if (stderrTail) {
+        stderr += stderrTail;
+        send({ type: "runner:chunk", jobId, stream: "stderr", text: stderrTail });
+      }
+      stdout = redactSecretValues(stdout, secrets);
+      stderr = redactSecretValues(stderr, secrets);
       if (code === 0) resolve({ status: "succeeded", text: stdout });
       else resolve({ status: "failed", text: (stderr || stdout || `${command} exited ${code ?? "unknown"}`).trim() });
     });
   });
+}
+
+function secretValuesForJob(job: ExecuteJob): string[] {
+  const sanitized = sanitizeServerEnv(job.env);
+  return Object.values(sanitized).filter((value) => value.length >= 8);
 }
 
 function composePrompt(job: ExecuteJob): string {
