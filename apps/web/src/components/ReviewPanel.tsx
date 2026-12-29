@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, type ReviewComment, type ReviewPayload } from "../api";
+import { AgentAvatar } from "./AgentAvatar";
+import { Icon } from "./icons";
 
 export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refreshToken?: number }) {
   const [review, setReview] = useState<ReviewPayload | null>(null);
   const [tab, setTab] = useState<"diff" | "guardrails">("diff");
   const [error, setError] = useState<string | null>(null);
+  const [activeFile, setActiveFile] = useState<string | null>(null);
 
   useEffect(() => {
     setReview(null);
+    setActiveFile(null);
   }, [cardId]);
 
   async function load() {
@@ -33,37 +37,71 @@ export function ReviewPanel({ cardId, refreshToken = 0 }: { cardId: string; refr
     };
   }, [cardId, refreshToken]);
 
-  return (
-    <aside className="flex max-h-[22vh] min-h-0 min-w-0 shrink-0 flex-col border-t border-line bg-panel lg:max-h-none lg:border-t-0 lg:border-l">
-      <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-        <TabButton active={tab === "diff"} onClick={() => setTab("diff")}>
-          Diff
-        </TabButton>
-        <TabButton active={tab === "guardrails"} onClick={() => setTab("guardrails")}>
-          Guardrails
-        </TabButton>
-        <span className="ml-auto font-mono text-[10px] uppercase tracking-wider text-muted">{review?.source ?? ""}</span>
-      </div>
-      <div className="min-h-0 flex-1 overflow-auto p-3">
-        {error ? <p className="text-sm text-deny">{error}</p> : null}
-        {!review && !error ? <p className="text-sm text-muted">Loading review.</p> : null}
-        {review ? <ApprovalBar review={review} cardId={cardId} onChanged={() => void load()} /> : null}
-        {review && tab === "diff" ? <DiffView review={review} cardId={cardId} onCommented={() => void load()} /> : null}
-        {review && tab === "guardrails" ? <GuardrailView review={review} /> : null}
-      </div>
-    </aside>
-  );
-}
+  const totals = useMemo(() => {
+    const files = review?.files ?? [];
+    return {
+      additions: files.reduce((sum, file) => sum + file.additions, 0),
+      deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    };
+  }, [review]);
 
-function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+  const ranked = [...(review?.files ?? [])].sort((a, b) => fileRank(a.path) - fileRank(b.path) || b.additions - a.additions);
+  const selected = ranked.find((file) => file.path === activeFile) ?? ranked[0] ?? null;
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded px-2 py-1 text-sm ${active ? "bg-ink text-paper" : "text-muted"}`}
-    >
-      {children}
-    </button>
+    <aside className="reviewpane">
+      <div className="reviewhead">
+        <div className="rtabs">
+          <button type="button" className={`rtab ${tab === "diff" ? "active" : ""}`} onClick={() => setTab("diff")}>
+            <Icon name="code" />
+            Changes {review ? <em>{review.files.length}</em> : null}
+          </button>
+          <button type="button" className={`rtab ${tab === "guardrails" ? "active" : ""}`} onClick={() => setTab("guardrails")}>
+            <Icon name="shield" />
+            Guardrails
+          </button>
+        </div>
+        {review && tab === "diff" ? (
+          <span className="diffstat" style={{ marginLeft: "auto", fontSize: 11 }}>
+            <span className="add">+{totals.additions}</span>
+            <span className="del">-{totals.deletions}</span>
+          </span>
+        ) : null}
+      </div>
+      {error ? <p className="px-4 py-2 text-sm text-deny">{error}</p> : null}
+      {!review && !error ? <p className="px-4 py-3 muted">Loading review.</p> : null}
+      {review && tab === "diff" ? (
+        <>
+          <div className="files">
+            {ranked.map((file) => (
+              <button key={file.path} type="button" className={`file ${selected?.path === file.path ? "active" : ""}`} onClick={() => setActiveFile(file.path)}>
+                <span className={badgeClass(file.path)}>{badgeLabel(file.path)}</span>
+                <span className="fname">{file.path}</span>
+                {file.path.endsWith("guardrails.yaml") ? (
+                  <span className="verified">
+                    <Icon name="check" size={11} />
+                    verified
+                  </span>
+                ) : (
+                  <span className="diffstat">
+                    <span className="add">+{file.additions}</span>
+                    <span className="del">-{file.deletions}</span>
+                  </span>
+                )}
+              </button>
+            ))}
+            {review.files.length === 0 ? <p className="muted" style={{ padding: "4px 8px", fontSize: 12 }}>{review.note}</p> : null}
+          </div>
+          {selected ? <DiffView review={review} filePath={selected.path} cardId={cardId} onCommented={() => void load()} /> : <div className="diffwrap" />}
+        </>
+      ) : null}
+      {review && tab === "guardrails" ? (
+        <div className="diffwrap">
+          <GuardrailView review={review} />
+        </div>
+      ) : null}
+      {review ? <ApprovalBar review={review} cardId={cardId} onChanged={() => void load()} /> : null}
+    </aside>
   );
 }
 
@@ -71,6 +109,9 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = review.approval?.status === "pending";
+  const allowed = review.guardrails.events.filter((event) => event.decision === "allow").length;
+  const denied = review.guardrails.events.filter((event) => event.decision === "deny").length;
+  const passed = review.checks.filter((check) => check.conclusion === "success" || check.status === "completed").length;
 
   async function decide(path: "approve" | "reject") {
     setBusy(true);
@@ -98,62 +139,69 @@ function ApprovalBar({ review, cardId, onChanged }: { review: ReviewPayload; car
     }
   }
 
-  if (!pending && !review.pullRequest && review.checks.length === 0) return null;
-
   return (
-    <div className="mb-3 space-y-2 rounded border border-line bg-ink p-2">
+    <div className="approval">
+      <div className="guardline">
+        <span>
+          <Icon name="shield" size={14} style={{ color: "#9be37a" }} />
+          Guardrails: <b>{denied > 0 ? `${denied} denied` : allowed > 0 ? `${allowed} allowed` : "watching"}</b>
+        </span>
+        {review.checks.length > 0 ? (
+          <>
+            <i>·</i>
+            <span>
+              <b>
+                Tests {passed}/{review.checks.length} {passed === review.checks.length ? "passed" : "checked"}
+              </b>
+            </span>
+          </>
+        ) : null}
+        {pending ? (
+          <>
+            <i>·</i>
+            <span style={{ color: "#ffb020" }}>Push held for approval</span>
+          </>
+        ) : null}
+      </div>
       {review.pullRequest ? (
-        <p className="text-xs text-muted">
+        <p className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
           PR {review.pullRequest.number} ({review.pullRequest.state}){" "}
           {review.pullRequest.url ? (
             <a href={review.pullRequest.url} className="text-signal" target="_blank" rel="noreferrer">
               Open
             </a>
-          ) : null}
+          ) : null}{" "}
+          <button type="button" disabled={busy} onClick={() => void syncPr()} className="text-signal" style={{ background: "none", border: 0, cursor: "pointer" }}>
+            Sync PR Comments & Status
+          </button>
         </p>
       ) : null}
-      {review.checks.length > 0 ? (
-        <ul className="space-y-1 font-mono text-[11px] text-muted">
-          {review.checks.map((check) => (
-            <li key={`${check.name}-${check.status}`}>
-              {check.name}: {check.conclusion ?? check.status}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {pending ? (
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void decide("approve")}
-            className="rounded bg-signal px-2 py-1 text-xs font-medium text-ink disabled:opacity-50"
-          >
-            Approve Push & Open PR
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void decide("reject")}
-            className="rounded border border-deny px-2 py-1 text-xs text-deny disabled:opacity-50"
-          >
-            Reject
-          </button>
+      <div className="approvalbottom">
+        <div className="approvalnote">
+          <b>{pending ? "Ready for your review" : review.approval?.status === "approved" ? "Push approved" : "Review the diff"}</b>
+          <span>{pending ? "Nothing is pushed until you approve." : "Inline comments stay attached to the selected line."}</span>
         </div>
-      ) : null}
-      {review.pullRequest ? (
-        <button type="button" disabled={busy} onClick={() => void syncPr()} className="text-xs text-signal disabled:opacity-50">
-          Sync PR Comments & Status
-        </button>
-      ) : null}
+        {pending ? (
+          <>
+            <button type="button" disabled={busy} onClick={() => void decide("reject")} className="btn reject">
+              Reject
+            </button>
+            <button type="button" disabled={busy} onClick={() => void decide("approve")} className="btn primary approve">
+              <Icon name="pr" />
+              Approve Push & Open PR
+            </button>
+          </>
+        ) : null}
+      </div>
       {error ? <p className="text-xs text-deny">{error}</p> : null}
     </div>
   );
 }
 
-function DiffView({ review, cardId, onCommented }: { review: ReviewPayload; cardId: string; onCommented: () => void }) {
+function DiffView({ review, filePath, cardId, onCommented }: { review: ReviewPayload; filePath: string; cardId: string; onCommented: () => void }) {
   const [active, setActive] = useState<{ path: string; line: number } | null>(null);
   const [draft, setDraft] = useState("");
+  const file = review.files.find((item) => item.path === filePath);
 
   async function submit() {
     if (!active || !draft.trim()) return;
@@ -166,77 +214,97 @@ function DiffView({ review, cardId, onCommented }: { review: ReviewPayload; card
     onCommented();
   }
 
+  if (!file) return null;
+
   return (
-    <div className="space-y-3">
-      <p className="text-xs text-muted">{review.note}</p>
-      {review.files.map((file) => (
-        <section key={file.path} className="overflow-hidden rounded border border-line">
-          <header className="flex items-center justify-between bg-panel-2 px-2 py-1 font-mono text-[11px]">
-            <span>{file.path}</span>
-            <span className="text-muted">
-              +{file.additions} -{file.deletions}
-            </span>
-          </header>
-          {file.hunks.map((hunk) => {
-            let newLine = startingLine(hunk.header);
-            return (
-              <div key={hunk.header} className="max-w-full overflow-x-auto font-mono text-[12px] leading-5">
-                <div className="bg-ink px-2 text-muted">{hunk.header}</div>
-                {hunk.lines.map((line, index) => {
-                  const lineNumber = line.kind === "del" ? null : newLine;
-                  if (line.kind !== "del") newLine += 1;
-                  const comments = review.comments.filter(
-                    (comment) => comment.filePath === file.path && comment.line === (lineNumber ?? -1),
-                  );
-                  return (
-                    <div key={`${hunk.header}-${index}`}>
-                      <button
-                        type="button"
-                        onClick={() => lineNumber && setActive({ path: file.path, line: lineNumber })}
-                        className={`block w-full text-left ${lineClass(line.kind)}`}
+    <div className="diffwrap">
+      <div className="diffbox">
+        <div className="diffhead">
+          <span className="mono" style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <Icon name="file" size={13} style={{ color: "#8eb7ff" }} />
+            {file.path}
+          </span>
+          <span className="muted" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            Unified <Icon name="down" size={11} />
+          </span>
+        </div>
+        {file.hunks.map((hunk) => {
+          let oldLine = startingOld(hunk.header);
+          let newLine = startingLine(hunk.header);
+          return (
+            <div key={hunk.header}>
+              <div className="hunk">{hunk.header}</div>
+              {hunk.lines.map((line, index) => {
+                const oldNumber = line.kind === "add" ? null : oldLine;
+                const lineNumber = line.kind === "del" ? null : newLine;
+                if (line.kind !== "add") oldLine += 1;
+                if (line.kind !== "del") newLine += 1;
+                const comments = review.comments.filter((comment) => comment.filePath === file.path && comment.line === (lineNumber ?? -1));
+                return (
+                  <div key={`${hunk.header}-${index}`}>
+                    <button
+                      type="button"
+                      onClick={() => lineNumber && setActive({ path: file.path, line: lineNumber })}
+                      className={`dl ${line.kind === "add" ? "dl-add" : line.kind === "del" ? "dl-del" : ""} ${comments.length ? "commented" : ""}`}
+                    >
+                      <span className="ln">{oldNumber ?? ""}</span>
+                      <span className="ln">{lineNumber ?? ""}</span>
+                      <span className="sign">{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
+                      <code>{line.text || " "}</code>
+                    </button>
+                    {comments.map((comment) => (
+                      <CommentRow key={comment.id} comment={comment} />
+                    ))}
+                    {active?.path === file.path && active.line === lineNumber ? (
+                      <form
+                        className="inline-comment"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void submit();
+                        }}
                       >
-                        <span className="mr-2 inline-block w-8 text-right text-muted">{lineNumber ?? ""}</span>
-                        {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
-                        {line.text}
-                      </button>
-                      {comments.map((comment) => (
-                        <CommentRow key={comment.id} comment={comment} />
-                      ))}
-                      {active?.path === file.path && active.line === lineNumber ? (
-                        <form
-                          className="flex gap-2 bg-panel-2 px-2 py-1"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void submit();
-                          }}
-                        >
-                          <input
-                            value={draft}
-                            onChange={(event) => setDraft(event.target.value)}
-                            placeholder="Inline review comment"
-                            className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-xs"
-                          />
-                          <button type="submit" className="text-xs text-signal">
-                            Comment
-                          </button>
-                        </form>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </section>
-      ))}
+                        <input
+                          value={draft}
+                          onChange={(event) => setDraft(event.target.value)}
+                          placeholder="Inline review comment"
+                          style={{ width: "100%", border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "6px 8px" }}
+                        />
+                        <button type="submit" className="btn primary" style={{ marginTop: 8, height: 26 }}>
+                          Comment
+                        </button>
+                      </form>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
 function CommentRow({ comment }: { comment: ReviewComment }) {
   return (
-    <div className="border-l-2 border-info bg-ink px-3 py-1 text-xs">
-      <span className="text-muted">{comment.authorName}</span> {comment.body}
+    <div className="inline-comment">
+      <div className="ic-head">
+        <AgentAvatar name={comment.authorName} size={19} human />
+        <b>{comment.authorName}</b>
+        <span className="muted">{formatAgo(comment.createdAt)}</span>
+        <span className="ic-line">Line {comment.line}</span>
+      </div>
+      <p>{comment.body}</p>
+      <div className="ic-actions">
+        <span>
+          <Icon name="reply" size={11} />
+          Reply
+        </span>
+        <span>
+          <Icon name="check" size={11} />
+          Resolve
+        </span>
+      </div>
     </div>
   );
 }
@@ -246,10 +314,37 @@ function startingLine(header: string): number {
   return match ? Number(match[1]) : 1;
 }
 
-function lineClass(kind: "context" | "add" | "del"): string {
-  if (kind === "add") return "bg-ok/10 px-2 text-ok";
-  if (kind === "del") return "bg-deny/10 px-2 text-deny";
-  return "px-2 text-paper/80";
+function startingOld(header: string): number {
+  const match = /-(\d+)/.exec(header);
+  return match ? Number(match[1]) : 1;
+}
+
+function fileRank(path: string): number {
+  if (path.endsWith("guardrails.yaml")) return 3;
+  if (/\.(test|spec)\./.test(path)) return 2;
+  return 1;
+}
+
+function badgeLabel(path: string): string {
+  if (path.endsWith(".ts") || path.endsWith(".tsx")) return "TS";
+  if (path.endsWith(".yml") || path.endsWith(".yaml") || path.endsWith("guardrails.yaml")) return "Y";
+  if (path.endsWith(".js") || path.endsWith(".jsx")) return "JS";
+  return path.split(".").pop()?.slice(0, 2).toUpperCase() ?? "F";
+}
+
+function badgeClass(path: string): string {
+  if (path.endsWith(".ts") || path.endsWith(".tsx") || path.endsWith(".js")) return "ts";
+  if (path.endsWith(".yml") || path.endsWith(".yaml")) return "yaml";
+  return "ext";
+}
+
+function formatAgo(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const minutes = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.round(minutes / 60)}h ago`;
 }
 
 function GuardrailView({ review }: { review: ReviewPayload }) {

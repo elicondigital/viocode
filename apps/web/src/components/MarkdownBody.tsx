@@ -3,6 +3,7 @@ import hljs from "highlight.js";
 import ReactMarkdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
+import { Icon } from "./icons";
 
 const MENTION = /(@[A-Za-z][A-Za-z0-9_-]{0,63})/g;
 
@@ -16,7 +17,7 @@ export function MarkdownBody({
   onCardLink?: (cardId: string) => void;
 }) {
   return (
-    <div className={`markdown-body text-sm leading-relaxed ${muted ? "text-muted" : ""}`}>
+    <div className={`markdown-body ${muted ? "muted" : ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeSanitize]}
@@ -25,11 +26,7 @@ export function MarkdownBody({
             const cardId = cardIdFromHref(href);
             if (cardId) {
               return (
-                <button
-                  type="button"
-                  className="card-action-pill"
-                  onClick={() => onCardLink?.(cardId)}
-                >
+                <button type="button" className="card-action-pill" onClick={() => onCardLink?.(cardId)}>
                   {children}
                 </button>
               );
@@ -60,12 +57,14 @@ export function MarkdownBody({
           pre: ({ children }) => <>{children}</>,
           code: ({ className, children }) => {
             const text = String(children).replace(/\n$/, "");
-            const language = /language-([\w-]+)/.exec(className ?? "")?.[1];
+            const language = /language-([\w.:/-]+)/.exec(className ?? "")?.[1];
             const block = Boolean(language) || text.includes("\n");
             if (!block) {
               return <code className="rounded bg-panel-2 px-1 py-0.5 font-mono text-[12px] text-signal">{text}</code>;
             }
-            return <CodeBlock language={language ?? "text"} code={text} />;
+            const filename = language && /[./]/.test(language) ? language : null;
+            const lang = filename ? languageFromName(filename) : language ?? "text";
+            return <CodeBlock language={lang} filename={filename} code={text} />;
           },
         }}
       >
@@ -75,7 +74,7 @@ export function MarkdownBody({
   );
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function CodeBlock({ language, filename, code }: { language: string; filename: string | null; code: string }) {
   const [copied, setCopied] = useState(false);
   const html = useMemo(() => {
     try {
@@ -89,23 +88,30 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   }, [code, language]);
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-line bg-[#0b0e11]">
-      <div className="flex items-center justify-between border-b border-line px-3 py-1.5">
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">{language}</span>
-        <button
-          type="button"
-          className="rounded px-2 py-0.5 text-[11px] text-muted hover:bg-panel-2 hover:text-paper"
-          onClick={() => {
-            void navigator.clipboard.writeText(code).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1200);
-            });
-          }}
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
+    <div className="snippet">
+      <div className="snippethead">
+        <span>
+          <Icon name="code" size={12} />
+          {filename ?? language}
+        </span>
+        <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          {prettyLang(language)}
+          <button
+            type="button"
+            aria-label="Copy code"
+            style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}
+            onClick={() => {
+              void navigator.clipboard.writeText(code).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1200);
+              });
+            }}
+          >
+            {copied ? "Copied" : <Icon name="copy" size={11} />}
+          </button>
+        </span>
       </div>
-      <pre className="overflow-auto p-3 font-mono text-[12px] leading-relaxed">
+      <pre>
         <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
       </pre>
     </div>
@@ -124,7 +130,7 @@ function splitMentions(text: string): ReactNode {
   const parts = text.split(MENTION);
   return parts.map((part, index) =>
     part.startsWith("@") ? (
-      <span key={`${part}-${index}`} className="mention-pill">
+      <span key={`${part}-${index}`} className="mention">
         {part}
       </span>
     ) : (
@@ -141,4 +147,20 @@ function cardIdFromHref(href: string | undefined): string | null {
   if (!href) return null;
   const match = /^(?:viocode:\/\/card\/|#card\/)([A-Za-z0-9_]+)$/.exec(href);
   return match?.[1] ?? null;
+}
+
+function languageFromName(name: string): string {
+  if (name.endsWith(".ts") || name.endsWith(".tsx")) return "typescript";
+  if (name.endsWith(".js") || name.endsWith(".jsx")) return "javascript";
+  if (name.endsWith(".yml") || name.endsWith(".yaml")) return "yaml";
+  if (name.endsWith(".json")) return "json";
+  if (name.endsWith(".md")) return "markdown";
+  return "text";
+}
+
+function prettyLang(language: string): string {
+  if (language === "typescript" || language === "ts") return "TypeScript";
+  if (language === "javascript" || language === "js") return "JavaScript";
+  if (language === "yaml" || language === "yml") return "YAML";
+  return language;
 }

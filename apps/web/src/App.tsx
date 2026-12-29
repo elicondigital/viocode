@@ -1,9 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type ActiveAgentRun, type AuthSessionInfo, type Card, type ConnectedRunnerInfo, type Organization, type Project, type Room, type SavedMessage } from "./api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  api,
+  type ActiveAgentRun,
+  type AgentProfile,
+  type AuthSessionInfo,
+  type Card,
+  type ConnectedRunnerInfo,
+  type Organization,
+  type Project,
+  type Room,
+  type SavedMessage,
+} from "./api";
 import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
 import { CardRoom } from "./components/CardRoom";
 import { CollectiveView } from "./components/CollectiveView";
+import { Icon } from "./components/icons";
 import { LoginView } from "./components/LoginView";
 import { RoomView } from "./components/RoomView";
 import { SavedView } from "./components/SavedView";
@@ -20,18 +32,25 @@ export function App() {
   const [project, setProject] = useState<Project | null>(null);
   const [channels, setChannels] = useState<Room[]>([]);
   const [dms, setDms] = useState<Room[]>([]);
+  const [cardRooms, setCardRooms] = useState<Room[]>([]);
   const [selection, setSelection] = useState<Selection>({ type: "board" });
   const [error, setError] = useState<string | null>(null);
   const [agentsRunning, setAgentsRunning] = useState(0);
-  const [runnerOnline, setRunnerOnline] = useState(false);
+  const [activeRuns, setActiveRuns] = useState<ActiveAgentRun[]>([]);
+  const [runners, setRunners] = useState<ConnectedRunnerInfo[]>([]);
+  const [agents, setAgents] = useState<AgentProfile[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState("");
 
   const refreshRooms = useCallback(async (projectId: string) => {
-    const [nextChannels, nextDms] = await Promise.all([
+    const [nextChannels, nextDms, nextCards] = await Promise.all([
       api<Room[]>(`/api/rooms?projectId=${projectId}&kind=channel`),
       api<Room[]>(`/api/rooms?projectId=${projectId}&kind=dm`),
+      api<Room[]>(`/api/rooms?projectId=${projectId}&kind=card`),
     ]);
     setChannels(nextChannels);
     setDms(nextDms);
+    setCardRooms(nextCards);
   }, []);
 
   const loadWorkspace = useCallback(
@@ -65,6 +84,7 @@ export function App() {
       } else {
         setChannels([]);
         setDms([]);
+        setCardRooms([]);
         setError(null);
       }
     },
@@ -95,17 +115,21 @@ export function App() {
     let cancelled = false;
     async function poll() {
       try {
-        const [runs, runners] = await Promise.all([
+        const [runs, nextRunners, nextAgents] = await Promise.all([
           api<ActiveAgentRun[]>("/api/agent-runs/active"),
           api<ConnectedRunnerInfo[]>("/api/runners"),
+          api<AgentProfile[]>("/api/agent-profiles"),
         ]);
         if (cancelled) return;
+        setActiveRuns(runs);
         setAgentsRunning(runs.length);
-        setRunnerOnline(runners.length > 0);
+        setRunners(nextRunners);
+        setAgents(nextAgents);
       } catch {
         if (!cancelled) {
+          setActiveRuns([]);
           setAgentsRunning(0);
-          setRunnerOnline(false);
+          setRunners([]);
         }
       }
     }
@@ -117,6 +141,18 @@ export function App() {
     };
   }, [session]);
 
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setSearchOpen(true);
+      }
+      if (event.key === "Escape") setSearchOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   async function switchOrganization(organizationId: string) {
     await api("/api/organizations/active", { method: "POST", body: JSON.stringify({ organizationId }) });
     localStorage.setItem("viocode.organizationId", organizationId);
@@ -125,6 +161,7 @@ export function App() {
     setProjects([]);
     setChannels([]);
     setDms([]);
+    setCardRooms([]);
     setSelection({ type: "board" });
     await loadWorkspace();
   }
@@ -179,6 +216,37 @@ export function App() {
     }
   }
 
+  const runner = runners[0] ?? null;
+  const runnerOnline = runners.length > 0;
+  const cliList = runner
+    ? (["claude", "codex", "opencode"] as const).filter((name) => runner.clis[name]).join(", ")
+    : "";
+  const hostLabel = runner ? `${runner.hostname || runner.name} · online${cliList ? ` · ${cliList}` : ""}` : "Runner offline";
+  const urlLabel = typeof window !== "undefined" ? window.location.host : "viocode";
+
+  const searchHits = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const hits: Array<{ id: string; label: string; hint: string; go: () => void }> = [];
+    for (const item of projects) {
+      hits.push({ id: `p-${item.id}`, label: item.name, hint: "Project", go: () => void selectProject(item.id) });
+    }
+    for (const room of cardRooms) {
+      hits.push({
+        id: `c-${room.id}`,
+        label: room.title,
+        hint: "Card room",
+        go: () => room.cardId && setSelection({ type: "card", cardId: room.cardId }),
+      });
+    }
+    for (const room of channels) {
+      hits.push({ id: `ch-${room.id}`, label: `#${room.title}`, hint: "Channel", go: () => setSelection({ type: "room", roomId: room.id, kind: "channel" }) });
+    }
+    for (const room of dms) {
+      hits.push({ id: `dm-${room.id}`, label: room.title, hint: "Direct message", go: () => setSelection({ type: "room", roomId: room.id, kind: "dm" }) });
+    }
+    return hits.filter((item) => !q || item.label.toLowerCase().includes(q) || item.hint.toLowerCase().includes(q)).slice(0, 12);
+  }, [cardRooms, channels, dms, projects, search]);
+
   if (!authReady) return <p className="p-6 text-sm text-muted">Loading Viocode.</p>;
   if (needsLogin || !session) {
     return (
@@ -193,94 +261,155 @@ export function App() {
   }
 
   return (
-    <div className="grid h-full min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-ink text-paper md:grid-cols-[240px_minmax(0,1fr)] md:grid-rows-1">
-      <Sidebar
-        organization={organization}
-        organizations={organizations}
-        project={project}
-        projects={projects}
-        channels={channels}
-        dms={dms}
-        selection={selection}
-        user={session.user}
-        authMode={session.authMode}
-        onSelect={setSelection}
-        onSelectProject={(projectId) => void selectProject(projectId)}
-        onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
-        onCreateRoom={createRoom}
-        onDeleteRoom={(roomId) => void deleteRoom(roomId)}
-        onLogout={() => void logout()}
-        onLogin={() => setNeedsLogin(true)}
-        agentsRunning={agentsRunning}
-        runnerOnline={runnerOnline}
-      />
-      <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-        {error && !project ? <p className="p-6 text-sm text-deny">{error}</p> : null}
-        {selection.type === "board" ? (
-          <Board
+    <div className="stage">
+      <div className="window">
+        <header className="titlebar">
+          <div className="traffic" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </div>
+          <div className="chrome-center">
+            <i className="diamond" />
+            <b style={{ fontWeight: 600 }}>Viocode</b>
+            <span style={{ color: "#4b5558" }}>/</span>
+            <span className="url">
+              <Icon name="lock" size={10} />
+              {urlLabel}
+            </span>
+          </div>
+          <div className="chrome-right">
+            <i className="dot" style={{ width: 5, height: 5, background: runnerOnline ? undefined : "#91988f" }} />
+            {hostLabel}
+          </div>
+        </header>
+        <div className="app">
+          <Sidebar
+            organization={organization}
+            organizations={organizations}
             project={project}
             projects={projects}
-            agentsRunning={agentsRunning}
-            onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })}
+            channels={channels}
+            dms={dms}
+            cardRooms={cardRooms}
+            selection={selection}
+            user={session.user}
+            authMode={session.authMode}
+            agents={agents}
+            runner={runner}
+            onSelect={setSelection}
             onSelectProject={(projectId) => void selectProject(projectId)}
-            onCreateProject={createProject}
-            onProject={(next) => {
-              setProject(next);
-              setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
-            }}
+            onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
+            onCreateRoom={createRoom}
+            onDeleteRoom={(roomId) => void deleteRoom(roomId)}
+            onLogout={() => void logout()}
+            onLogin={() => setNeedsLogin(true)}
+            onSearch={() => setSearchOpen(true)}
+            agentsRunning={agentsRunning}
+            runnerOnline={runnerOnline}
           />
-        ) : null}
-        {selection.type === "card" ? (
-          <CardRoom
-            cardId={selection.cardId}
-            onBack={() => setSelection({ type: "board" })}
-            onDeleted={() => {
-              if (project) void refreshRooms(project.id);
-              setSelection({ type: "board" });
-            }}
-            onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
-          />
-        ) : null}
-        {project && selection.type === "room" ? (
-          <RoomView
-            roomId={selection.roomId}
-            project={project}
-            onBack={() => setSelection({ type: "board" })}
-            onDeleted={() => {
-              void refreshRooms(project.id);
-              setSelection({ type: "board" });
-            }}
-            onPromoted={(card: Card) => {
-              void refreshRooms(project.id);
-              setSelection({ type: "card", cardId: card.id });
-            }}
-            onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
-          />
-        ) : null}
-        {selection.type === "saved" ? (
-          <SavedView
-            onJump={(item: SavedMessage) => {
-              void (async () => {
-                if (item.projectId !== project?.id) await selectProject(item.projectId);
-                if (item.cardId) setSelection({ type: "card", cardId: item.cardId });
-                else setSelection({ type: "room", roomId: item.roomId, kind: item.roomKind === "dm" ? "dm" : "channel" });
-              })();
-            }}
-          />
-        ) : null}
-        {selection.type === "agents" ? <AgentsView project={project} /> : null}
-        {selection.type === "collective" ? <CollectiveView /> : null}
-        {selection.type === "settings" ? (
-          <SettingsView
-            project={project}
-            onProject={(next) => {
-              setProject(next);
-              setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
-            }}
-            onOrganizationsChanged={() => void loadWorkspace(project?.id)}
-          />
-        ) : null}
-      </main>
+          <main className="main">
+            {error && !project ? <p className="p-6 text-sm text-deny">{error}</p> : null}
+            {selection.type === "board" ? (
+              <Board
+                project={project}
+                projects={projects}
+                organization={organization}
+                agents={agents}
+                activeRuns={activeRuns}
+                agentsRunning={agentsRunning}
+                user={session.user}
+                onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })}
+                onSelectProject={(projectId) => void selectProject(projectId)}
+                onCreateProject={createProject}
+                onProject={(next) => {
+                  setProject(next);
+                  setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
+                }}
+                onOpenCollective={() => setSelection({ type: "collective" })}
+              />
+            ) : null}
+            {selection.type === "card" ? (
+              <CardRoom
+                cardId={selection.cardId}
+                project={project}
+                onBack={() => setSelection({ type: "board" })}
+                onDeleted={() => {
+                  if (project) void refreshRooms(project.id);
+                  setSelection({ type: "board" });
+                }}
+                onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
+              />
+            ) : null}
+            {project && selection.type === "room" ? (
+              <RoomView
+                roomId={selection.roomId}
+                project={project}
+                onBack={() => setSelection({ type: "board" })}
+                onDeleted={() => {
+                  void refreshRooms(project.id);
+                  setSelection({ type: "board" });
+                }}
+                onPromoted={(card: Card) => {
+                  void refreshRooms(project.id);
+                  setSelection({ type: "card", cardId: card.id });
+                }}
+                onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
+              />
+            ) : null}
+            {selection.type === "saved" ? (
+              <SavedView
+                onJump={(item: SavedMessage) => {
+                  void (async () => {
+                    if (item.projectId !== project?.id) await selectProject(item.projectId);
+                    if (item.cardId) setSelection({ type: "card", cardId: item.cardId });
+                    else setSelection({ type: "room", roomId: item.roomId, kind: item.roomKind === "dm" ? "dm" : "channel" });
+                  })();
+                }}
+              />
+            ) : null}
+            {selection.type === "agents" ? <AgentsView project={project} /> : null}
+            {selection.type === "collective" ? <CollectiveView /> : null}
+            {selection.type === "settings" ? (
+              <SettingsView
+                project={project}
+                onProject={(next) => {
+                  setProject(next);
+                  setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
+                }}
+                onOrganizationsChanged={() => void loadWorkspace(project?.id)}
+              />
+            ) : null}
+          </main>
+        </div>
+      </div>
+      {searchOpen ? (
+        <div className="overlay" onClick={() => setSearchOpen(false)}>
+          <div className="palette" onClick={(event) => event.stopPropagation()}>
+            <input
+              autoFocus
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search workspace"
+              aria-label="Search workspace"
+            />
+            {searchHits.map((hit) => (
+              <button
+                key={hit.id}
+                type="button"
+                onClick={() => {
+                  hit.go();
+                  setSearchOpen(false);
+                  setSearch("");
+                }}
+              >
+                {hit.label} <span className="muted">· {hit.hint}</span>
+              </button>
+            ))}
+            {searchHits.length === 0 ? <p className="muted" style={{ padding: "10px 14px" }}>No matches.</p> : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

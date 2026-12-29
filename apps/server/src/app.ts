@@ -731,7 +731,24 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.get("/api/projects/:projectId/board", async (c) => {
     const project = await requireProject(store, c.get("tenant").organization.id, c.req.param("projectId"));
     if (!project) return missing(c, "Project not found.");
-    return c.json(await store.board(project.id));
+    const board = await store.board(project.id);
+    if (project.repoRoot) {
+      for (const column of board.columns) {
+        for (const card of column.cards) {
+          const worktreePath = worktrees.resolveWorktreePath(project.repoRoot, card);
+          if (!existsSync(worktreePath)) continue;
+          try {
+            const diff = await worktrees.diff(worktreePath);
+            card.additions = diff.files.reduce((sum, file) => sum + file.additions, 0);
+            card.deletions = diff.files.reduce((sum, file) => sum + file.deletions, 0);
+          } catch {
+            card.additions = null;
+            card.deletions = null;
+          }
+        }
+      }
+    }
+    return c.json(board);
   });
 
   app.get("/api/projects/:projectId/workflow", async (c) => {

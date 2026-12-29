@@ -70,6 +70,11 @@ export interface Card {
   externalTracker: IssueTrackerId | null;
   externalUrl: string | null;
   agents?: CardAgentBadge[];
+  messageCount?: number;
+  additions?: number | null;
+  deletions?: number | null;
+  liveHandle?: string | null;
+  liveName?: string | null;
   createdAt: string;
   updatedAt: string;
 }

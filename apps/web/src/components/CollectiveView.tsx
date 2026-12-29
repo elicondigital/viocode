@@ -20,9 +20,9 @@ export function CollectiveView() {
 
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden">
-      <header className="border-b border-line px-5 py-4">
-        <div className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">Workspace</div>
-        <h1 className="text-lg font-semibold">Collective Consciousness</h1>
+      <header className="pagehead">
+        <div className="crumbs">Workspace</div>
+        <h1>Collective Consciousness</h1>
         <p className="mt-1 text-sm text-muted">Shared memories every agent in this workspace can retrieve.</p>
       </header>
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-5">

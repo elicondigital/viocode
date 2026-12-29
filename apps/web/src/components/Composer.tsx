@@ -1,5 +1,6 @@
 import { useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { mediaUrl, uploadFile, type MessageAttachment } from "../api";
+import { Icon } from "./icons";
 
 const ACCEPT = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mov";
 
@@ -20,6 +21,7 @@ export function Composer({
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const area = useRef<HTMLTextAreaElement | null>(null);
 
   async function addFiles(files: FileList | File[]) {
     const list = [...files];
@@ -70,7 +72,7 @@ export function Composer({
 
   return (
     <form
-      className={`border-t border-line p-3 ${dragging ? "bg-panel-2" : ""}`}
+      className="composerwrap"
       onSubmit={(event) => {
         event.preventDefault();
         void send();
@@ -104,23 +106,23 @@ export function Composer({
           ))}
         </div>
       ) : null}
-      <textarea
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-        onPaste={onPaste}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            void send();
-          }
-        }}
-        rows={2}
-        placeholder={placeholder}
-        aria-label="Message"
-        className="w-full resize-none rounded-lg border border-line bg-ink px-3 py-2 text-sm outline-none focus:border-muted"
-      />
-      <div className="mt-2 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="composer" style={dragging ? { borderColor: "#d6ff4a" } : undefined}>
+        <textarea
+          ref={area}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onPaste={onPaste}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              void send();
+            }
+          }}
+          rows={2}
+          placeholder={placeholder}
+          aria-label="Message"
+        />
+        <div className="composerbar">
           <input
             ref={fileInput}
             type="file"
@@ -132,18 +134,38 @@ export function Composer({
               event.target.value = "";
             }}
           />
+          <button type="button" className="tool" onClick={() => fileInput.current?.click()} aria-label="Attach">
+            <Icon name="paperclip" />
+          </button>
           <button
             type="button"
-            onClick={() => fileInput.current?.click()}
-            className="rounded-md border border-line px-2 py-1 text-xs text-muted hover:border-muted hover:text-paper"
+            className="tool mentiontool"
+            onClick={() => {
+              setDraft((value) => `${value}${value && !value.endsWith(" ") ? " " : ""}@`);
+              area.current?.focus();
+            }}
           >
-            Attach
+            <Icon name="at" />
+            @mention
           </button>
-          <p className="hidden font-mono text-[11px] text-muted sm:block">Drop files or paste an image</p>
+          <button type="button" className="tool" onClick={() => fileInput.current?.click()} aria-label="Attach image">
+            <Icon name="image" />
+          </button>
+          <button
+            type="button"
+            className="tool"
+            aria-label="Insert code"
+            onClick={() => {
+              setDraft((value) => `${value}${value ? "\n" : ""}\`\`\`\n\n\`\`\``);
+              area.current?.focus();
+            }}
+          >
+            <Icon name="code" />
+          </button>
+          <button type="submit" disabled={busy} className="send">
+            {submitLabel} <Icon name="send" size={13} />
+          </button>
         </div>
-        <button type="submit" disabled={busy} className="rounded-md bg-signal px-3 py-1.5 text-sm font-medium text-ink disabled:opacity-50">
-          {submitLabel}
-        </button>
       </div>
     </form>
   );

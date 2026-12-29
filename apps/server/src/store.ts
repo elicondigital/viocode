@@ -385,8 +385,16 @@ export class Store {
     const items = await this.listCards(projectId);
     const workflow = await this.listWorkflow(projectId);
     const cards: Card[] = [];
+    const active = project.organizationId ? await this.listActiveRuns(project.organizationId) : [];
     for (const card of items) {
-      cards.push({ ...card, agents: await this.listCardAgentBadges(card.id, projectId) });
+      const live = active.find((run) => run.roomId === card.roomId);
+      cards.push({
+        ...card,
+        agents: await this.listCardAgentBadges(card.id, projectId),
+        messageCount: await this.countRoomMessages(card.roomId),
+        liveHandle: live?.handle ?? null,
+        liveName: live?.name ?? null,
+      });
     }
     return {
       project,
@@ -543,6 +551,15 @@ export class Store {
     const room = await this.getRoom(existing.id);
     if (!card || !room) throw new Error("Promote failed");
     return { card, room };
+  }
+
+  async countRoomMessages(roomId: string): Promise<number> {
+    const { messages } = this.t();
+    const rows = await many<typeof messages.$inferSelect>(
+      this.dialect,
+      this.db.select().from(messages).where(and(eq(messages.roomId, roomId), isNull(messages.parentMessageId))),
+    );
+    return rows.length;
   }
 
   async listMessages(roomId: string, userId?: string): Promise<Message[]> {

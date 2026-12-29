@@ -48,16 +48,15 @@ export function ThreadPanel({
   }
 
   return (
-    <aside className="flex h-full min-h-0 w-full flex-col border-l border-line bg-panel shadow-2xl md:w-[380px]">
-      <header className="flex items-center justify-between border-b border-line px-4 py-3">
-        <div>
-          <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">Thread</div>
-          <h2 className="text-sm font-semibold">Replies</h2>
+    <aside className="detailspane" style={{ width: "min(380px, 100%)" }}>
+      <div className="reviewhead">
+        <div className="rtabs">
+          <span className="rtab active">Thread</span>
         </div>
-        <button type="button" onClick={onClose} className="text-sm text-muted hover:text-paper">
+        <button type="button" onClick={onClose} className="btn details" style={{ marginLeft: "auto" }}>
           Close
         </button>
-      </header>
+      </div>
       <div ref={scroller} className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-3">
         {error ? <p className="text-xs text-deny">{error}</p> : null}
         {parent ? (

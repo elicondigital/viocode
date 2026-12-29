@@ -1,6 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { api, type AgentProfile, type Organization, type Project, type ProjectAgentRole, type Room, type UserAccount } from "../api";
+import { useEffect, useState } from "react";
+import {
+  api,
+  type AgentProfile,
+  type ConnectedRunnerInfo,
+  type Organization,
+  type Project,
+  type ProjectAgentRole,
+  type Room,
+  type UserAccount,
+} from "../api";
 import { AgentAvatar } from "./AgentAvatar";
+import { Icon } from "./icons";
 
 export type Selection =
   | { type: "board" }
@@ -11,6 +21,8 @@ export type Selection =
   | { type: "saved" }
   | { type: "collective" };
 
+const PROJECT_COLORS = ["#d6ff4a", "#8eb7ff", "#e5a77e", "#c6b2ed", "#9be37a"];
+
 interface SidebarProps {
   organization: Organization | null;
   organizations: Organization[];
@@ -18,9 +30,12 @@ interface SidebarProps {
   projects: Project[];
   channels: Room[];
   dms: Room[];
+  cardRooms: Room[];
   selection: Selection;
   user: UserAccount;
   authMode: "local" | "required";
+  agents: AgentProfile[];
+  runner: ConnectedRunnerInfo | null;
   onSelect: (selection: Selection) => void;
   onSelectProject: (projectId: string) => void;
   onSwitchOrganization: (organizationId: string) => void;
@@ -28,6 +43,7 @@ interface SidebarProps {
   onDeleteRoom: (roomId: string) => void;
   onLogout: () => void;
   onLogin: () => void;
+  onSearch: () => void;
   agentsRunning?: number;
   runnerOnline?: boolean;
 }
@@ -39,9 +55,12 @@ export function Sidebar({
   projects,
   channels,
   dms,
+  cardRooms,
   selection,
   user,
   authMode,
+  agents,
+  runner,
   onSelect,
   onSelectProject,
   onSwitchOrganization,
@@ -49,163 +68,196 @@ export function Sidebar({
   onDeleteRoom,
   onLogout,
   onLogin,
-  agentsRunning = 0,
+  onSearch,
   runnerOnline = false,
 }: SidebarProps) {
-  const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
+  const [orgOpen, setOrgOpen] = useState(false);
+  const [channelForm, setChannelForm] = useState(false);
+  const [dmForm, setDmForm] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     async function refresh() {
+      if (!project) {
+        if (!cancelled) setRoles([]);
+        return;
+      }
       try {
-        const nextAgents = await api<AgentProfile[]>("/api/agent-profiles");
-        if (!cancelled) setAgents(nextAgents);
-        if (!project) {
-          if (!cancelled) setRoles([]);
-          return;
-        }
         const nextRoles = await api<ProjectAgentRole[]>(`/api/projects/${project.id}/agent-roles`);
         if (!cancelled) setRoles(nextRoles);
       } catch {
-        if (!cancelled) {
-          setAgents([]);
-          setRoles([]);
-        }
+        if (!cancelled) setRoles([]);
       }
     }
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
     };
-  }, [organization?.id, project?.id, selection]);
+  }, [project?.id]);
+
+  const orgName = organization?.kind === "personal" ? organization.name || "Personal" : organization?.name ?? "Workspace";
+  const orgLetter = orgName.trim().slice(0, 1).toUpperCase() || "V";
+  const cli = runner
+    ? (["claude", "codex", "opencode"] as const).filter((name) => runner.clis[name]).join(" · ")
+    : "";
 
   return (
-    <aside className="flex max-h-[34vh] flex-col overflow-hidden border-b border-line bg-panel md:h-full md:max-h-none md:border-r md:border-b-0">
-      <div className="flex items-center justify-between gap-2 px-4 py-3 md:py-4">
-        <div className="flex items-center gap-2">
-          <span className="inline-block h-3 w-3 rotate-45 bg-signal" aria-hidden="true" />
-          <div>
-            <div className="text-sm font-semibold tracking-tight">Viocode</div>
-            <div className="hidden font-mono text-[11px] text-muted md:block">viocode.elicon.io</div>
-          </div>
+    <aside className="sidebar">
+      <button type="button" className="workspace" onClick={() => setOrgOpen((value) => !value)}>
+        <div className="orglogo">{orgLetter}</div>
+        <div className="grow">
+          <div className="wsname">{orgName}</div>
+          <div className="wssub">{organization?.kind === "personal" ? "Personal workspace" : "Organization workspace"}</div>
         </div>
-        {agentsRunning > 0 ? (
-          <span className="rounded-full border border-signal/30 bg-signal/10 px-2 py-0.5 font-mono text-[10px] text-signal">
-            {agentsRunning} running
-          </span>
-        ) : null}
-      </div>
-      <div className="px-3 pb-2 md:pb-3">
-        <label className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-          Workspace
-          <select
-            value={organization?.id ?? ""}
-            onChange={(event) => onSwitchOrganization(event.target.value)}
-            aria-label="Workspace"
-            className="mt-1 w-full rounded-md border border-line bg-ink px-2 py-1.5 text-sm text-paper"
-          >
-            {organizations.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.kind === "personal" ? "Personal" : item.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="hidden px-4 pb-3 font-mono text-[11px] uppercase tracking-[0.14em] text-muted md:block">
-        {project?.name ?? "No project"}
-      </div>
-      <div className="flex gap-1 overflow-x-auto px-2 pb-2 md:hidden">
-        <Chip active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
-          Boards
-        </Chip>
-        <Chip active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
-          Agents
-        </Chip>
-        <Chip active={selection.type === "collective"} onClick={() => onSelect({ type: "collective" })}>
-          Collective
-        </Chip>
-        <Chip active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })}>
-          Saved
-        </Chip>
-        <Chip active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
-          Settings
-        </Chip>
-      </div>
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <div className="hidden md:block">
-          <NavButton active={selection.type === "board"} onClick={() => onSelect({ type: "board" })}>
-            Boards
-          </NavButton>
-          <NavButton active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })}>
-            Agents
-          </NavButton>
-          <NavButton active={selection.type === "collective"} onClick={() => onSelect({ type: "collective" })}>
-            Collective Consciousness
-          </NavButton>
-          <NavButton active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })}>
-            Saved
-          </NavButton>
-          <NavButton active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })}>
-            Settings
-          </NavButton>
-        </div>
-        <div className="hidden md:block">
-          <Section label="Boards" />
-          {projects.map((item) => (
-            <NavButton key={item.id} active={project?.id === item.id && selection.type === "board"} onClick={() => onSelectProject(item.id)}>
-              {item.name}
-            </NavButton>
+        <Icon name="updown" size={14} style={{ color: "#91988f" }} />
+      </button>
+      {orgOpen ? (
+        <div style={{ marginBottom: 10 }}>
+          {organizations.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav ${item.id === organization?.id ? "active" : ""}`}
+              onClick={() => {
+                onSwitchOrganization(item.id);
+                setOrgOpen(false);
+              }}
+            >
+              <span>{item.kind === "personal" ? "Personal" : item.name}</span>
+            </button>
           ))}
         </div>
-        <Section label="Rooms" />
+      ) : null}
+      <button type="button" className="search" onClick={onSearch}>
+        <Icon name="search" size={14} />
+        <span>Search workspace</span>
+        <span style={{ marginLeft: "auto" }}>
+          <kbd>⌘ K</kbd>
+        </span>
+      </button>
+      <div className="mobile-nav">
+        <Nav icon="board" label="Board" active={selection.type === "board"} onClick={() => onSelect({ type: "board" })} />
+        <Nav icon="agents" label="Agents" active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })} />
+        <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
+        <Nav icon="settings" label="Settings" active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })} />
+      </div>
+      <div className="side-scroll">
+        <div className="section" style={{ marginTop: 0 }}>
+          Projects
+        </div>
+        {projects.map((item, index) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`nav project ${project?.id === item.id ? "selected" : ""}`}
+            onClick={() => onSelectProject(item.id)}
+          >
+            <span className="pdot">
+              <i style={{ background: PROJECT_COLORS[index % PROJECT_COLORS.length] }} />
+            </span>
+            <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              {item.name}
+            </span>
+            {project?.id === item.id ? (
+              <span className="end">
+                <Icon name="check" size={12} style={{ color: "#d6ff4a" }} />
+              </span>
+            ) : null}
+          </button>
+        ))}
+        <div className="divider" />
+        <div style={{ height: 10 }} />
+        <div className="desktop-nav">
+        <Nav icon="board" label="Board" active={selection.type === "board"} onClick={() => onSelect({ type: "board" })} />
+        <Nav
+          icon="rooms"
+          label="Rooms"
+          active={selection.type === "room" && selection.kind === "channel"}
+          end={String(channels.length + cardRooms.length)}
+          count
+          onClick={() => onSelect({ type: "board" })}
+        />
+        <Nav icon="agents" label="Agents" active={selection.type === "agents"} end={String(agents.length)} onClick={() => onSelect({ type: "agents" })} />
+        <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
+        <Nav icon="settings" label="Settings" active={selection.type === "settings"} onClick={() => onSelect({ type: "settings" })} />
+        </div>
+        <div className="section">
+          Channels
+          <button type="button" aria-label="New channel" onClick={() => setChannelForm((value) => !value)} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+            <Icon name="plus" />
+          </button>
+        </div>
         {channels.map((room) => (
-          <RoomRow
+          <RoomNav
             key={room.id}
-            room={room}
+            label={room.title.replace(/^#/, "")}
+            hash
             active={selection.type === "room" && selection.roomId === room.id}
             onSelect={() => onSelect({ type: "room", roomId: room.id, kind: "channel" })}
             onDelete={() => onDeleteRoom(room.id)}
           />
         ))}
-        <RoomForm kind="channel" onCreate={onCreateRoom} />
-        <Section label="Direct" />
+        {channelForm ? <RoomForm kind="channel" onCreate={onCreateRoom} onDone={() => setChannelForm(false)} /> : null}
+        <div className="section">Card Rooms</div>
+        {cardRooms.slice(-6).reverse().map((room) => (
+          <button
+            key={room.id}
+            type="button"
+            className={`nav roomlink ${selection.type === "card" && selection.cardId === room.cardId ? "active" : ""}`}
+            onClick={() => room.cardId && onSelect({ type: "card", cardId: room.cardId })}
+          >
+            <Icon name="branch" />
+            <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              {room.title}
+            </span>
+          </button>
+        ))}
+        <div className="section">
+          Direct Messages
+          <button type="button" aria-label="New DM" onClick={() => setDmForm((value) => !value)} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+            <Icon name="plus" />
+          </button>
+        </div>
         {dms.map((room) => {
           const agent = matchDmAgent(room.title, agents);
           const role = agent ? roles.find((item) => item.agentId === agent.id) : undefined;
           return (
-            <RoomRow
+            <button
               key={room.id}
-              room={room}
-              active={selection.type === "room" && selection.roomId === room.id}
-              onSelect={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
-              onDelete={() => onDeleteRoom(room.id)}
-              avatar={agent ? <AgentAvatar name={agent.name} avatarUrl={agent.avatarUrl} size={18} /> : null}
-              role={role?.role ?? null}
-            />
+              type="button"
+              className={`nav ${selection.type === "room" && selection.roomId === room.id ? "active" : ""}`}
+              onClick={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
+            >
+              <AgentAvatar name={agent?.name ?? room.title} avatarUrl={agent?.avatarUrl} handle={agent?.handle} role={role?.role} size={19} />
+              <span>@{agent?.handle ?? room.title.replace(/^@/, "")}</span>
+              {role?.role ? <span className="end">{role.role}</span> : <span className="end"><i className="dot" style={{ width: 5, height: 5 }} /></span>}
+            </button>
           );
         })}
-        <RoomForm kind="dm" onCreate={onCreateRoom} />
-      </nav>
-      <div className="border-t border-line px-4 py-2 md:py-3">
-        <div className="mb-2 hidden items-center gap-1.5 rounded-full border border-line bg-ink px-2 py-0.5 md:inline-flex">
-          <span className={`h-1.5 w-1.5 rounded-full ${runnerOnline ? "bg-ok" : "bg-muted"}`} />
-          <span className="font-mono text-[10px] text-muted">{runnerOnline ? "Runner online" : "Runner offline"}</span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="truncate text-sm">{user.displayName}</div>
-            <div className="truncate font-mono text-[11px] text-muted">@{user.handle}</div>
+        {dmForm ? <RoomForm kind="dm" onCreate={onCreateRoom} onDone={() => setDmForm(false)} /> : null}
+      </div>
+      <div className="sidebottom">
+        <div className="runner">
+          <div className="runner-top">
+            <i className={runnerOnline ? "pulse" : "dot"} style={runnerOnline ? undefined : { background: "#91988f" }} />
+            {runner ? `Runner: ${runner.hostname || runner.name} (online)` : "Runner: offline"}
           </div>
+          <div className="runner-bottom">
+            <span className="cli">{cli || "no CLI detected"}</span>
+            <Icon name="laptop" size={14} style={{ color: "#91988f" }} />
+          </div>
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, padding: "0 4px" }}>
+          <span className="muted" style={{ fontSize: 11 }}>
+            {user.displayName}
+          </span>
           {authMode === "local" && user.id === "local" ? (
-            <button type="button" onClick={onLogin} className="text-xs text-signal">
+            <button type="button" onClick={onLogin} className="muted" style={{ background: "none", border: 0, cursor: "pointer", fontSize: 11 }}>
               Sign in
             </button>
           ) : (
-            <button type="button" onClick={onLogout} className="text-xs text-muted hover:text-paper">
+            <button type="button" onClick={onLogout} className="muted" style={{ background: "none", border: 0, cursor: "pointer", fontSize: 11 }}>
               Log out
             </button>
           )}
@@ -215,35 +267,60 @@ export function Sidebar({
   );
 }
 
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+function Nav({
+  icon,
+  label,
+  active,
+  end,
+  count,
+  onClick,
+}: {
+  icon: string;
+  label: string;
+  active: boolean;
+  end?: string;
+  count?: boolean;
+  onClick: () => void;
+}) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`shrink-0 rounded-full border px-2.5 py-1 text-xs ${
-        active ? "border-signal/40 bg-signal/10 text-paper" : "border-line text-muted"
-      }`}
-    >
-      {children}
+    <button type="button" className={`nav ${active ? "active" : ""}`} onClick={onClick}>
+      <Icon name={icon} />
+      <span>{label}</span>
+      {end ? <span className={`end ${count ? "count" : ""}`}>{end}</span> : null}
     </button>
   );
 }
 
-function Section({ label }: { label: string }) {
-  return <div className="px-2 pt-4 pb-1 font-mono text-[10px] uppercase tracking-[0.16em] text-muted">{label}</div>;
-}
-
-function NavButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+function RoomNav({
+  label,
+  hash,
+  active,
+  onSelect,
+  onDelete,
+}: {
+  label: string;
+  hash?: boolean;
+  active: boolean;
+  onSelect: () => void;
+  onDelete: () => void;
+}) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`block w-full rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
-        active ? "bg-panel-2 text-paper" : "text-muted hover:bg-panel-2 hover:text-paper"
-      }`}
-    >
-      {children}
-    </button>
+    <div className={`nav ${active ? "active" : ""}`} style={{ paddingRight: 4 }}>
+      <button type="button" onClick={onSelect} style={{ display: "flex", alignItems: "center", gap: 9, flex: 1, minWidth: 0, background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+        {hash ? <span className="hash">#</span> : null}
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+      </button>
+      <button
+        type="button"
+        aria-label={`Delete ${label}`}
+        onClick={() => {
+          if (window.confirm(`Delete room "${label}"? This removes its messages.`)) onDelete();
+        }}
+        style={{ background: "none", border: 0, color: "#91988f", cursor: "pointer" }}
+      >
+        ×
+      </button>
+    </div>
   );
 }
 
@@ -252,94 +329,30 @@ function matchDmAgent(title: string, agents: AgentProfile[]): AgentProfile | nul
   return agents.find((agent) => agent.handle === needle || agent.name.toLowerCase() === needle) ?? null;
 }
 
-function RoomRow({
-  room,
-  active,
-  onSelect,
-  onDelete,
-  avatar,
-  role,
-}: {
-  room: Room;
-  active: boolean;
-  onSelect: () => void;
-  onDelete: () => void;
-  avatar?: ReactNode;
-  role?: string | null;
-}) {
-  return (
-    <div className={`flex items-center gap-1 rounded ${active ? "bg-panel-2" : ""}`}>
-      <button type="button" onClick={onSelect} className={`flex min-w-0 flex-1 items-center gap-2 truncate px-2 py-1.5 text-left text-sm ${active ? "text-paper" : "text-muted hover:text-paper"}`}>
-        {avatar}
-        <span className="truncate">{room.title}</span>
-        {role ? <span className="font-mono text-[10px] text-muted">{role}</span> : null}
-      </button>
-      <button
-        type="button"
-        aria-label={`Delete ${room.title}`}
-        onClick={() => {
-          if (window.confirm(`Delete room "${room.title}"? This removes its messages.`)) onDelete();
-        }}
-        className="px-2 text-xs text-muted hover:text-deny"
-      >
-        ×
-      </button>
-    </div>
-  );
-}
-
 function RoomForm({
   kind,
   onCreate,
+  onDone,
 }: {
   kind: "channel" | "dm";
   onCreate: (kind: "channel" | "dm", title: string, workingDir?: string) => Promise<void>;
+  onDone: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [workingDir, setWorkingDir] = useState("");
-  const label = kind === "channel" ? "New channel" : "New DM";
-
-  if (!open) {
-    return (
-      <button type="button" onClick={() => setOpen(true)} className="px-2 py-1 text-left text-xs text-muted hover:text-paper">
-        + {label}
-      </button>
-    );
-  }
-
   return (
     <form
-      className="space-y-1 px-2 py-1"
+      style={{ padding: "4px 8px", display: "grid", gap: 4 }}
       onSubmit={(event) => {
         event.preventDefault();
         const next = title.trim();
         if (!next) return;
-        void onCreate(kind, next, workingDir)
-          .then(() => {
-            setTitle("");
-            setWorkingDir("");
-            setOpen(false);
-          })
-          .catch(() => undefined);
+        void onCreate(kind, next, workingDir).then(onDone);
       }}
     >
-      <input
-        autoFocus
-        value={title}
-        onChange={(event) => setTitle(event.target.value)}
-        placeholder={kind === "channel" ? "Channel name" : "DM name"}
-        aria-label={label}
-        className="w-full rounded border border-line bg-ink px-2 py-1 text-sm"
-      />
-      <input
-        value={workingDir}
-        onChange={(event) => setWorkingDir(event.target.value)}
-        placeholder="Working directory (optional)"
-        aria-label="Working directory"
-        className="w-full rounded border border-line bg-ink px-2 py-1 text-sm"
-      />
-      <button type="submit" className="w-full rounded bg-signal px-2 py-1 text-xs font-medium text-ink">
+      <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder={kind === "channel" ? "Channel name" : "DM name"} aria-label={kind === "channel" ? "New channel" : "New DM"} style={{ border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "4px 6px" }} />
+      <input value={workingDir} onChange={(event) => setWorkingDir(event.target.value)} placeholder="Working directory (optional)" aria-label="Working directory" style={{ border: "1px solid var(--line)", background: "#11161a", borderRadius: 4, padding: "4px 6px" }} />
+      <button type="submit" className="btn primary" style={{ height: 26 }}>
         Create
       </button>
     </form>
