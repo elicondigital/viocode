@@ -39,6 +39,10 @@ async function installFakeClaude(): Promise<string> {
   await writeFile(
     script,
     `#!/usr/bin/env node
+if (process.argv.includes("--help")) {
+  process.stdout.write("--permission-mode --permission-prompts --allowedTools --disallowedTools --settings\\n");
+  process.exit(0);
+}
 process.stdout.write("cwd:" + process.cwd() + "\\n");
 process.stdout.write("args:" + process.argv.slice(2).join(" ") + "\\n");
 process.stdout.write("path0:" + (process.env.PATH || "").split(":")[0] + "\\n");

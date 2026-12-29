@@ -292,7 +292,7 @@ function PersonalSettings({
             </button>
           </div>
           <p className="mt-1 text-xs text-muted">
-            Install <code>viocode-runner</code> on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to <code>~/Projects</code> when that folder already exists. The server cannot make the runner work outside those folders. Add more later with <code>~/.local/bin/viocode-runner allow /path/to/folder</code>. The running runner picks up the new folder automatically. The default permission maximum is <code>workspace</code>. View or change it with <code>~/.local/bin/viocode-runner permissions</code>. The server may request less for a chat job and cannot grant more than this local maximum.
+            Install <code>viocode-runner</code> on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to <code>~/Projects</code> when that folder already exists. The server cannot make the runner work outside those folders. Add more later with <code>~/.local/bin/viocode-runner allow /path/to/folder</code>. The running runner picks up the new folder automatically. The default permission maximum is <code>workspace</code>. View or change it with <code>~/.local/bin/viocode-runner permissions</code>. Chat jobs stay at <code>read</code>. Card jobs use this local maximum, including the opt-in <code>full</code> level. The server cannot grant more than this local maximum.
           </p>
           {runners.length === 0 ? (
             <p className="mt-3 text-sm text-muted">
@@ -325,7 +325,7 @@ function PersonalSettings({
                     </div>
                   ) : (
                     <div className="mt-1 text-xs text-muted">
-                      Change the maximum with <code>~/.local/bin/viocode-runner permissions read</code>, <code>workspace</code>, or <code>full</code>. Chat jobs request <code>read</code>. Card jobs request <code>workspace</code>.
+                      Change the maximum with <code>~/.local/bin/viocode-runner permissions read</code>, <code>workspace</code>, or <code>full</code>. Chat jobs stay at <code>read</code>. Card jobs use this local maximum.
                     </div>
                   )}
                   <div className="mt-1 font-mono text-xs text-muted">Last seen {new Date(runner.lastSeen).toLocaleString()}</div>

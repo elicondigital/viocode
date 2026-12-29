@@ -10,6 +10,7 @@ import {
   prepareCliJob,
   redactSecretValues,
   sanitizeServerEnv,
+  secretValuesFromEnv,
   type RunnerClientMessage,
   type RunnerJobCommand,
   type RunnerPathInspection,
@@ -267,7 +268,7 @@ function spawnCli(
 
 function secretValuesForJob(job: ExecuteJob): string[] {
   const sanitized = sanitizeServerEnv(job.env);
-  return Object.values(sanitized).filter((value) => value.length >= 8);
+  return secretValuesFromEnv(sanitized);
 }
 
 function composePrompt(job: ExecuteJob): string {

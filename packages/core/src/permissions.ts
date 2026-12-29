@@ -1,3 +1,6 @@
+import type { CliCapabilities } from "./cli-caps.js";
+import { conservativeCliCapabilities } from "./cli-caps.js";
+
 export const PERMISSION_LEVELS = ["read", "workspace", "full"] as const;
 export type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
 
@@ -8,6 +11,7 @@ export interface CliPermissionOptions {
   level: PermissionLevel;
   cwdIsScratch?: boolean;
   hasGitToken?: boolean;
+  capabilities?: CliCapabilities;
 }
 
 const LEVEL_RANK: Record<PermissionLevel, number> = {
@@ -28,18 +32,30 @@ export function minPermissionLevel(left: PermissionLevel, right: PermissionLevel
   return LEVEL_RANK[left] <= LEVEL_RANK[right] ? left : right;
 }
 
+export function isCardJob(options: { cardId?: string | null; roomKind?: "card" | "channel" | "dm" | null }): boolean {
+  return Boolean(options.cardId) || options.roomKind === "card";
+}
+
 export function requestedPermissionForJob(options: {
   cardId?: string | null;
   roomKind?: "card" | "channel" | "dm" | null;
   requested?: string | null;
 }): PermissionLevel {
-  if (isPermissionLevel(options.requested)) return options.requested;
-  if (options.cardId || options.roomKind === "card") return "workspace";
-  return "read";
+  if (!isCardJob(options)) return "read";
+  if (options.requested === "read") return "read";
+  if (options.requested === "workspace") return "workspace";
+  return "workspace";
 }
 
-export function effectivePermissionLevel(requested: PermissionLevel, localMax: PermissionLevel): PermissionLevel {
-  return minPermissionLevel(requested, localMax);
+export function effectivePermissionLevel(options: {
+  cardId?: string | null;
+  roomKind?: "card" | "channel" | "dm" | null;
+  requested?: string | null;
+  localMax: PermissionLevel;
+}): PermissionLevel {
+  if (!isCardJob(options)) return minPermissionLevel("read", options.localMax);
+  if (options.requested === "read") return "read";
+  return options.localMax;
 }
 
 export function permissionLevelLabel(level: PermissionLevel): string {
@@ -50,12 +66,12 @@ export function permissionLevelLabel(level: PermissionLevel): string {
 
 export function describePermissionLevel(level: PermissionLevel): string {
   if (level === "read") {
-    return "Read files, inspect git history, and use the pre-approved GitHub helper. File edits, ordinary development commands, push, and pull requests stay blocked.";
+    return "Read files in the working directory, inspect git history, search the web, and use the pre-approved GitHub helper. File edits, ordinary development commands, push, and pull requests stay blocked.";
   }
   if (level === "full") {
-    return "Card work may use a broader CLI mode. Push and opening a pull request still wait for Viocode approval when guardrails.yaml requires it. This level does not turn on Claude bypassPermissions or Codex sandbox bypass.";
+    return "Opt-in card level. Claude may use auto mode and unrestricted Bash. Codex uses danger-full-access. OpenCode uses --auto. Push and opening a pull request still wait for Viocode approval when guardrails.yaml requires it. This level does not turn on Claude bypassPermissions.";
   }
-  return "Card work may edit files in the job worktree and run ordinary development commands. Chat stays at the read level. Push and opening a pull request stay behind Viocode approval when guardrails.yaml requires it.";
+  return "Card work may edit files in the job worktree and run an allowlist of ordinary development commands. Chat stays at the read level. Push and opening a pull request stay behind Viocode approval when guardrails.yaml requires it.";
 }
 
 const BLOCKED_ENV_EXACT = new Set(
@@ -148,18 +164,39 @@ export function sanitizeServerEnv(env: Record<string, string> | undefined): Reco
   return next;
 }
 
+const SECRET_KEY_PATTERN = /TOKEN|SECRET|PASSWORD|PASSWD|PASS|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL|AUTH|DSN|KEY/i;
+
+const TOKEN_VALUE_PATTERNS = [
+  /\bghp_[A-Za-z0-9]{20,}\b/g,
+  /\bgho_[A-Za-z0-9]{20,}\b/g,
+  /\bghu_[A-Za-z0-9]{20,}\b/g,
+  /\bghs_[A-Za-z0-9]{20,}\b/g,
+  /\bghr_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bsk-[A-Za-z0-9]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+];
+
+export function isSecretEnvKey(key: string): boolean {
+  return SECRET_KEY_PATTERN.test(key);
+}
+
+export function looksLikeSecretValue(value: string): boolean {
+  return TOKEN_VALUE_PATTERNS.some((pattern) => {
+    pattern.lastIndex = 0;
+    return pattern.test(value);
+  });
+}
+
 export function secretValuesFromEnv(env: Record<string, string> | undefined): string[] {
   if (!env) return [];
   const values: string[] = [];
   for (const [key, value] of Object.entries(env)) {
-    if (!value || value.length < 8) continue;
-    if (isSecretEnvKey(key) || value.length >= 12) values.push(value);
+    if (!value) continue;
+    if (isSecretEnvKey(key) || looksLikeSecretValue(value)) values.push(value);
   }
   return [...new Set(values)].sort((left, right) => right.length - left.length);
-}
-
-export function isSecretEnvKey(key: string): boolean {
-  return /TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL/i.test(key);
 }
 
 export function redactSecretValues(text: string, secrets: string[]): string {
@@ -168,27 +205,40 @@ export function redactSecretValues(text: string, secrets: string[]): string {
     if (!secret) continue;
     next = next.split(secret).join("***");
   }
+  for (const pattern of TOKEN_VALUE_PATTERNS) {
+    pattern.lastIndex = 0;
+    next = next.replace(pattern, "***");
+  }
   return next;
+}
+
+function partialSecretTailLength(buffer: string, secrets: string[]): number {
+  let keep = 0;
+  for (const secret of secrets) {
+    if (!secret || secret.length < 2) continue;
+    const max = Math.min(secret.length - 1, buffer.length);
+    for (let length = max; length > keep; length -= 1) {
+      if (secret.startsWith(buffer.slice(-length))) {
+        keep = length;
+        break;
+      }
+    }
+  }
+  return keep;
 }
 
 export function createSecretRedactor(secrets: string[]): {
   push(chunk: string): string;
   flush(): string;
 } {
-  const longest = secrets.reduce((max, secret) => Math.max(max, secret.length), 0);
   let pending = "";
   return {
     push(chunk: string): string {
-      pending += chunk;
-      if (longest <= 1) {
-        const out = redactSecretValues(pending, secrets);
-        pending = "";
-        return out;
-      }
-      const keep = Math.min(pending.length, longest - 1);
+      pending = redactSecretValues(pending + chunk, secrets);
+      const keep = partialSecretTailLength(pending, secrets);
       const emit = pending.slice(0, pending.length - keep);
       pending = pending.slice(pending.length - keep);
-      return redactSecretValues(emit, secrets);
+      return emit;
     },
     flush(): string {
       const out = redactSecretValues(pending, secrets);
@@ -221,10 +271,11 @@ export function permissionPromptSection(options: {
     "- Do not print secret values. Do not run printenv, env, or echo on token variables. Do not put tokens on a command line, including $GITHUB_TOKEN or ${GITHUB_TOKEN}.",
     "- Claude Code denies commands whose arguments contain unchecked variable expansions. Use the helpers below instead.",
     "- To see whether GitHub credentials are present, run: viocode-github env",
-    "- GitHub reads: viocode-github whoami ; viocode-github repos ; viocode-github repo owner/name",
+    "- GitHub reads: viocode-github whoami ; viocode-github repos ; viocode-github search-repos QUERY ; viocode-github repo owner/name",
+    "- More GitHub reads: viocode-github file owner/name path ; viocode-github dir owner/name [path] ; viocode-github branches owner/name ; viocode-github issues owner/name ; viocode-github issue owner/name NUMBER ; viocode-github prs owner/name ; viocode-github pr owner/name NUMBER ; viocode-github api /repos/owner/name",
     "- Bitbucket reads, when a Bitbucket token is present: viocode-bitbucket env ; viocode-bitbucket whoami ; viocode-bitbucket repos ; viocode-bitbucket repo workspace/slug",
     "- gh reads GITHUB_TOKEN from the environment. Prefer viocode-github. If you use gh, run gh auth status, gh repo view, or gh repo list with no token argument.",
-    "- Git over HTTPS uses a credential helper that reads the token from the environment. Do not write tokens into remotes, credential stores, or files.",
+    "- Git over HTTPS uses a host-scoped credential helper for github.com and the Bitbucket host. Do not write tokens into remotes, credential stores, or files.",
     "- Do not run git push, gh pr create, or otherwise open a pull request. Viocode holds those actions for a person when guardrails.yaml requires approval.",
   ];
   if (options.level === "read") {
@@ -232,18 +283,68 @@ export function permissionPromptSection(options: {
     if (options.cwdIsScratch) {
       lines.push("- The working directory is a scratch folder for this chat, not a project worktree.");
     }
+  } else if (options.level === "full") {
+    lines.push("- This is card work at the opt-in full level. Broader CLI access is enabled. Still do not push or open a pull request.");
   } else {
     lines.push("- This is card work. Edit files in the job worktree and run ordinary development commands such as tests and typecheck.");
   }
   return lines.join("\n");
 }
 
+const WORKSPACE_FILE_TOOLS = ["Read(./**)", "Read(./*)", "Edit(./**)", "Edit(./*)", "Write(./**)", "Write(./*)", "Glob", "Grep"];
+const CHAT_FILE_TOOLS = ["Read(./**)", "Read(./*)", "Glob", "Grep", "WebSearch", "WebFetch"];
+const SENSITIVE_PATH_DENIES = [
+  "Read(~/.ssh/**)",
+  "Edit(~/.ssh/**)",
+  "Write(~/.ssh/**)",
+  "Read(~/.aws/**)",
+  "Read(~/.gnupg/**)",
+  "Read(~/.config/gh/**)",
+];
+
+const WORKSPACE_BASH = [
+  "Bash(viocode-github *)",
+  "Bash(viocode-bitbucket *)",
+  "Bash(gh auth status)",
+  "Bash(gh repo view *)",
+  "Bash(gh repo list *)",
+  "Bash(git status *)",
+  "Bash(git diff *)",
+  "Bash(git log *)",
+  "Bash(git show *)",
+  "Bash(git add *)",
+  "Bash(git commit *)",
+  "Bash(git branch *)",
+  "Bash(git checkout *)",
+  "Bash(git switch *)",
+  "Bash(git restore *)",
+  "Bash(git stash *)",
+  "Bash(git rev-parse *)",
+  "Bash(npm *)",
+  "Bash(pnpm *)",
+  "Bash(yarn *)",
+  "Bash(bun *)",
+  "Bash(npx *)",
+  "Bash(node *)",
+  "Bash(tsc *)",
+  "Bash(vitest *)",
+  "Bash(jest *)",
+  "Bash(eslint *)",
+  "Bash(prettier *)",
+  "Bash(make *)",
+  "Bash(python *)",
+  "Bash(python3 *)",
+  "Bash(pytest *)",
+  "Bash(cargo *)",
+  "Bash(go *)",
+  "Bash(ls *)",
+  "Bash(pwd)",
+];
+
 export function claudeAllowedTools(level: PermissionLevel): string {
   if (level === "read") {
     return [
-      "Read",
-      "Glob",
-      "Grep",
+      ...CHAT_FILE_TOOLS,
       "Bash(viocode-github *)",
       "Bash(viocode-bitbucket *)",
       "Bash(gh auth status)",
@@ -255,11 +356,19 @@ export function claudeAllowedTools(level: PermissionLevel): string {
       "Bash(git show *)",
     ].join(",");
   }
-  return "Bash,Read,Edit,Write,Glob,Grep";
+  if (level === "full") return "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch";
+  return [...WORKSPACE_FILE_TOOLS, "WebSearch", "WebFetch", ...WORKSPACE_BASH].join(",");
 }
 
 export function claudeDisallowedTools(): string {
-  return ["Bash(git push *)", "Bash(git push)", "Bash(gh pr create *)", "Bash(gh pr merge *)", "Bash(gh pr create)"].join(",");
+  return [
+    "Bash(git push *)",
+    "Bash(git push)",
+    "Bash(gh pr create *)",
+    "Bash(gh pr merge *)",
+    "Bash(gh pr create)",
+    ...SENSITIVE_PATH_DENIES,
+  ].join(",");
 }
 
 export function claudePermissionMode(level: PermissionLevel): string {
@@ -269,18 +378,33 @@ export function claudePermissionMode(level: PermissionLevel): string {
 }
 
 export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): string[] {
-  return [
-    "--permission-mode",
-    claudePermissionMode(options.level),
-    "--permission-prompts",
-    "none",
-    "--allowedTools",
-    claudeAllowedTools(options.level),
-    "--disallowedTools",
-    claudeDisallowedTools(),
-    "-p",
-    prompt,
-  ];
+  const caps = options.capabilities ?? conservativeCliCapabilities();
+  const args: string[] = [];
+  if (caps.permissionMode) {
+    args.push("--permission-mode", claudePermissionMode(options.level));
+  }
+  if (caps.permissionPrompts) {
+    args.push("--permission-prompts", "none");
+  }
+  if (caps.allowedTools) {
+    args.push("--allowedTools", claudeAllowedTools(options.level));
+  }
+  if (caps.disallowedTools) {
+    args.push("--disallowedTools", claudeDisallowedTools());
+  }
+  if (caps.settings) {
+    args.push(
+      "--settings",
+      JSON.stringify({
+        permissions: {
+          blockReadsOutsideWorkingDirectories: true,
+          blockWritesOutsideWorkingDirectories: true,
+        },
+      }),
+    );
+  }
+  args.push("-p", prompt);
+  return args;
 }
 
 export function codexSandboxMode(options: CliPermissionOptions): "read-only" | "workspace-write" | "danger-full-access" {
@@ -291,8 +415,12 @@ export function codexSandboxMode(options: CliPermissionOptions): "read-only" | "
 }
 
 export function buildCodexArgs(prompt: string, options: CliPermissionOptions): string[] {
+  const caps = options.capabilities ?? conservativeCliCapabilities();
   const sandbox = codexSandboxMode(options);
-  const args = ["-a", "never", "exec", "--sandbox", sandbox, "--skip-git-repo-check"];
+  const args: string[] = [];
+  if (caps.codexAskForApproval) args.push("-a", "never");
+  args.push("exec", "--sandbox", sandbox);
+  if (caps.skipGitRepoCheck) args.push("--skip-git-repo-check");
   if (sandbox === "workspace-write") {
     args.push("-c", "sandbox_workspace_write.network_access=true");
   }
@@ -308,6 +436,8 @@ export function opencodePermissionJson(level: PermissionLevel): string {
       glob: "allow",
       grep: "allow",
       list: "allow",
+      webfetch: "allow",
+      websearch: "allow",
       edit: "deny",
       bash: {
         "*": "deny",
@@ -323,16 +453,36 @@ export function opencodePermissionJson(level: PermissionLevel): string {
       },
     });
   }
+  if (level === "full") {
+    return JSON.stringify({
+      edit: "allow",
+      bash: {
+        "*": "allow",
+        "git push *": "deny",
+        "git push": "deny",
+        "gh pr create *": "deny",
+        "gh pr create": "deny",
+        "gh pr merge *": "deny",
+      },
+    });
+  }
+  const bash: Record<string, string> = { "*": "deny" };
+  for (const rule of WORKSPACE_BASH) {
+    const command = rule.slice("Bash(".length, -1);
+    bash[command] = "allow";
+  }
+  bash["git push *"] = "deny";
+  bash["git push"] = "deny";
+  bash["gh pr create *"] = "deny";
+  bash["gh pr create"] = "deny";
   return JSON.stringify({
+    read: "allow",
+    glob: "allow",
+    grep: "allow",
     edit: "allow",
-    bash: {
-      "*": "allow",
-      "git push *": "deny",
-      "git push": "deny",
-      "gh pr create *": "deny",
-      "gh pr create": "deny",
-      "gh pr merge *": "deny",
-    },
+    webfetch: "allow",
+    websearch: "allow",
+    bash,
   });
 }
 

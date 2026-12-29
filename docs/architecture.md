@@ -62,13 +62,13 @@ interface AgentAdapter {
 | Id | Implementation |
 | --- | --- |
 | `mock` | In-process adapter. Writes a small file when a worktree cwd is set. |
-| `cli-claude` | Spawns `claude` with `-p` plus per-job permission flags. Chat uses `--permission-mode dontAsk` and pre-approves read tools plus `viocode-github`. Card work uses `--permission-mode acceptEdits` and allows ordinary development commands. Hooks and user settings stay loaded. |
-| `cli-codex` | Spawns `codex -a never exec --sandbox ...`. Chat uses `read-only`, except a scratch-directory chat with a Git token uses `workspace-write` plus network so the GitHub helper can run. Card work uses `workspace-write` with network. |
-| `cli-opencode` | Spawns `opencode run` and sets job-scoped `OPENCODE_PERMISSION`. Chat denies edits. Card work allows edits and ordinary commands, and denies `git push` and `gh pr create`. |
+| `cli-claude` | Spawns `claude` with `-p` plus per-job permission flags. Chat uses `--permission-mode dontAsk`, working-directory reads, WebSearch, WebFetch, and `viocode-github`. Default card work uses `--permission-mode acceptEdits` and an allowlist of development commands. The opt-in `full` level uses auto mode and broader Bash. Hooks and user settings stay loaded. Optional flags are omitted when the installed CLI does not support them. |
+| `cli-codex` | Spawns `codex` with approval never when supported, then `exec --sandbox ...`. Chat uses `read-only`, except a scratch-directory chat with a Git token uses `workspace-write` plus network so the GitHub helper can run. Default card work uses `workspace-write` with network. Opt-in `full` uses `danger-full-access`. |
+| `cli-opencode` | Spawns `opencode run` and sets job-scoped `OPENCODE_PERMISSION`. Chat denies edits. Default card work allows edits and an allowlist of development commands. Opt-in `full` uses `--auto`. |
 | `api-claude` | Anthropic Messages API streaming. |
 | `api-openai`, `api-codex` | OpenAI Chat Completions streaming, with Responses as a fallback. |
 
-CLI adapters use `spawn` with an argument array. Per-agent env vars are merged into that subprocess environment only after Viocode drops escalating keys such as `PATH`, `NODE_OPTIONS`, and CLI config variables. The local runner permission maximum defaults to `workspace`. Chat jobs request `read`. Card jobs request `workspace`. The server cannot raise a job above the local maximum.
+CLI adapters use `spawn` with an argument array. Per-agent env vars are merged into that subprocess environment only after Viocode drops escalating keys such as `PATH`, `NODE_OPTIONS`, and CLI config variables. The local runner permission maximum defaults to `workspace`. The runner caps chat jobs at `read` even if the server asks for more. Card jobs use the local maximum, so opt-in `full` applies to card work. The server may still request `read` for a card and cannot raise a job above the local maximum.
 
 When a local CLI agent is invoked and a matching connected runner is online, the control plane dispatches `runner:execute` over `/ws/runner` and streams `runner:chunk` frames into the room. When no runner is connected, `npm run dev` keeps the in-process local execution fallback.
 

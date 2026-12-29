@@ -1,5 +1,6 @@
 import type { AgentRunStatus, GuardedAction } from "./models.js";
 import type { AgentPlan } from "./guardrails.js";
+import { conservativeCliCapabilities } from "./cli-caps.js";
 import { buildCliArgs, DEFAULT_PERMISSION_LEVEL } from "./permissions.js";
 
 export interface AgentStreamEvent {
@@ -70,6 +71,7 @@ export const CLI_AGENT_SPECS: readonly CliAgentSpec[] = [
         level: options?.level ?? DEFAULT_PERMISSION_LEVEL,
         cwdIsScratch: options?.cwdIsScratch,
         hasGitToken: options?.hasGitToken,
+        capabilities: conservativeCliCapabilities(),
       }),
   },
   {
@@ -81,6 +83,7 @@ export const CLI_AGENT_SPECS: readonly CliAgentSpec[] = [
         level: options?.level ?? DEFAULT_PERMISSION_LEVEL,
         cwdIsScratch: options?.cwdIsScratch,
         hasGitToken: options?.hasGitToken,
+        capabilities: conservativeCliCapabilities(),
       }),
   },
   {
@@ -92,6 +95,7 @@ export const CLI_AGENT_SPECS: readonly CliAgentSpec[] = [
         level: options?.level ?? DEFAULT_PERMISSION_LEVEL,
         cwdIsScratch: options?.cwdIsScratch,
         hasGitToken: options?.hasGitToken,
+        capabilities: conservativeCliCapabilities(),
       }),
   },
 ];

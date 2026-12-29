@@ -17,18 +17,12 @@ describe("CLI agent adapters", () => {
     expect(result.status).toBe("failed");
     expect(result.output).toContain("not on PATH");
     expect(events[0]).toContain("claude");
-    expect(spec.buildArgs("hello", { level: "workspace" })).toEqual([
-      "--permission-mode",
-      "acceptEdits",
-      "--permission-prompts",
-      "none",
-      "--allowedTools",
-      "Bash,Read,Edit,Write,Glob,Grep",
-      "--disallowedTools",
-      "Bash(git push *),Bash(git push),Bash(gh pr create *),Bash(gh pr merge *),Bash(gh pr create)",
-      "-p",
-      "hello",
-    ]);
+    const args = spec.buildArgs("hello", { level: "workspace" });
+    expect(args).toContain("--permission-mode");
+    expect(args).toContain("acceptEdits");
+    expect(args.join(" ")).toContain("Bash(npm *)");
+    expect(args.join(" ")).not.toContain("Bash,Read,Edit,Write");
+    expect(args).not.toContain("--bare");
     expect(spec.buildArgs("hello").includes("--bare")).toBe(false);
     expect(spec.buildArgs("hello").includes("--restricted")).toBe(false);
   });

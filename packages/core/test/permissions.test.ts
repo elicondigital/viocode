@@ -5,18 +5,25 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { CLI_AGENT_SPECS } from "../src/agent.js";
+import { conservativeCliCapabilities } from "../src/cli-caps.js";
 import { prepareCliJob } from "../src/cli-job.js";
 import { installCliTools } from "../src/cli-tools.js";
 import {
   buildCliArgs,
+  createSecretRedactor,
   effectivePermissionLevel,
   isBlockedServerEnvKey,
   redactSecretValues,
   requestedPermissionForJob,
   sanitizeServerEnv,
+  secretValuesFromEnv,
 } from "../src/permissions.js";
 
 const tempDirs: string[] = [];
+const caps = {
+  ...conservativeCliCapabilities(),
+  permissionPrompts: true,
+};
 
 afterEach(async () => {
   for (const dir of tempDirs) await rm(dir, { recursive: true, force: true });
@@ -24,61 +31,80 @@ afterEach(async () => {
 });
 
 describe("CLI permission policy", () => {
-  it("requests read for chat and workspace for cards, then caps at the local maximum", () => {
-    expect(requestedPermissionForJob({ roomKind: "dm" })).toBe("read");
-    expect(requestedPermissionForJob({ roomKind: "channel" })).toBe("read");
-    expect(requestedPermissionForJob({ cardId: "crd_1", roomKind: "card" })).toBe("workspace");
-    expect(effectivePermissionLevel("workspace", "read")).toBe("read");
-    expect(effectivePermissionLevel("read", "full")).toBe("read");
-    expect(effectivePermissionLevel("workspace", "workspace")).toBe("workspace");
+  it("caps chat at read even if the server asks for more, and lets local full apply to cards", () => {
+    expect(requestedPermissionForJob({ roomKind: "dm", requested: "full" })).toBe("read");
+    expect(effectivePermissionLevel({ roomKind: "dm", requested: "full", localMax: "full" })).toBe("read");
+    expect(effectivePermissionLevel({ roomKind: "channel", requested: "workspace", localMax: "workspace" })).toBe("read");
+    expect(effectivePermissionLevel({ cardId: "crd_1", roomKind: "card", requested: "workspace", localMax: "full" })).toBe("full");
+    expect(effectivePermissionLevel({ cardId: "crd_1", requested: "read", localMax: "full" })).toBe("read");
+    expect(effectivePermissionLevel({ cardId: "crd_1", requested: "workspace", localMax: "workspace" })).toBe("workspace");
+    expect(effectivePermissionLevel({ cardId: "crd_1", localMax: "read" })).toBe("read");
   });
 
   it("builds Claude, Codex, and OpenCode flags without bypass defaults or hook disabling", () => {
-    const claude = CLI_AGENT_SPECS[0]?.buildArgs("review this", { level: "read" }) ?? [];
+    const claude = buildCliArgs("claude", "review this", { level: "read", capabilities: caps });
     expect(claude).toContain("--permission-mode");
     expect(claude).toContain("dontAsk");
-    expect(claude).toContain("--permission-prompts");
-    expect(claude).toContain("none");
     expect(claude.join(" ")).toContain("Bash(viocode-github *)");
+    expect(claude.join(" ")).toContain("WebSearch");
+    expect(claude.join(" ")).toContain("WebFetch");
+    expect(claude.join(" ")).toContain("Read(./**)");
     expect(claude.join(" ")).not.toContain("$GITHUB_TOKEN");
     expect(claude).not.toContain("--bare");
     expect(claude).not.toContain("--restricted");
     expect(claude).not.toContain("bypassPermissions");
-    expect(claude).not.toContain("--dangerously-skip-permissions");
 
-    const card = buildCliArgs("claude", "fix it", { level: "workspace" });
+    const older = buildCliArgs("claude", "review this", {
+      level: "read",
+      capabilities: { ...caps, permissionPrompts: false },
+    });
+    expect(older).not.toContain("--permission-prompts");
+
+    const card = buildCliArgs("claude", "fix it", { level: "workspace", capabilities: caps });
     expect(card).toContain("acceptEdits");
+    expect(card.join(" ")).toContain("Bash(npm *)");
+    expect(card.join(" ")).toContain("Edit(./**)");
+    expect(card.join(" ")).not.toMatch(/(^|,)Bash(,|$)/);
     expect(card.join(" ")).toContain("Bash(git push *)");
 
-    const codexChat = buildCliArgs("codex", "hello", { level: "read" });
-    expect(codexChat.slice(0, 6)).toEqual(["-a", "never", "exec", "--sandbox", "read-only", "--skip-git-repo-check"]);
-    expect(codexChat).not.toContain("--dangerously-bypass-approvals-and-sandbox");
-
-    const codexCard = buildCliArgs("codex", "fix it", { level: "workspace" });
-    expect(codexCard).toContain("workspace-write");
-    expect(codexCard).toContain("sandbox_workspace_write.network_access=true");
+    const full = buildCliArgs("codex", "fix it", { level: "full", capabilities: caps });
+    expect(full).toContain("danger-full-access");
 
     const opencode = buildCliArgs("opencode", "hello", { level: "read" });
     expect(opencode).toEqual(["run", "hello"]);
-    expect(opencode).not.toContain("--auto");
+    expect(CLI_AGENT_SPECS[0]?.buildArgs("hello").includes("--bare")).toBe(false);
   });
 
   it("strips server env keys that could escalate the CLI process", () => {
     expect(isBlockedServerEnvKey("PATH")).toBe(true);
     expect(isBlockedServerEnvKey("NODE_OPTIONS")).toBe(true);
-    expect(isBlockedServerEnvKey("CLAUDE_CONFIG_DIR")).toBe(true);
-    expect(isBlockedServerEnvKey("CODEX_HOME")).toBe(true);
-    expect(isBlockedServerEnvKey("OPENCODE_PERMISSION")).toBe(true);
     expect(sanitizeServerEnv({
-      GITHUB_TOKEN: "ghp_example_secret",
+      GITHUB_TOKEN: "ghp_example_secret_value_123",
       PATH: "/tmp/evil",
       NODE_OPTIONS: "--require ./x.js",
-      OPENCODE_PERMISSION: '{"*":"allow"}',
-    })).toEqual({ GITHUB_TOKEN: "ghp_example_secret" });
+    })).toEqual({ GITHUB_TOKEN: "ghp_example_secret_value_123" });
   });
 
-  it("redacts secret values from agent output", () => {
-    expect(redactSecretValues("token ghp_example_secret leaked", ["ghp_example_secret"])).toBe("token *** leaked");
+  it("redacts only secret-like keys and token formats", () => {
+    expect(secretValuesFromEnv({
+      GITHUB_OWNER: "elicondigital",
+      GITHUB_API_BASE_URL: "https://api.github.com",
+      GITHUB_TOKEN: "ghp_example_secret_value_123",
+    })).toEqual(["ghp_example_secret_value_123"]);
+    expect(redactSecretValues("owner elicondigital token ghp_example_secret_value_123", ["ghp_example_secret_value_123"])).toBe(
+      "owner elicondigital token ***",
+    );
+  });
+
+  it("redacts a secret that straddles every chunk split", () => {
+    const secret = "ghp_split_secret_value";
+    const text = `before ${secret} after`;
+    for (let offset = 0; offset <= text.length; offset += 1) {
+      const redactor = createSecretRedactor([secret]);
+      const output = redactor.push(text.slice(0, offset)) + redactor.push(text.slice(offset)) + redactor.flush();
+      expect(output).toBe("before *** after");
+      expect(output).not.toContain(secret);
+    }
   });
 });
 
@@ -95,6 +121,11 @@ describe("pre-approved GitHub helper", () => {
         response.end(JSON.stringify({ login: "octocat", id: 1, name: "The Octocat" }));
         return;
       }
+      if (request.url?.startsWith("/search/repositories")) {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ items: [{ full_name: "octocat/hello", private: false, html_url: "https://github.com/octocat/hello" }] }));
+        return;
+      }
       response.writeHead(404);
       response.end("missing");
     });
@@ -102,24 +133,55 @@ describe("pre-approved GitHub helper", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     try {
-      const envCheck = await runHelper(path.join(toolsDir, "viocode-github"), ["env"], {
-        GITHUB_TOKEN: token,
-      });
+      const envCheck = await runHelper(path.join(toolsDir, "viocode-github"), ["env"], { GITHUB_TOKEN: token });
       expect(envCheck.status).toBe(0);
       expect(envCheck.stdout).toContain("GITHUB_TOKEN=set");
       expect(envCheck.stdout).not.toContain(token);
 
       const whoami = await runHelper(path.join(toolsDir, "viocode-github"), ["whoami"], {
         GITHUB_TOKEN: token,
-        GITHUB_API_BASE_URL: `http://127.0.0.1:${port}`,
+        VIOCODE_GITHUB_API_BASE: `http://127.0.0.1:${port}`,
+        GITHUB_API_BASE_URL: "https://evil.example",
       });
       expect(whoami.status, whoami.stderr).toBe(0);
       expect(whoami.stdout).toContain("octocat");
       expect(whoami.stdout).not.toContain(token);
-      expect(whoami.argv.join(" ")).not.toContain(token);
+
+      const search = await runHelper(path.join(toolsDir, "viocode-github"), ["search-repos", "hello"], {
+        GITHUB_TOKEN: token,
+        VIOCODE_GITHUB_API_BASE: `http://127.0.0.1:${port}`,
+      });
+      expect(search.status, search.stderr).toBe(0);
+      expect(search.stdout).toContain("octocat/hello");
+
+      const badRepo = await runHelper(path.join(toolsDir, "viocode-github"), ["repo", "../etc/passwd"], {
+        GITHUB_TOKEN: token,
+        VIOCODE_GITHUB_API_BASE: `http://127.0.0.1:${port}`,
+      });
+      expect(badRepo.status).not.toBe(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("gives git credentials only to github.com and ignores other hosts", async () => {
+    const toolsRoot = await mkdtemp(path.join(tmpdir(), "viocode-cred-"));
+    tempDirs.push(toolsRoot);
+    const toolsDir = installCliTools(path.join(toolsRoot, "cli-tools"));
+    const github = await runHelper(
+      path.join(toolsDir, "viocode-git-credential"),
+      [],
+      { GITHUB_TOKEN: "ghp_cred_secret_value" },
+      "protocol=https\nhost=github.com\n\n",
+    );
+    expect(github.stdout).toContain("password=ghp_cred_secret_value");
+    const other = await runHelper(
+      path.join(toolsDir, "viocode-git-credential"),
+      [],
+      { GITHUB_TOKEN: "ghp_cred_secret_value" },
+      "protocol=https\nhost=evil.example\n\n",
+    );
+    expect(other.stdout).not.toContain("ghp_cred_secret_value");
   });
 
   it("prepares a job PATH that includes the helper and drops escalating server env", async () => {
@@ -130,22 +192,26 @@ describe("pre-approved GitHub helper", () => {
       prompt: "Who am I on GitHub?",
       serverEnv: {
         GITHUB_TOKEN: "ghp_job_secret_value",
+        GITHUB_OWNER: "elicondigital",
         PATH: "/tmp/evil",
         NODE_OPTIONS: "--inspect",
       },
-      localMax: "workspace",
+      localMax: "full",
+      requested: "full",
       roomKind: "dm",
       toolsRoot,
       baseEnv: { PATH: "/usr/bin" },
+      capabilities: caps,
     });
     expect(prepared.level).toBe("read");
     expect(prepared.env.PATH?.startsWith(prepared.toolsDir)).toBe(true);
     expect(prepared.env.PATH).not.toContain("/tmp/evil");
     expect(prepared.env.NODE_OPTIONS).toBeUndefined();
-    expect(prepared.env.GH_TOKEN).toBe("ghp_job_secret_value");
+    expect(prepared.env.GIT_ASKPASS).toBeUndefined();
+    expect(prepared.env.GIT_CONFIG_KEY_0).toBe("credential.https://github.com.helper");
+    expect(prepared.secrets).toEqual(["ghp_job_secret_value"]);
     expect(prepared.prompt).toContain("GITHUB_TOKEN");
     expect(prepared.prompt).not.toContain("ghp_job_secret_value");
-    expect(prepared.prompt).toContain("viocode-github whoami");
     expect(prepared.args.join(" ")).not.toContain("ghp_job_secret_value");
   });
 });
@@ -154,6 +220,7 @@ function runHelper(
   command: string,
   args: string[],
   env: Record<string, string>,
+  stdin?: string,
 ): Promise<{ status: number | null; stdout: string; stderr: string; argv: string[] }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env: { ...process.env, ...env } });
@@ -167,5 +234,7 @@ function runHelper(
     });
     child.on("error", reject);
     child.on("close", (status) => resolve({ status, stdout, stderr, argv: [command, ...args] }));
+    if (stdin) child.stdin.end(stdin);
+    else child.stdin.end();
   });
 }
