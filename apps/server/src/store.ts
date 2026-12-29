@@ -100,6 +100,14 @@ function isoOrNull(value: Date | string | number | null): string | null {
   return value ? iso(value) : null;
 }
 
+function activityMs(value: Date | string | number | null | undefined): number {
+  if (value == null) return 0;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function asStatus(value: string): CardStatus {
   return value.trim() || "backlog";
 }
@@ -628,22 +636,13 @@ export class Store {
           externalTracker: patch.externalTracker === undefined ? existing.externalTracker : patch.externalTracker,
           externalUrl: patch.externalUrl === undefined ? existing.externalUrl : patch.externalUrl,
           updatedAt: new Date(),
-          lastActivityAt: new Date(),
         })
         .where(eq(cards.id, id)),
     );
-    const touchedAt = new Date();
-    await run(
-      this.dialect,
-      this.db
-        .update(rooms)
-        .set({
-          title: patch.title ?? existing.title,
-          updatedAt: touchedAt,
-          lastActivityAt: touchedAt,
-        })
-        .where(eq(rooms.id, existing.roomId)),
-    );
+    if (patch.title) {
+      await run(this.dialect, this.db.update(rooms).set({ title: patch.title }).where(eq(rooms.id, existing.roomId)));
+    }
+    await this.touchRoomActivity(existing.roomId);
     const card = await this.getCard(id);
     if (!card) throw new Error("Card update failed");
     return card;
@@ -991,10 +990,10 @@ export class Store {
           title: patch.title ?? existing.title,
           workingDir: patch.workingDir === undefined ? existing.workingDir : patch.workingDir?.trim() ? patch.workingDir.trim() : null,
           updatedAt: new Date(),
-          lastActivityAt: new Date(),
         })
         .where(eq(rooms.id, id)),
     );
+    await this.touchRoomActivity(id);
     const room = await this.getRoom(id);
     if (!room) throw new Error("Room update failed");
     return room;
@@ -1109,17 +1108,34 @@ export class Store {
   async touchRoomActivity(roomId: string, at = new Date()): Promise<void> {
     const room = await this.getRoom(roomId);
     if (!room) return;
+    const previous = Date.parse(room.lastActivityAt || room.updatedAt) || 0;
+    const latest = await this.latestProjectActivity(room.projectId);
+    const next = new Date(Math.max(at.getTime(), previous + 1, latest + 1));
     const { rooms, cards } = this.t();
     await run(
       this.dialect,
-      this.db.update(rooms).set({ updatedAt: at, lastActivityAt: at }).where(eq(rooms.id, roomId)),
+      this.db.update(rooms).set({ updatedAt: next, lastActivityAt: next }).where(eq(rooms.id, roomId)),
     );
     if (room.cardId) {
       await run(
         this.dialect,
-        this.db.update(cards).set({ updatedAt: at, lastActivityAt: at }).where(eq(cards.id, room.cardId)),
+        this.db.update(cards).set({ updatedAt: next, lastActivityAt: next }).where(eq(cards.id, room.cardId)),
       );
     }
+  }
+
+  private async latestProjectActivity(projectId: string | null): Promise<number> {
+    if (!projectId) return 0;
+    const { cards, rooms } = this.t();
+    const cardRow = await one<{ latest: Date | number | string | null }>(
+      this.dialect,
+      this.db.select({ latest: sql<Date | number | string | null>`max(${cards.lastActivityAt})` }).from(cards).where(eq(cards.projectId, projectId)),
+    );
+    const roomRow = await one<{ latest: Date | number | string | null }>(
+      this.dialect,
+      this.db.select({ latest: sql<Date | number | string | null>`max(${rooms.lastActivityAt})` }).from(rooms).where(eq(rooms.projectId, projectId)),
+    );
+    return Math.max(activityMs(cardRow?.latest), activityMs(roomRow?.latest));
   }
 
   async listMessages(roomId: string, userId?: string): Promise<Message[]> {
