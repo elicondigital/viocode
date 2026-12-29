@@ -6,6 +6,8 @@ export function extraToolDirs(home = homedir(), platform = process.platform): st
   const dirs = [
     path.join(home, ".local", "bin"),
     path.join(home, "bin"),
+    path.join(home, ".opencode", "bin"),
+    path.join(home, ".bun", "bin"),
     path.join(home, ".cargo", "bin"),
     path.join(home, ".npm-global", "bin"),
     path.join(home, ".volta", "bin"),
@@ -13,6 +15,8 @@ export function extraToolDirs(home = homedir(), platform = process.platform): st
     path.join(home, "n", "bin"),
     path.join(home, ".local", "share", "mise", "shims"),
     path.join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+    path.join(home, ".local", "share", "pnpm"),
+    path.join(home, "Library", "pnpm"),
   ];
   const nvmRoot = path.join(home, ".nvm", "versions", "node");
   if (existsSync(nvmRoot)) {
@@ -26,19 +30,16 @@ export function extraToolDirs(home = homedir(), platform = process.platform): st
       // Ignore unreadable nvm installs and keep the rest of PATH.
     }
   }
-  if (platform === "darwin") {
-    dirs.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin");
-  } else {
-    dirs.push("/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin");
-  }
+  dirs.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin");
   dirs.push("/usr/bin", "/bin", "/usr/sbin", "/sbin");
+  void platform;
   return dirs.filter((dir) => existsSync(dir));
 }
 
 export function mergePath(current: string, extras: string[], delimiter = path.delimiter): string {
   const seen = new Set<string>();
   const merged: string[] = [];
-  for (const part of [...extras, ...current.split(delimiter)]) {
+  for (const part of [...current.split(delimiter), ...extras]) {
     if (!part || seen.has(part)) continue;
     seen.add(part);
     merged.push(part);
