@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   token_count INTEGER NOT NULL DEFAULT 0,
   started_at INTEGER,
   finished_at INTEGER,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  handle TEXT,
+  display_name TEXT,
+  parent_message_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS guardrail_events (
@@ -978,12 +981,19 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "009_org_admins") ensureOrgAdmins(sqlite);
   else if (id === "010_project_groups") migrateProjectGroups(sqlite);
   else if (id === "011_approval_push_binding") bindApprovalPush(sqlite);
+  else if (id === "012_agent_run_identity") bindAgentRunIdentity(sqlite);
   else migrateLastActivity(sqlite);
 }
 
 function bindApprovalPush(sqlite: Database.Database): void {
   ensureColumn(sqlite, "approval_requests", "branch_name", "ALTER TABLE approval_requests ADD COLUMN branch_name TEXT");
   ensureColumn(sqlite, "approval_requests", "diff_fingerprint", "ALTER TABLE approval_requests ADD COLUMN diff_fingerprint TEXT");
+}
+
+function bindAgentRunIdentity(sqlite: Database.Database): void {
+  ensureColumn(sqlite, "agent_runs", "handle", "ALTER TABLE agent_runs ADD COLUMN handle TEXT");
+  ensureColumn(sqlite, "agent_runs", "display_name", "ALTER TABLE agent_runs ADD COLUMN display_name TEXT");
+  ensureColumn(sqlite, "agent_runs", "parent_message_id", "ALTER TABLE agent_runs ADD COLUMN parent_message_id TEXT");
 }
 
 function migrateLastActivity(sqlite: Database.Database): void {

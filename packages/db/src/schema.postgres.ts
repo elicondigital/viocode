@@ -195,6 +195,9 @@ export const agentRuns = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true, mode: "date" }),
     finishedAt: timestamp("finished_at", { withTimezone: true, mode: "date" }),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
+    handle: text("handle"),
+    displayName: text("display_name"),
+    parentMessageId: text("parent_message_id"),
   },
   (table) => [index("agent_runs_room").on(table.roomId), index("agent_runs_card").on(table.cardId)],
 );

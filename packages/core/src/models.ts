@@ -196,6 +196,9 @@ export interface ActiveAgentRun {
   handle: string;
   name: string;
   status: AgentRunStatus;
+  startedAt: string | null;
+  parentMessageId: string | null;
+  progress: string | null;
 }
 
 export interface AgentRun {

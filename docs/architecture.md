@@ -46,7 +46,15 @@ DM privacy is enforced on the server for room reads, message fetch and send, rea
 
 ### Live streaming
 
-The browser opens one WebSocket per open room. Frames stay `{ type: "ready" | "message" | "agent", ... }`. Posting a message is HTTP. The socket is the live fanout.
+The browser opens one WebSocket per open room, including card rooms. Frames stay `{ type: "ready" | "message" | "agent" | "reaction" | "card" | "ping", ... }`. Posting a message is HTTP. The socket is the live fanout.
+
+The server sends WebSocket ping frames and `{ type: "ping" }` about every 25 seconds, and it drops sockets that stop answering. The browser reconnects with backoff, retries immediately when the tab becomes visible or the network returns, and stops when the room is gone or access is denied. While the socket is down the room shows Reconnecting. After a reconnect the client reloads messages and current agent runs, merging by id so nothing is duplicated.
+
+A room shows each running or queued agent with its name and elapsed time. That state is loaded from `GET /api/rooms/:roomId/agent-runs` after a reload or reconnect, and it clears when the run finishes or fails. Runs left `running` or `queued` after a server restart are marked failed. If a runner disconnects or stops responding, in-flight jobs fail instead of staying open.
+
+The same agent does not run twice in parallel in one room. A follow-up mention is stored as `queued` and starts after the current run, with the updated room history.
+
+When the installed Claude CLI supports it, Viocode runs `claude` with `--output-format stream-json --verbose` and shows the current tool or step. The posted reply is still the final result text. Secret redaction still runs on CLI stdout and stderr. Older runners keep the previous plain `-p` output until they are reinstalled.
 
 ## 2. Providers and AgentAdapter
 
@@ -62,7 +70,7 @@ interface AgentAdapter {
 | Id | Implementation |
 | --- | --- |
 | `mock` | In-process adapter. Writes a small file when a worktree cwd is set. |
-| `cli-claude` | Spawns `claude` with `-p` plus per-job permission flags. Chat uses `--permission-mode dontAsk`, working-directory reads, WebSearch, WebFetch, and `viocode-github`. Default card work uses `--permission-mode acceptEdits` and an allowlist of development commands. The opt-in `full` level uses auto mode and broader Bash. Hooks and user settings stay loaded. Optional flags are omitted when the installed CLI does not support them. |
+| `cli-claude` | Spawns `claude` with `-p` plus per-job permission flags. When the CLI supports it, Viocode also passes `--output-format stream-json --verbose` so the room can show the current tool. Chat uses `--permission-mode dontAsk`, working-directory reads, WebSearch, WebFetch, and `viocode-github`. Default card work uses `--permission-mode acceptEdits` and an allowlist of development commands. The opt-in `full` level uses auto mode and broader Bash. Hooks and user settings stay loaded. Optional flags are omitted when the installed CLI does not support them. |
 | `cli-codex` | Spawns `codex` with approval never when supported, then `exec --sandbox ...`. Chat uses `read-only`, except a scratch-directory chat with a Git token uses `workspace-write` plus network so the GitHub helper can run. Default card work uses `workspace-write` with network. Opt-in `full` uses `danger-full-access`. |
 | `cli-opencode` | Spawns `opencode run` and sets job-scoped `OPENCODE_PERMISSION`. Chat denies edits. Default card work allows edits and an allowlist of development commands. Opt-in `full` uses `--auto`. |
 | `api-claude` | Anthropic Messages API streaming. |
@@ -70,7 +78,7 @@ interface AgentAdapter {
 
 CLI adapters use `spawn` with an argument array. Per-agent env vars are merged into that subprocess environment only after Viocode drops escalating keys such as `PATH`, `NODE_OPTIONS`, and CLI config variables. The local runner permission maximum defaults to `workspace`. The runner caps chat jobs at `read` even if the server asks for more. Card jobs use the local maximum, so opt-in `full` applies to card work. The server may still request `read` for a card and cannot raise a job above the local maximum.
 
-When a local CLI agent is invoked and a matching connected runner is online, the control plane dispatches `runner:execute` over `/ws/runner` and streams `runner:chunk` frames into the room. When no runner is connected, `npm run dev` keeps the in-process local execution fallback.
+When a local CLI agent is invoked and a matching connected runner is online, the control plane dispatches `runner:execute` over `/ws/runner` and streams `runner:chunk` frames into the room. When no runner is connected, `npm run dev` keeps the in-process local execution fallback. Reinstall the runner to pick up Claude stream-json progress. Chat reconnect, keepalives, and run queuing work without a runner reinstall.
 
 `GET /api/providers/detect` reports which CLI binaries are on `PATH` or on a connected runner. API keys live in `provider_configs`, encrypted with AES-256-GCM. The key is derived from `VIOCODE_SECRET_KEY`. A development fallback exists and the settings API returns a warning to admins when it is in use. Responses never include the raw secret. Members do not receive secret previews.
 
@@ -186,7 +194,7 @@ Existing tables stay: `projects`, `cards`, `rooms`, `messages`, `agent_runs`, `g
 
 Migration `010_project_groups` adds `project_groups` and `projects.group_id`. Existing projects stay ungrouped. Deleting a group clears `group_id` on its projects and does not delete those projects.
 
-Migration `012_last_activity` adds `last_activity_at` on cards and rooms, then backfills it from the latest card or room update, message, or agent run. Card rooms in the sidebar and Rooms view sort by that timestamp. The board loads 20 cards per column by default when the client asks for a page, keeps true column totals, and can search every card.
+Migration `013_last_activity` adds `last_activity_at` on cards and rooms, then backfills it from the latest card or room update, message, or agent run. Card rooms in the sidebar and Rooms view sort by that timestamp. The board loads 20 cards per column by default when the client asks for a page, keeps true column totals, and can search every card.
 
 Migration `008_private_dms` converts a legacy DM only when the participants are reliable: the title matches one agent or teammate, and the human authors identify the owner. Otherwise the room stays in its project as a normal channel and keeps its messages.
 
@@ -230,7 +238,8 @@ The original board, room, and review routes remain. New routes include:
 | GET | `/api/saved-messages` | Saved messages for the active organization |
 | POST | `/api/uploads` | Upload an image or video for a room |
 | GET | `/api/uploads/:id` | Authenticated attachment download with Range support |
-| GET | `/api/agent-runs/active` | Agent runs currently in `running` status |
+| GET | `/api/agent-runs/active` | Agent runs currently `running` or `queued` |
+| GET | `/api/rooms/:roomId/agent-runs` | Running or queued agent runs in one room. DM privacy matches the room. |
 | GET | `/api/dms` | Direct messages for the current user |
 | GET | `/api/dms/candidates` | Agents and teammates the current user can DM |
 | POST | `/api/dms` | Open or reopen a DM with one agent or teammate |

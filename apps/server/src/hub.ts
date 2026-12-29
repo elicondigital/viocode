@@ -8,6 +8,8 @@ interface TrackedSocket {
   organizationId: string;
 }
 
+export const DEFAULT_WS_PING_INTERVAL_MS = 25_000;
+
 export class RoomHub {
   private readonly rooms = new Map<string, Set<HubListener>>();
   private readonly sockets = new Set<TrackedSocket>();
@@ -35,6 +37,38 @@ export class RoomHub {
     socket.on("close", () => {
       this.sockets.delete(tracked);
     });
+  }
+
+  keepAlive(socket: WebSocket, intervalMs = DEFAULT_WS_PING_INTERVAL_MS): void {
+    let alive = true;
+    const onPong = () => {
+      alive = true;
+    };
+    socket.on("pong", onPong);
+    const timer = setInterval(() => {
+      if (socket.readyState !== socket.OPEN) return;
+      if (!alive) {
+        socket.terminate();
+        return;
+      }
+      alive = false;
+      try {
+        socket.ping();
+      } catch {
+        socket.terminate();
+        return;
+      }
+      if (socket.readyState === socket.OPEN) {
+        socket.send(JSON.stringify({ type: "ping" }));
+      }
+    }, Math.max(10, intervalMs));
+    timer.unref?.();
+    const stop = () => {
+      clearInterval(timer);
+      socket.off("pong", onPong);
+    };
+    socket.on("close", stop);
+    socket.on("error", stop);
   }
 
   disconnectMember(userId: string, organizationId: string): void {

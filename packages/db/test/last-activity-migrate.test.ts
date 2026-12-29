@@ -40,7 +40,7 @@ describe("last activity migration", () => {
   it("backfills card and room activity from messages, runs, and updates on SQLite", () => {
     const sqlite = new Database(":memory:");
     migrate(sqlite);
-    sqlite.prepare(`DELETE FROM schema_migrations WHERE id = '012_last_activity'`).run();
+    sqlite.prepare(`DELETE FROM schema_migrations WHERE id = '013_last_activity'`).run();
     sqlite.exec(`DROP INDEX IF EXISTS cards_project_activity`);
     sqlite.exec(`DROP INDEX IF EXISTS cards_project_status_activity`);
     sqlite.exec(`DROP INDEX IF EXISTS rooms_project_kind_activity`);
@@ -88,7 +88,7 @@ describe("last activity migration", () => {
     const room = sqlite.prepare(`SELECT last_activity_at FROM rooms WHERE id = 'rom_act'`).get() as { last_activity_at: number };
     expect(card.last_activity_at).toBe(runAt);
     expect(room.last_activity_at).toBe(runAt);
-    expect(SCHEMA_MIGRATION_IDS).toContain("012_last_activity");
+    expect(SCHEMA_MIGRATION_IDS).toContain("013_last_activity");
     sqlite.close();
   });
 
@@ -109,7 +109,7 @@ describe("last activity migration", () => {
     const sql = postgres(url, { max: 1 });
     try {
       await migratePostgres(sql);
-      await sql`DELETE FROM schema_migrations WHERE id = '012_last_activity'`;
+      await sql`DELETE FROM schema_migrations WHERE id = '013_last_activity'`;
       await sql`DROP INDEX IF EXISTS cards_project_activity`;
       await sql`DROP INDEX IF EXISTS cards_project_status_activity`;
       await sql`DROP INDEX IF EXISTS rooms_project_kind_activity`;

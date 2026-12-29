@@ -62,7 +62,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.production up --build 
 - nginx: [`deploy/nginx.example.conf`](../deploy/nginx.example.conf)
 - Caddy: [`deploy/Caddyfile.external.example`](../deploy/Caddyfile.external.example)
 
-The proxy must forward WebSocket upgrades for `/ws` and `/ws/runner`, and it must send `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`.
+The proxy must forward WebSocket upgrades for `/ws` and `/ws/runner`, and it must send `Host`, `X-Forwarded-For`, and `X-Forwarded-Proto`. Keep proxy idle timeouts above the 25 second room-socket keepalive. Cloudflare Tunnel and the example nginx config already allow long-lived sockets.
 
 If port 8787 is already taken, set `VIOCODE_PUBLISH_PORT` in `.env.production` and update the proxy target.
 
