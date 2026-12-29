@@ -1091,6 +1091,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         runners,
         organizationId,
         parentMessageId,
+        triggerMessageId: message.id,
       });
     }
     return c.json(hydrated, 201);

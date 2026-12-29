@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentAdapter, AgentEventSink, AgentRunInput, AgentRunResult } from "@viocode/core";
+import { currentRequestText } from "../room-history.js";
 
 const PLAN = {
   paths: ["src/app.ts", ".env"],
@@ -34,7 +35,7 @@ export class MockAdapter implements AgentAdapter {
       input.instructions?.includes("Project roster:") ? "Project roster loaded." : "",
       input.env && Object.keys(input.env).length > 0 ? `Env keys: ${Object.keys(input.env).join(", ")}` : "I would not touch .env.",
       "Opening a pull request waits for a person.",
-      cardDirectiveReply(input.prompt),
+      cardDirectiveReply(currentRequestText(input.prompt)),
     ]
       .filter(Boolean)
       .join("\n");

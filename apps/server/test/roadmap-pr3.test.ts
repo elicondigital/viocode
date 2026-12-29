@@ -6,6 +6,7 @@ import type { AgentAdapter, AgentRunInput } from "@viocode/core";
 import { createApp, type ViocodeApp } from "../src/app.js";
 import { createRegistry } from "../src/agents/registry.js";
 import { parseMemoryDirectives, stripMemoryDirectives } from "../src/memory-directives.js";
+import { currentRequestText } from "../src/room-history.js";
 
 const repoRoot = path.resolve(".");
 const apps: ViocodeApp[] = [];
@@ -237,20 +238,21 @@ describe("roadmap PR 3", () => {
     registry.set(
       "mock",
       recordingAdapter((input) => {
-        if (input.prompt.includes("@cody") && !input.prompt.includes("HANDOFF")) {
+        const current = currentRequestText(input.prompt);
+        if (current.includes("@cody") && !current.includes("HANDOFF")) {
           return "HANDOFF @devops please check nginx.";
         }
-        if (input.prompt.includes("HANDOFF") && !input.prompt.includes("SECOND")) {
+        if (current.includes("HANDOFF") && !current.includes("SECOND")) {
           return "SECOND @reviewer please look.";
         }
-        if (input.prompt.includes("SECOND") && !input.prompt.includes("THIRD")) {
+        if (current.includes("SECOND") && !current.includes("THIRD")) {
           return "THIRD @sysadmin please confirm.";
         }
-        if (input.prompt.includes("THIRD") && !input.prompt.includes("FOURTH")) {
+        if (current.includes("THIRD") && !current.includes("FOURTH")) {
           return "FOURTH @coder please wrap up.";
         }
-        if (input.prompt.includes("FOURTH")) return "FIFTH should not run.";
-        return `ACK ${input.prompt}`;
+        if (current.includes("FOURTH")) return "FIFTH should not run.";
+        return `ACK ${current}`;
       }, seen),
     );
     const created = await app(registry);

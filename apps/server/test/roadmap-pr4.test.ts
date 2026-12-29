@@ -8,6 +8,7 @@ import type { AgentAdapter, AgentRunInput } from "@viocode/core";
 import { createApp, type ViocodeApp } from "../src/app.js";
 import { createRegistry } from "../src/agents/registry.js";
 import { parseCardDirectives, stripCardDirectives } from "../src/card-directives.js";
+import { currentRequestText } from "../src/room-history.js";
 
 const repoRoot = path.resolve(".");
 const apps: ViocodeApp[] = [];
@@ -206,7 +207,7 @@ describe("roadmap PR 4", () => {
     registry.set(
       "mock",
       recordingAdapter((input) => {
-        if (input.prompt.includes("create a card")) {
+        if (currentRequestText(input.prompt).includes("create a card")) {
           return [
             "Created it.",
             "[[CARD:CREATE]]",
