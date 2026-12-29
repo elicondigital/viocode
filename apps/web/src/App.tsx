@@ -22,8 +22,10 @@ import { RoomsView } from "./components/RoomsView";
 import { RoomView } from "./components/RoomView";
 import { DmPicker } from "./components/DmPicker";
 import { SavedView } from "./components/SavedView";
+import { BoardSettingsView } from "./components/BoardSettingsView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
+import { parseSettingsHash, settingsHash, type SettingsArea } from "./settings-nav";
 
 export function App() {
   const [session, setSession] = useState<AuthSessionInfo | null>(null);
@@ -37,6 +39,8 @@ export function App() {
   const [dms, setDms] = useState<Room[]>([]);
   const [cardRooms, setCardRooms] = useState<Room[]>([]);
   const [selection, setSelection] = useState<Selection>({ type: "board" });
+  const [settingsArea, setSettingsArea] = useState<SettingsArea>("personal");
+  const [focusRunners, setFocusRunners] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [agentsRunning, setAgentsRunning] = useState(0);
   const [activeRuns, setActiveRuns] = useState<ActiveAgentRun[]>([]);
@@ -161,6 +165,35 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  useEffect(() => {
+    function applyHash() {
+      const parsed = parseSettingsHash(window.location.hash);
+      if (!parsed) return;
+      if (parsed.area === "board") {
+        setSelection({ type: "board-settings" });
+        return;
+      }
+      setSettingsArea(parsed.area);
+      setFocusRunners(Boolean(parsed.runners));
+      setSelection({ type: "settings" });
+    }
+    applyHash();
+    window.addEventListener("hashchange", applyHash);
+    return () => window.removeEventListener("hashchange", applyHash);
+  }, []);
+
+  function openSettings(area: SettingsArea = "personal", runners = false) {
+    setSettingsArea(area);
+    setFocusRunners(runners);
+    setSelection({ type: "settings" });
+    window.location.hash = settingsHash(area, runners);
+  }
+
+  function openBoardSettings() {
+    setSelection({ type: "board-settings" });
+    window.location.hash = settingsHash("board");
+  }
 
   async function switchOrganization(organizationId: string) {
     await api("/api/organizations/active", { method: "POST", body: JSON.stringify({ organizationId }) });
@@ -316,7 +349,10 @@ export function App() {
             authMode={session.authMode}
             agents={agents}
             runner={runner}
-            onSelect={setSelection}
+            onSelect={(next) => {
+              if (next.type === "settings") openSettings("personal", Boolean(next.runners));
+              else setSelection(next);
+            }}
             onSelectProject={(projectId) => void selectProject(projectId)}
             onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
             onCreateRoom={createRoom}
@@ -356,6 +392,7 @@ export function App() {
                   setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
                 }}
                 onOpenCollective={() => setSelection({ type: "collective" })}
+                onOpenBoardSettings={openBoardSettings}
                 createBoardTick={boardCreateTick}
                 createCardTick={cardCreateTick}
               />
@@ -421,18 +458,32 @@ export function App() {
                 }}
               />
             ) : null}
-            {selection.type === "agents" ? <AgentsView project={project} /> : null}
-            {selection.type === "collective" ? <CollectiveView /> : null}
+            {selection.type === "agents" ? <AgentsView project={project} canManage={organization?.role === "owner" || organization?.role === "admin"} /> : null}
+            {selection.type === "collective" ? <CollectiveView canManage={organization?.role === "owner" || organization?.role === "admin"} /> : null}
             {selection.type === "settings" ? (
               <SettingsView
                 project={project}
+                organization={organization}
+                user={session.user}
                 hosted={Boolean(session.hosted)}
                 publicUrl={session.publicUrl ?? null}
+                area={settingsArea}
+                focusRunners={focusRunners}
+                onArea={(area) => openSettings(area)}
+                onOpenBoardSettings={openBoardSettings}
+                onOrganizationsChanged={() => void loadWorkspace(project?.id)}
+                onUserChanged={(user) => setSession((current) => (current ? { ...current, user } : current))}
+              />
+            ) : null}
+            {selection.type === "board-settings" ? (
+              <BoardSettingsView
+                project={project}
+                hosted={Boolean(session.hosted)}
                 onProject={(next) => {
                   setProject(next);
                   setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
                 }}
-                onOrganizationsChanged={() => void loadWorkspace(project?.id)}
+                onBack={() => setSelection({ type: "board" })}
               />
             ) : null}
           </main>

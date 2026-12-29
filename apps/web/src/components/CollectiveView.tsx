@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type AgentMemory } from "../api";
 
-export function CollectiveView() {
+export function CollectiveView({ canManage = false }: { canManage?: boolean }) {
   const [memories, setMemories] = useState<AgentMemory[]>([]);
   const [query, setQuery] = useState("");
   const [text, setText] = useState("");
@@ -54,6 +54,7 @@ export function CollectiveView() {
             Clear
           </button>
         </form>
+        {canManage ? (
         <form
           className="flex gap-2"
           onSubmit={(event) => {
@@ -76,6 +77,9 @@ export function CollectiveView() {
             Add
           </button>
         </form>
+        ) : (
+          <p className="text-xs text-muted">Members can read shared memories. Admins add, edit, and delete them.</p>
+        )}
         <ul className="space-y-2">
           {memories.map((memory) => (
             <li key={memory.id} className="rounded border border-line px-3 py-2 text-sm">
@@ -111,6 +115,7 @@ export function CollectiveView() {
                       {memory.score !== undefined ? ` · score ${memory.score.toFixed(3)}` : ""}
                     </p>
                   </div>
+                  {canManage ? (
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -132,6 +137,7 @@ export function CollectiveView() {
                       Delete
                     </button>
                   </div>
+                  ) : null}
                 </div>
               )}
             </li>

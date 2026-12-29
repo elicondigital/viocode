@@ -17,6 +17,7 @@ export interface AgentRunResult {
 export interface AgentRunInput {
   prompt: string;
   roomId: string;
+  roomKind?: "card" | "channel" | "dm";
   cardId?: string;
   cwd?: string;
   signal?: AbortSignal;

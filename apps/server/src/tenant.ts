@@ -46,6 +46,10 @@ export async function resolveTenant(options: {
   };
 }
 
+export function isOrgAdmin(role: OrganizationRole | string | null | undefined): boolean {
+  return role === "owner" || role === "admin";
+}
+
 export function orgScopedPath(path: string): boolean {
   if (path === "/api/health" || path.startsWith("/api/auth/")) return false;
   if (path === "/api/organizations" || path.startsWith("/api/organizations")) return false;

@@ -743,6 +743,33 @@ CREATE INDEX IF NOT EXISTS rooms_organization_kind ON rooms(organization_id, kin
 CREATE UNIQUE INDEX IF NOT EXISTS rooms_dm_pair_key ON rooms(dm_pair_key);
 `;
 
+const ORG_ADMINS_SQL = `
+UPDATE organization_members AS members
+SET role = 'owner'
+FROM organizations AS orgs
+WHERE members.organization_id = orgs.id
+  AND members.user_id = orgs.created_by_user_id
+  AND NOT EXISTS (
+    SELECT 1 FROM organization_members AS admins
+    WHERE admins.organization_id = orgs.id
+      AND admins.role IN ('owner', 'admin')
+  );
+
+UPDATE organization_members AS members
+SET role = 'owner'
+WHERE members.id IN (
+  SELECT DISTINCT ON (organization_id) id
+  FROM organization_members
+  WHERE organization_id IN (
+    SELECT organization_id
+    FROM organization_members
+    GROUP BY organization_id
+    HAVING SUM(CASE WHEN role IN ('owner', 'admin') THEN 1 ELSE 0 END) = 0
+  )
+  ORDER BY organization_id, created_at ASC, id ASC
+);
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -752,6 +779,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "006_repair_memberships": REPAIR_MEMBERSHIPS_SQL,
   "007_user_local_paths": USER_LOCAL_PATHS_SQL,
   "008_private_dms": PRIVATE_DMS_SQL,
+  "009_org_admins": ORG_ADMINS_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

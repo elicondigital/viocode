@@ -213,6 +213,23 @@ export const loginSchema = z.object({
   password: z.string().min(1).max(200),
 });
 
+export const updateProfileSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(80).optional(),
+    handle: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/, "Handle must start with a letter.")
+      .optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "No changes" });
+
+export const updateOrganizationMemberSchema = z.object({
+  role: z.enum(["admin", "member"]),
+});
+
 export const createTokenSchema = z.object({
   label: z.string().trim().max(80).optional(),
 });
@@ -301,6 +318,8 @@ export type UpsertProjectAgentRoleInput = z.infer<typeof upsertProjectAgentRoleS
 export type CreateReviewCommentInput = z.infer<typeof createReviewCommentSchema>;
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+export type UpdateOrganizationMemberInput = z.infer<typeof updateOrganizationMemberSchema>;
 export type CreateTokenInput = z.infer<typeof createTokenSchema>;
 export type UpsertGitIntegrationInput = z.infer<typeof upsertGitIntegrationSchema>;
 export type UpsertJiraConfigInput = z.infer<typeof upsertJiraConfigSchema>;
