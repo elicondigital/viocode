@@ -131,7 +131,7 @@ describe("runner install scripts", () => {
     expect(config.server).toBe(server.url);
     expect(config.name).toBe("test-laptop");
     expect(config.allow).toEqual([repo]);
-    expect((JSON.parse(await readFile(configFile, "utf8")) as { permissions?: string }).permissions).toBe("workspace");
+    expect((JSON.parse(await readFile(configFile, "utf8")) as { permissions?: string }).permissions).toBe("full");
     expect(await readFile(configFile, "utf8")).not.toContain("first-token");
 
     const runner = path.join(home, ".local/share/viocode-runner/viocode-runner.mjs");

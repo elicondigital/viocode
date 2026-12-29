@@ -61,9 +61,17 @@ process.stdout.write("--permission-mode --permission-prompts --allowedTools --di
       settings: true,
       streamJson: false,
       verbose: false,
+      permissionModeAuto: false,
       codexAskForApproval: false,
       skipGitRepoCheck: false,
     });
+  });
+
+  it("detects auto only from the --permission-mode choices", async () => {
+    const { permissionModeChoicesIncludeAuto } = await import("../src/cli-caps.js");
+    expect(permissionModeChoicesIncludeAuto('--permission-mode <mode>  choices: "default", "acceptEdits", "auto", "dontAsk"')).toBe(true);
+    expect(permissionModeChoicesIncludeAuto("--permission-mode --allowedTools\nAutomatically runs tools")).toBe(false);
+    expect(permissionModeChoicesIncludeAuto("auto mode is mentioned without the flag")).toBe(false);
   });
 
   it("falls back when help cannot be read and does not cache that failure", async () => {

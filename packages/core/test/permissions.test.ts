@@ -11,10 +11,14 @@ import { installCliTools } from "../src/cli-tools.js";
 import {
   buildCliArgs,
   createSecretRedactor,
+  claudeAutoUnavailableAtStartup,
+  detectPermissionDenial,
   effectivePermissionLevel,
   isBlockedServerEnvKey,
+  permissionDenialHint,
   redactSecretValues,
   requestedPermissionForJob,
+  resolveStoredPermissionLevel,
   sanitizeServerEnv,
   secretValuesFromEnv,
 } from "../src/permissions.js";
@@ -35,21 +39,38 @@ describe("CLI permission policy", () => {
     expect(requestedPermissionForJob({ roomKind: "dm", requested: "full" })).toBe("read");
     expect(effectivePermissionLevel({ roomKind: "dm", requested: "full", localMax: "full" })).toBe("read");
     expect(effectivePermissionLevel({ roomKind: "channel", requested: "workspace", localMax: "workspace" })).toBe("read");
-    expect(effectivePermissionLevel({ cardId: "crd_1", roomKind: "card", requested: "workspace", localMax: "full" })).toBe("full");
+    expect(requestedPermissionForJob({ cardId: "crd_1", roomKind: "card" })).toBe("full");
+    expect(effectivePermissionLevel({ cardId: "crd_1", roomKind: "card", requested: "full", localMax: "full" })).toBe("full");
+    expect(effectivePermissionLevel({ cardId: "crd_1", roomKind: "card", requested: "workspace", localMax: "full" })).toBe("workspace");
     expect(effectivePermissionLevel({ cardId: "crd_1", requested: "read", localMax: "full" })).toBe("read");
     expect(effectivePermissionLevel({ cardId: "crd_1", requested: "workspace", localMax: "workspace" })).toBe("workspace");
     expect(effectivePermissionLevel({ cardId: "crd_1", localMax: "read" })).toBe("read");
+    expect(effectivePermissionLevel({ cardId: "crd_1", localMax: "full" })).toBe("full");
+  });
+
+  it("treats a missing or installer-written workspace default as the new full card level", () => {
+    expect(resolveStoredPermissionLevel(undefined)).toBe("full");
+    expect(resolveStoredPermissionLevel({ permissions: "workspace" })).toBe("full");
+    expect(resolveStoredPermissionLevel({ permissions: "workspace", permissionsChosen: true })).toBe("workspace");
+    expect(resolveStoredPermissionLevel({ permissions: "read" })).toBe("read");
+    expect(resolveStoredPermissionLevel({ permissions: "full" })).toBe("full");
   });
 
   it("builds Claude, Codex, and OpenCode flags without bypass defaults or hook disabling", () => {
     const claude = buildCliArgs("claude", "review this", { level: "read", capabilities: caps });
     expect(claude).toContain("--permission-mode");
     expect(claude).toContain("dontAsk");
-    expect(claude.join(" ")).toContain("Bash(viocode-github *)");
+    expect(claude.join(" ")).toContain("Bash(cat *)");
+    expect(claude.join(" ")).toContain("Bash(grep *)");
+    expect(claude.join(" ")).not.toMatch(/allowedTools [^ ]*Bash,/);
+    expect(claude.join(" ")).not.toContain("auto");
     expect(claude.join(" ")).toContain("WebSearch");
     expect(claude.join(" ")).toContain("WebFetch");
-    expect(claude.join(" ")).toContain("Read(./**)");
+    expect(claude.join(" ")).toContain("Read");
     expect(claude.join(" ")).not.toContain("$GITHUB_TOKEN");
+    expect(claude.join(" ")).not.toContain("sandbox");
+    expect(claude.join(" ")).not.toContain("Bash(find *)");
+    expect(claude.join(" ")).not.toContain("Bash(git branch *)");
     expect(claude).not.toContain("--bare");
     expect(claude).not.toContain("--restricted");
     expect(claude).not.toContain("bypassPermissions");
@@ -67,8 +88,32 @@ describe("CLI permission policy", () => {
     expect(card.join(" ")).not.toMatch(/(^|,)Bash(,|$)/);
     expect(card.join(" ")).toContain("Bash(git push *)");
 
+    const broad = buildCliArgs("claude", "fix it", {
+      level: "full",
+      capabilities: { ...caps, permissionModeAuto: true },
+    });
+    expect(broad).toContain("auto");
+    expect(broad.join(" ")).toContain("Read,Edit,Write");
+    expect(broad.join(" ")).not.toContain("Bash,Read,Edit,Write");
+    expect(broad.join(" ")).toContain("blockReadsOutsideWorkingDirectories\":false");
+    expect(broad.join(" ")).not.toContain("bypassPermissions");
+    expect(broad).not.toContain("--bare");
+
+    const broadFallback = buildCliArgs("claude", "fix it", { level: "full", capabilities: caps });
+    expect(broadFallback).toContain("dontAsk");
+    expect(broadFallback.join(" ")).toContain("Bash,Read,Edit,Write");
+
+    const chat = buildCliArgs("claude", "review this", { level: "read", capabilities: caps });
+    expect(chat).toContain("dontAsk");
+    expect(chat).not.toContain("auto");
+    expect(chat.join(" ")).not.toContain("sandbox");
+    expect(chat.join(" ")).toContain("Bash(cat *)");
+
     const full = buildCliArgs("codex", "fix it", { level: "full", capabilities: caps });
     expect(full).toContain("danger-full-access");
+    const codexCard = buildCliArgs("codex", "fix it", { level: "full", capabilities: caps });
+    expect(codexCard).toContain("danger-full-access");
+    expect(codexCard).not.toContain("workspace-write");
 
     const opencode = buildCliArgs("opencode", "hello", { level: "read" });
     expect(opencode).toEqual(["run", "hello"]);
@@ -209,10 +254,61 @@ describe("pre-approved GitHub helper", () => {
     expect(prepared.env.NODE_OPTIONS).toBeUndefined();
     expect(prepared.env.GIT_ASKPASS).toBeUndefined();
     expect(prepared.env.GIT_CONFIG_KEY_0).toBe("credential.https://github.com.helper");
+    expect(prepared.env.GITHUB_TOKEN).toBe("ghp_job_secret_value");
+    expect(prepared.env.GH_TOKEN).toBe("ghp_job_secret_value");
+    expect(prepared.env.VIOCODE_JOB_SECRETS).toBeUndefined();
+    expect(prepared.env.GIT_CONFIG_VALUE_1 === "disabled://viocode-approval-required" || Object.values(prepared.env).includes("disabled://viocode-approval-required")).toBe(true);
     expect(prepared.secrets).toEqual(["ghp_job_secret_value"]);
     expect(prepared.prompt).toContain("GITHUB_TOKEN");
     expect(prepared.prompt).not.toContain("ghp_job_secret_value");
     expect(prepared.args.join(" ")).not.toContain("ghp_job_secret_value");
+  });
+
+  it("keeps the process-scoped push block on agent jobs", async () => {
+    const toolsRoot = await mkdtemp(path.join(tmpdir(), "viocode-push-block-"));
+    tempDirs.push(toolsRoot);
+    const prepared = prepareCliJob({
+      command: "claude",
+      prompt: "status",
+      localMax: "full",
+      cardId: "crd_1",
+      roomKind: "card",
+      toolsRoot,
+      baseEnv: { PATH: "/usr/bin" },
+      capabilities: caps,
+    });
+    expect(Object.values(prepared.env)).toContain("disabled://viocode-approval-required");
+  });
+});
+
+describe("permission denial hints", () => {
+  it("detects CLI permission denials and explains the local next step", () => {
+    expect(detectPermissionDenial("Permission to use Bash has been denied")).toBe(true);
+    expect(detectPermissionDenial("all tests passed")).toBe(false);
+    expect(permissionDenialHint({ level: "read" })).toMatch(/read-only/);
+    expect(permissionDenialHint({ level: "workspace", localMax: "workspace" })).toMatch(/permissions full/);
+    expect(permissionDenialHint({ level: "full", runnerOutdated: true })).toMatch(/too old/);
+  });
+
+  it("retries auto mode only when the CLI reports it unavailable at startup", () => {
+    expect(
+      claudeAutoUnavailableAtStartup({
+        stderr: "Auto mode isn't available. Starting the session in Manual.",
+        stdout: "done",
+      }),
+    ).toBe(true);
+    expect(
+      claudeAutoUnavailableAtStartup({
+        stderr: "",
+        stdout: '{"type":"system","subtype":"init","permissionMode":"default","message":"auto mode is unavailable"}\n{"type":"result","result":"ok"}',
+      }),
+    ).toBe(true);
+    expect(
+      claudeAutoUnavailableAtStartup({
+        stderr: "",
+        stdout: '{"type":"result","result":"Auto mode is unavailable in this reply, but the job finished."}',
+      }),
+    ).toBe(false);
   });
 });
 

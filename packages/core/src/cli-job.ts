@@ -14,7 +14,7 @@ import {
   type PermissionLevel,
 } from "./permissions.js";
 import { defaultCliToolsDir, installCliTools } from "./cli-tools.js";
-import { applyHostScopedGitCredentials } from "./git-push.js";
+import { applyHostScopedGitCredentials, disableAgentGitPush } from "./git-push.js";
 
 export interface PreparedCliJob {
   args: string[];
@@ -73,6 +73,7 @@ export function prepareCliJob(options: {
   env.GIT_TERMINAL_PROMPT = "0";
   env.GCM_INTERACTIVE = "never";
   applyHostScopedGitCredentials(env, toolsDir);
+  disableAgentGitPush(env);
   if (options.command === "opencode") {
     env.OPENCODE_PERMISSION = opencodePermissionJson(level);
   }

@@ -412,6 +412,11 @@ export function Sidebar({
               <span className="cli">{runnerOnline ? "no tools" : "offline"}</span>
             )}
           </div>
+          {runner && (runner.needsUpgrade || runner.canSelfUpdate === false) ? (
+            <div className="runner-host muted">Reinstall to update this runner</div>
+          ) : runner?.version ? (
+            <div className="runner-host muted">Version {runner.version}</div>
+          ) : null}
         </button>
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, padding: "0 4px" }}>
           <span className="muted" style={{ fontSize: 11 }}>

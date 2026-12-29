@@ -46,9 +46,19 @@ describe("runner config files", () => {
     expect(permissionLevelFromConfig(loadRunnerConfig(dir))).toBe("read");
     expect(savePermissionLevel(dir, "workspace")).toBe("workspace");
     expect(loadRunnerConfig(dir).permissions).toBe("workspace");
+    expect(loadRunnerConfig(dir).permissionsChosen).toBe(true);
     const extra = await mkdtemp(path.join(tmpdir(), "viocode-allow-folder-"));
     tempDirs.push(extra);
     addAllowedFolder(dir, extra);
     expect(loadRunnerConfig(dir).permissions).toBe("workspace");
+  });
+
+  it("migrates the installer-written workspace default to full", async () => {
+    const { permissionLevelFromConfig } = await import("../src/config.js");
+    const dir = await mkdtemp(path.join(tmpdir(), "viocode-runner-config-"));
+    tempDirs.push(dir);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:8787", permissions: "workspace" }));
+    expect(permissionLevelFromConfig(loadRunnerConfig(dir))).toBe("full");
   });
 });

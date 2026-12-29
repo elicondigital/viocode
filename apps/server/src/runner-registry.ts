@@ -7,6 +7,7 @@ import {
   RUNNER_ALLOWLIST_PROTOCOL_VERSION,
   RUNNER_PROTOCOL_VERSION,
   RUNNER_PUSH_PROTOCOL_VERSION,
+  RUNNER_SELF_UPDATE_PROTOCOL_VERSION,
   type ConnectedRunnerInfo,
   type ReviewFile,
   type RunnerClientMessage,
@@ -81,6 +82,8 @@ interface RunnerSession {
   allowedFolders: string[];
   protocolVersion: number;
   permissionLevel: string | null;
+  version: string | null;
+  autoUpdate: boolean | null;
   lastSeen: number;
   socket: WebSocket;
   userId: string;
@@ -127,6 +130,8 @@ export class RunnerRegistry {
           allowedFolders: message.allowedFolders ?? [],
           protocolVersion: message.protocolVersion ?? 1,
           permissionLevel: message.permissionLevel ?? null,
+          version: message.version ?? null,
+          autoUpdate: typeof message.autoUpdate === "boolean" ? message.autoUpdate : null,
           lastSeen: Date.now(),
           socket,
           userId,
@@ -236,6 +241,9 @@ export class RunnerRegistry {
         protocolVersion: session.protocolVersion,
         needsUpgrade: session.protocolVersion < RUNNER_PROTOCOL_VERSION,
         permissionLevel: session.permissionLevel,
+        version: session.version,
+        autoUpdate: session.autoUpdate,
+        canSelfUpdate: session.protocolVersion >= RUNNER_SELF_UPDATE_PROTOCOL_VERSION,
         lastSeen: new Date(session.lastSeen).toISOString(),
       }));
   }

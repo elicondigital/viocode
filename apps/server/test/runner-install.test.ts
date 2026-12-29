@@ -31,9 +31,15 @@ describe("runner download endpoints", () => {
     const install = await created.app.request("http://localhost:8787/runner/install.sh");
     const uninstall = await created.app.request("http://localhost:8787/runner/uninstall.sh");
     const bundle = await created.app.request("http://localhost:8787/runner/bundle.tgz");
+    const manifest = await created.app.request("http://localhost:8787/runner/manifest.json");
     expect(install.status).toBe(200);
     expect(uninstall.status).toBe(200);
     expect(bundle.status).toBe(200);
+    expect(manifest.status).toBe(200);
+    const manifestBody = (await manifest.json()) as { version?: string; sha256?: string; mjsSha256?: string };
+    expect(manifestBody.version).toBe("0.4.0");
+    expect(manifestBody.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(manifestBody.mjsSha256).toMatch(/^[a-f0-9]{64}$/);
     const installBody = await install.text();
     const uninstallBody = await uninstall.text();
     expect(installBody).toContain("DEFAULT_SERVER='http://localhost:8787'");

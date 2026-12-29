@@ -54,3 +54,6 @@ export const MISSING_CARD_FOLDER =
 
 export const OUTDATED_RUNNER =
   "This runner is outdated and still pins a single repository. Copy the install command in Settings and rerun it on your computer.";
+
+export const STALE_RUNNER_UPDATE =
+  "This runner is too old to update itself. Copy the install command in Personal settings and rerun it on your computer. Until then it may still start Claude with plain claude -p and block ordinary card commands.";

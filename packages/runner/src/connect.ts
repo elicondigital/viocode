@@ -2,7 +2,15 @@ import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { WebSocket } from "ws";
 import { RUNNER_PROTOCOL_VERSION, type RunnerClientMessage, type RunnerServerMessage } from "@viocode/core";
-import { allowedFoldersFromConfig, loadRunnerConfig, permissionLevelFromConfig } from "./config.js";
+import { allowedFoldersFromConfig, autoUpdateFromConfig, loadRunnerConfig, permissionLevelFromConfig } from "./config.js";
+import {
+  clearUpdatePending,
+  currentRunnerVersion,
+  installedRunnerPath,
+  installDirFromRunner,
+  maybeAutoUpdate,
+  RUNNER_UPDATE_INTERVAL_MS,
+} from "./update.js";
 import { detectClis } from "./detect.js";
 import { discoverGitRepos } from "./discover.js";
 import { executeDiff, executeInspect, executeJob } from "./execute.js";
@@ -23,6 +31,7 @@ export interface ConnectOptions {
   configDir?: string;
   log?: (line: string) => void;
   onAuthRejected?: (reason: string) => void;
+  onUpdated?: () => void;
 }
 
 export const RUNNER_AUTH_REJECTED_MESSAGE =
@@ -61,6 +70,8 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
   let heartbeat: NodeJS.Timeout | null = null;
   let attempt = 0;
   let reconnectTimer: NodeJS.Timeout | null = null;
+  let updateTimer: NodeJS.Timeout | null = null;
+  let updateInFlight = false;
 
   const send = (message: RunnerClientMessage) => {
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -87,8 +98,29 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
         protocolVersion: RUNNER_PROTOCOL_VERSION,
         allowedFolders: runtime.allowedFolders,
         permissionLevel: runtime.permissionMax,
+        version: currentRunnerVersion(installedRunnerPath() ? installDirFromRunner(installedRunnerPath()!) : runtime.dataDir),
+        autoUpdate: options.configDir ? autoUpdateFromConfig(loadRunnerConfig(options.configDir)) : true,
       });
+      const runnerPath = installedRunnerPath();
+      if (runnerPath) clearUpdatePending(installDirFromRunner(runnerPath));
     });
+  };
+
+  const maybeUpdate = () => {
+    if (updateInFlight) return;
+    updateInFlight = true;
+    void maybeAutoUpdate({
+      server: options.server,
+      configDir: options.configDir,
+      activeJobs: () => runtime.activeJobs,
+      log,
+    })
+      .then((result) => {
+        if (result === "updated" && runtime.activeJobs === 0) options.onUpdated?.();
+      })
+      .finally(() => {
+        updateInFlight = false;
+      });
   };
 
   const connect = () => {
@@ -101,11 +133,15 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
       attempt = 0;
       log(`Connected to ${url} as ${name} (${runnerId}).`);
       announce();
+      maybeUpdate();
       heartbeat = setInterval(() => {
         if (refreshAllowlist()) announce();
         else send({ type: "runner:heartbeat", runnerId });
       }, heartbeatMs);
       heartbeat.unref?.();
+      if (updateTimer) clearInterval(updateTimer);
+      updateTimer = setInterval(() => maybeUpdate(), options.heartbeatMs ? Math.max(options.heartbeatMs, RUNNER_UPDATE_INTERVAL_MS) : RUNNER_UPDATE_INTERVAL_MS);
+      updateTimer.unref?.();
     });
     socket.on("message", (data) => {
       refreshAllowlist();
@@ -114,6 +150,8 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     socket.on("close", (code, reason) => {
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = null;
+      if (updateTimer) clearInterval(updateTimer);
+      updateTimer = null;
       socket = null;
       if (closed) return;
       const detail = reason.toString() || `code ${code}`;
@@ -142,6 +180,7 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     close: () => {
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
+      if (updateTimer) clearInterval(updateTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     },
@@ -165,19 +204,24 @@ async function handleMessage(
     send({ type: "runner:heartbeat", runnerId });
     return;
   }
-  if (parsed.type === "runner:execute") {
-    await executeJob(parsed, runtime, send);
-    return;
-  }
-  if (parsed.type === "runner:diff") {
-    await executeDiff(parsed, runtime, send);
-    return;
-  }
-  if (parsed.type === "runner:inspect") {
-    executeInspect(parsed, runtime, send);
-    return;
-  }
-  if (parsed.type === "runner:push") {
-    await executePush(parsed, runtime, send);
+  runtime.activeJobs += 1;
+  try {
+    if (parsed.type === "runner:execute") {
+      await executeJob(parsed, runtime, send);
+      return;
+    }
+    if (parsed.type === "runner:diff") {
+      await executeDiff(parsed, runtime, send);
+      return;
+    }
+    if (parsed.type === "runner:inspect") {
+      executeInspect(parsed, runtime, send);
+      return;
+    }
+    if (parsed.type === "runner:push") {
+      await executePush(parsed, runtime, send);
+    }
+  } finally {
+    runtime.activeJobs = Math.max(0, runtime.activeJobs - 1);
   }
 }

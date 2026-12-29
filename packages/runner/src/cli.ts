@@ -1,18 +1,28 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isPermissionLevel, PERMISSION_LEVELS, describePermissionLevel } from "@viocode/core";
+import { isPermissionLevel, PERMISSION_LEVELS, describePermissionLevel, RUNNER_VERSION } from "@viocode/core";
 import {
   addAllowedFolder,
   allowedFoldersFromConfig,
+  autoUpdateFromConfig,
   defaultRunnerConfigDir,
   loadRunnerConfig,
   permissionLevelFromConfig,
+  saveAutoUpdate,
   savePermissionLevel,
 } from "./config.js";
 import { detectClis, formatDetection } from "./detect.js";
 import { startRunnerConnection } from "./connect.js";
 import { applyUserToolPath } from "./paths.js";
+import {
+  applyRunnerUpdate,
+  defaultInstallDir,
+  installedRunnerPath,
+  installDirFromRunner,
+  restartInstalledRunnerService,
+  RUNNER_UPDATE_RESTART_EXIT,
+} from "./update.js";
 
 export const RUNNER_AUTH_REJECTED_EXIT = 78;
 
@@ -26,6 +36,8 @@ interface ParsedArgs {
   configDir?: string;
   folder?: string;
   level?: string;
+  disable?: boolean;
+  enable?: boolean;
   help: boolean;
 }
 
@@ -38,6 +50,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
     if (!flag) break;
     if (flag === "--help" || flag === "-h") {
       parsed.help = true;
+      continue;
+    }
+    if (flag === "--disable") {
+      parsed.disable = true;
+      continue;
+    }
+    if (flag === "--enable") {
+      parsed.enable = true;
       continue;
     }
     if (parsed.command === "allow" && !flag.startsWith("-")) {
@@ -70,11 +90,14 @@ Usage:
   viocode-runner connect --config-dir <dir>
   viocode-runner allow [<folder>] [--config-dir <dir>]
   viocode-runner permissions [<read|workspace|full>] [--config-dir <dir>]
+  viocode-runner update [--disable|--enable] [--config-dir <dir>]
+  viocode-runner version
 
 The runner opens an outbound WebSocket to the Viocode control plane.
 Local Claude Code, Codex, and OpenCode subscriptions stay on this machine.
 Allowed folders default to ~/Projects. The server cannot make the runner work outside those folders.
-The default permission maximum is workspace. The server may request less and cannot grant more.
+The default permission maximum is full. The stricter workspace level stays available locally.
+The server may request less and cannot grant more.
 `);
 }
 
@@ -101,6 +124,45 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (parsed.help || !parsed.command) {
     printHelp();
     return parsed.help ? 0 : 1;
+  }
+  if (parsed.command === "version") {
+    console.log(RUNNER_VERSION);
+    return 0;
+  }
+  if (parsed.command === "update") {
+    const configDir = parsed.configDir ?? defaultRunnerConfigDir(process.env.HOME ?? "");
+    const stored = loadRunnerConfig(configDir);
+    if (parsed.disable) {
+      saveAutoUpdate(configDir, false);
+      console.log("Automatic runner updates are off. Run viocode-runner update --enable to turn them back on.");
+      return 0;
+    }
+    if (parsed.enable) {
+      saveAutoUpdate(configDir, true);
+      console.log("Automatic runner updates are on.");
+    }
+    const runnerPath = installedRunnerPath() ?? path.join(defaultInstallDir(), "viocode-runner.mjs");
+    const installDir = installDirFromRunner(runnerPath);
+    const server = stored.server ?? process.env.VIOCODE_CONTROL_PLANE_URL ?? "http://127.0.0.1:8787";
+    try {
+      const result = await applyRunnerUpdate({ server, installDir, allowRejected: true });
+      console.log(result.message);
+      if (result.updated) {
+        if (restartInstalledRunnerService()) {
+          console.log("Restarted the background runner onto the new build.");
+        } else {
+          console.log("Restart the background runner so the new bundle starts.");
+        }
+        console.log(`If the new runner fails to start, restore ${path.join(installDir, "viocode-runner.mjs.prev")}.`);
+      }
+      if (!parsed.enable && !autoUpdateFromConfig(loadRunnerConfig(configDir))) {
+        console.log("Automatic updates stay off.");
+      }
+      return 0;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Could not update the runner.");
+      return 1;
+    }
   }
   if (parsed.command === "detect") {
     const clis = await detectClis();
@@ -170,6 +232,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         onAuthRejected: () => {
           connection.close();
           resolve(RUNNER_AUTH_REJECTED_EXIT);
+        },
+        onUpdated: () => {
+          connection.close();
+          resolve(RUNNER_UPDATE_RESTART_EXIT);
+          process.exit(RUNNER_UPDATE_RESTART_EXIT);
         },
       });
       const shutdown = () => {

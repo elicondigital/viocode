@@ -8,6 +8,7 @@ export interface CliCapabilities {
   settings: boolean;
   streamJson: boolean;
   verbose: boolean;
+  permissionModeAuto: boolean;
   codexAskForApproval: boolean;
   skipGitRepoCheck: boolean;
 }
@@ -23,6 +24,7 @@ export function conservativeCliCapabilities(): CliCapabilities {
     settings: true,
     streamJson: false,
     verbose: false,
+    permissionModeAuto: false,
     codexAskForApproval: true,
     skipGitRepoCheck: true,
   };
@@ -46,6 +48,7 @@ export function detectCliCapabilities(command: string, pathEnv = process.env.PAT
     settings: help.includes("--settings"),
     streamJson: help.includes("--output-format"),
     verbose: help.includes("--verbose"),
+    permissionModeAuto: permissionModeChoicesIncludeAuto(help),
     codexAskForApproval: help.includes("--ask-for-approval") || help.includes("-a, --ask-for-approval"),
     skipGitRepoCheck: help.includes("--skip-git-repo-check"),
   };
@@ -65,6 +68,16 @@ export function detectCliCapabilities(command: string, pathEnv = process.env.PAT
 
 export function clearCliCapabilityCache(): void {
   cache.clear();
+}
+
+export function permissionModeChoicesIncludeAuto(help: string): boolean {
+  const index = help.indexOf("--permission-mode");
+  if (index < 0) return false;
+  const slice = help.slice(index, index + 600);
+  const modes = [...slice.matchAll(/\b(acceptEdits|auto|bypassPermissions|default|dontAsk|plan|manual)\b/g)].map(
+    (match) => match[1],
+  );
+  return modes.includes("auto") && modes.some((mode) => mode !== "auto");
 }
 
 function readHelp(command: string, args: string[], pathEnv: string): string {

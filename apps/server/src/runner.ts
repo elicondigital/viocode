@@ -5,7 +5,11 @@ import {
   isLocalCliAdapter,
   requiresApproval,
   createClaudeStreamParser,
+  detectPermissionDenial,
+  permissionDenialHint,
   redactSecretValues,
+  requestedPermissionForJob,
+  RUNNER_SELF_UPDATE_PROTOCOL_VERSION,
   secretValuesFromEnv,
   summarizeEvaluation,
   type AgentAdapter,
@@ -27,7 +31,7 @@ import { ensureApprovalRequest } from "./factory.js";
 import { applyCardDirectives, parseCardDirectives, stripCardDirectives } from "./card-directives.js";
 import { parseMemoryDirectives, stripMemoryDirectives } from "./memory-directives.js";
 import { tenantStorage } from "./tenant.js";
-import { MISSING_CARD_FOLDER, OUTDATED_RUNNER, resolveUserWorkingDir } from "./local-paths.js";
+import { MISSING_CARD_FOLDER, OUTDATED_RUNNER, resolveUserWorkingDir, STALE_RUNNER_UPDATE } from "./local-paths.js";
 import { AgentRunQueue, LiveRunProgress, agentRunQueueKey } from "./agent-run-queue.js";
 
 const LOCAL_USER = { id: "local", name: "You" };
@@ -327,6 +331,18 @@ async function executeAdapterRun(
     fallbackBody: options.prompt,
   });
   const env = target.agent ? await options.decryptEnv(target.agent.id) : {};
+  if (remoteRunner && remoteRunner.protocolVersion < RUNNER_SELF_UPDATE_PROTOCOL_VERSION) {
+    const notice = await options.store.addMessage({
+      roomId: options.room.id,
+      authorType: "system",
+      authorId: "viocode",
+      authorName: "Viocode",
+      body: STALE_RUNNER_UPDATE,
+      agentRunId: run.id,
+      parentMessageId: options.parentMessageId ?? null,
+    });
+    options.hub.publish(options.room.id, { type: "message", message: notice });
+  }
 
   try {
     const dispatched = remoteRunner && options.runners
@@ -512,6 +528,26 @@ async function executeAdapterRun(
       parentMessageId: options.parentMessageId ?? null,
     });
     options.hub.publish(options.room.id, { type: "message", message });
+    if (detectPermissionDenial(`${result.output}\n${displayBody}`)) {
+      const hint = permissionDenialHint({
+        level: requestedPermissionForJob({
+          cardId: options.room.cardId,
+          roomKind: options.room.kind,
+        }),
+        localMax: remoteRunner?.permissionLevel ?? null,
+        runnerOutdated: Boolean(remoteRunner && remoteRunner.protocolVersion < RUNNER_SELF_UPDATE_PROTOCOL_VERSION),
+      });
+      const denial = await options.store.addMessage({
+        roomId: options.room.id,
+        authorType: "system",
+        authorId: "viocode",
+        authorName: "Viocode",
+        body: hint,
+        agentRunId: run.id,
+        parentMessageId: options.parentMessageId ?? null,
+      });
+      options.hub.publish(options.room.id, { type: "message", message: denial });
+    }
     if (summaryBody) {
       const summary = await options.store.addMessage({
         roomId: options.room.id,
@@ -698,7 +734,10 @@ async function dispatchToRunner(options: {
     branchName: options.card?.branchName ?? null,
     worktreePath: options.card?.worktreePath ?? null,
     roomKind: options.room.kind,
-    requestedPermission: options.room.kind === "card" || options.card ? "workspace" : "read",
+    requestedPermission: requestedPermissionForJob({
+      cardId: options.card?.id ?? options.room.cardId,
+      roomKind: options.room.kind,
+    }),
     onChunk: (text) => {
       if (parser) {
         const progress = parser.push(text);
