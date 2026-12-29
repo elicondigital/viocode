@@ -588,6 +588,17 @@ export function Board({
                     >
                       New board
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOverflowOpen(false);
+                        onOpenCollective();
+                      }}
+                    >
+                      <Icon name="layers" />
+                      Collective Consciousness
+                    </button>
                   </div>
                 </>
               ) : null}
