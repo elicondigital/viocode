@@ -13,8 +13,10 @@ export interface RunnerCliDetection {
   git: boolean;
 }
 
-export const RUNNER_PROTOCOL_VERSION = 4;
+export const RUNNER_PROTOCOL_VERSION = 5;
 export const RUNNER_PUSH_PROTOCOL_VERSION = 4;
+export const RUNNER_SELF_UPDATE_PROTOCOL_VERSION = 5;
+export const RUNNER_VERSION = "0.4.0";
 
 export interface RunnerPathInspection {
   path: string;
@@ -37,6 +39,9 @@ export interface ConnectedRunnerInfo {
   protocolVersion: number;
   needsUpgrade: boolean;
   permissionLevel?: string | null;
+  version?: string | null;
+  autoUpdate?: boolean | null;
+  canSelfUpdate: boolean;
   lastSeen: string;
 }
 
@@ -55,6 +60,8 @@ export type RunnerClientMessage =
       protocolVersion?: number;
       allowedFolders?: string[];
       permissionLevel?: string;
+      version?: string;
+      autoUpdate?: boolean;
     }
   | { type: "runner:heartbeat"; runnerId: string }
   | {

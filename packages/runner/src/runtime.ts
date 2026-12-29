@@ -1,4 +1,4 @@
-import { DEFAULT_PERMISSION_LEVEL, parsePermissionLevel, type PermissionLevel } from "@viocode/core";
+import { DEFAULT_PERMISSION_LEVEL, resolveStoredPermissionLevel, type PermissionLevel } from "@viocode/core";
 import { resolveAllowedFolders } from "./allowlist.js";
 import { defaultRunnerDataDir, scratchRoot } from "./scratch.js";
 
@@ -7,6 +7,7 @@ export interface RunnerRuntime {
   scratchRoot: string;
   dataDir: string;
   permissionMax: PermissionLevel;
+  activeJobs: number;
 }
 
 export function createRunnerRuntime(options: {
@@ -19,12 +20,13 @@ export function createRunnerRuntime(options: {
     allowedFolders: resolveAllowedFolders(options.allowedFolders ?? []),
     dataDir,
     scratchRoot: scratchRoot(dataDir),
-    permissionMax: parsePermissionLevel(options.permissionMax ?? DEFAULT_PERMISSION_LEVEL),
+    permissionMax: resolveStoredPermissionLevel({ permissions: options.permissionMax ?? DEFAULT_PERMISSION_LEVEL, permissionsChosen: true }),
+    activeJobs: 0,
   };
 }
 
 export function reloadPermissionMax(runtime: RunnerRuntime, level: PermissionLevel | string | undefined): boolean {
-  const next = parsePermissionLevel(level ?? DEFAULT_PERMISSION_LEVEL);
+  const next = resolveStoredPermissionLevel({ permissions: level ?? DEFAULT_PERMISSION_LEVEL, permissionsChosen: true });
   const changed = runtime.permissionMax !== next;
   runtime.permissionMax = next;
   return changed;

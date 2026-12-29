@@ -309,11 +309,19 @@ mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$LOG_DIR"
 chmod 700 "$CONFIG_DIR"
 cp "$TMPDIR_INSTALL/viocode-runner.mjs" "$INSTALL_DIR/viocode-runner.mjs"
 cp "$TMPDIR_INSTALL/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
+if [ -f "$TMPDIR_INSTALL/VERSION" ]; then
+  cp "$TMPDIR_INSTALL/VERSION" "$INSTALL_DIR/VERSION"
+else
+  printf '%s\n' "0.4.0" > "$INSTALL_DIR/VERSION"
+fi
 chmod 644 "$INSTALL_DIR/viocode-runner.mjs"
 chmod 700 "$INSTALL_DIR/uninstall.sh"
+rm -f "$INSTALL_DIR/update-pending"
 
 EXISTING_ALLOW=""
-EXISTING_PERMISSIONS="workspace"
+EXISTING_PERMISSIONS="full"
+EXISTING_PERMISSIONS_CHOSEN="0"
+EXISTING_AUTO_UPDATE="true"
 if [ -f "$CONFIG_DIR/config.json" ]; then
   EXISTING_ALLOW="$(node -e '
     const fs = require("fs");
@@ -328,10 +336,33 @@ if [ -f "$CONFIG_DIR/config.json" ]; then
     const fs = require("fs");
     try {
       const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-      const allowed = ["read", "workspace", "full"];
-      process.stdout.write(allowed.includes(parsed.permissions) ? parsed.permissions : "workspace");
+      if (parsed.permissionsChosen === true && ["read", "workspace", "full"].includes(parsed.permissions)) {
+        process.stdout.write(parsed.permissions);
+      } else if (parsed.permissions === "read" || parsed.permissions === "full") {
+        process.stdout.write(parsed.permissions);
+      } else {
+        process.stdout.write("full");
+      }
     } catch {
-      process.stdout.write("workspace");
+      process.stdout.write("full");
+    }
+  ' "$CONFIG_DIR/config.json")"
+  EXISTING_PERMISSIONS_CHOSEN="$(node -e '
+    const fs = require("fs");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      process.stdout.write(parsed.permissionsChosen === true ? "1" : "0");
+    } catch {
+      process.stdout.write("0");
+    }
+  ' "$CONFIG_DIR/config.json")"
+  EXISTING_AUTO_UPDATE="$(node -e '
+    const fs = require("fs");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      process.stdout.write(parsed.autoUpdate === false ? "false" : "true");
+    } catch {
+      process.stdout.write("true");
     }
   ' "$CONFIG_DIR/config.json")"
 fi
@@ -400,6 +431,10 @@ fi
     printf ',\n  "name": %s' "$(node -p "JSON.stringify(process.argv[1])" "$NAME")"
   fi
   printf ',\n  "permissions": %s' "$(node -p "JSON.stringify(process.argv[1])" "$EXISTING_PERMISSIONS")"
+  if [ "$EXISTING_PERMISSIONS_CHOSEN" = "1" ]; then
+    printf ',\n  "permissionsChosen": true'
+  fi
+  printf ',\n  "autoUpdate": %s' "$EXISTING_AUTO_UPDATE"
   printf ',\n  "allow": ['
   first=1
   OLDIFS="$IFS"
@@ -433,6 +468,8 @@ NODE_BIN="$ESCAPED_NODE"
 RUNNER="$ESCAPED_INSTALL/viocode-runner.mjs"
 CONFIG_DIR="$ESCAPED_CONFIG"
 AUTH_REJECTED_EXIT=$AUTH_REJECTED_EXIT
+UPDATE_RESTART_EXIT=75
+INSTALL_DIR="$ESCAPED_INSTALL"
 child=""
 
 stop_child() {
@@ -454,6 +491,16 @@ while true; do
   child=""
   if [ "\$code" -eq 0 ]; then
     exit 0
+  fi
+  if [ "\$code" -eq "\$UPDATE_RESTART_EXIT" ]; then
+    printf '%s\n' "viocode-runner updated; restarting."
+    continue
+  fi
+  if [ -f "\$INSTALL_DIR/update-pending" ] && [ -f "\$INSTALL_DIR/viocode-runner.mjs.prev" ]; then
+    printf '%s\n' "The updated runner failed to start; rolling back."
+    cp "\$INSTALL_DIR/viocode-runner.mjs.prev" "\$INSTALL_DIR/viocode-runner.mjs"
+    rm -f "\$INSTALL_DIR/update-pending"
+    continue
   fi
   if [ "\$code" -eq "\$AUTH_REJECTED_EXIT" ]; then
     printf '%s\n' "Runner token rejected. Generate a new install command in Settings, then re-run it."
@@ -558,6 +605,8 @@ IFS="$OLDIFS"
 printf '%s\n' "Add another folder later with: ~/.local/bin/viocode-runner allow /path/to/folder"
 printf '%s\n' "Permission maximum: $EXISTING_PERMISSIONS"
 printf '%s\n' "View or change it with: ~/.local/bin/viocode-runner permissions"
+printf '%s\n' "Update later with: ~/.local/bin/viocode-runner update"
+printf '%s\n' "Turn automatic updates off with: ~/.local/bin/viocode-runner update --disable"
 printf '%s\n' "The service starts on login and restarts after crashes."
 printf '%s\n' "To uninstall later, even if the control plane is offline:"
 printf '%s\n' "  sh $INSTALL_DIR/uninstall.sh"

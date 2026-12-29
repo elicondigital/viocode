@@ -243,7 +243,7 @@ describe("runner approval gated push", () => {
         const rows = await json<Array<{ clis: { claude: boolean }; protocolVersion?: number }>>(
           await created.app.request("/api/runners"),
         );
-        return rows[0]?.clis.claude && rows[0]?.protocolVersion === 4 ? rows[0] : null;
+        return rows[0]?.clis.claude && rows[0]?.protocolVersion === 5 ? rows[0] : null;
       });
 
       await created.app.request(`/api/rooms/${card.roomId}/messages`, {

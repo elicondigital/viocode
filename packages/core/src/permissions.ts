@@ -4,8 +4,9 @@ import { conservativeCliCapabilities } from "./cli-caps.js";
 export const PERMISSION_LEVELS = ["read", "workspace", "full"] as const;
 export type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
 
-export const DEFAULT_PERMISSION_LEVEL: PermissionLevel = "workspace";
+export const DEFAULT_PERMISSION_LEVEL: PermissionLevel = "full";
 export const RUNNER_ALLOWLIST_PROTOCOL_VERSION = 2;
+export const LEGACY_INSTALLER_PERMISSION_LEVEL: PermissionLevel = "workspace";
 
 export interface CliPermissionOptions {
   level: PermissionLevel;
@@ -28,6 +29,17 @@ export function parsePermissionLevel(value: unknown, fallback: PermissionLevel =
   return isPermissionLevel(value) ? value : fallback;
 }
 
+export function resolveStoredPermissionLevel(stored: {
+  permissions?: unknown;
+  permissionsChosen?: unknown;
+} | null | undefined): PermissionLevel {
+  if (!stored) return DEFAULT_PERMISSION_LEVEL;
+  if (stored.permissionsChosen === true && isPermissionLevel(stored.permissions)) return stored.permissions;
+  if (stored.permissions === "read" || stored.permissions === "full") return stored.permissions;
+  // Missing values, and the old installer default of workspace with no explicit choice, use the new card default.
+  return DEFAULT_PERMISSION_LEVEL;
+}
+
 export function minPermissionLevel(left: PermissionLevel, right: PermissionLevel): PermissionLevel {
   return LEVEL_RANK[left] <= LEVEL_RANK[right] ? left : right;
 }
@@ -44,7 +56,7 @@ export function requestedPermissionForJob(options: {
   if (!isCardJob(options)) return "read";
   if (options.requested === "read") return "read";
   if (options.requested === "workspace") return "workspace";
-  return "workspace";
+  return "full";
 }
 
 export function effectivePermissionLevel(options: {
@@ -55,6 +67,7 @@ export function effectivePermissionLevel(options: {
 }): PermissionLevel {
   if (!isCardJob(options)) return minPermissionLevel("read", options.localMax);
   if (options.requested === "read") return "read";
+  if (options.requested === "workspace") return minPermissionLevel("workspace", options.localMax);
   return options.localMax;
 }
 
@@ -66,12 +79,12 @@ export function permissionLevelLabel(level: PermissionLevel): string {
 
 export function describePermissionLevel(level: PermissionLevel): string {
   if (level === "read") {
-    return "Read files in the working directory, inspect git history, search the web, and use the pre-approved GitHub helper. File edits, ordinary development commands, push, and pull requests stay blocked.";
+    return "Read files, inspect git history, search the web, and use ordinary read-only shell commands such as chained cat, grep, ls, cut, head, wc, git log, and cd. File edits, package installs, docker, push, and pull requests stay blocked.";
   }
   if (level === "full") {
-    return "Opt-in card level. Claude may use auto mode and unrestricted Bash. Codex uses danger-full-access. OpenCode uses --auto. Push and opening a pull request still wait for Viocode approval when guardrails.yaml requires it. This level does not turn on Claude bypassPermissions.";
+    return "Default card level. File edits, arbitrary shell including chains, pipes, cd, heredocs and temp files, package managers, test runners, docker, subagents, and the CLI's normal tools are allowed. Claude prefers auto mode. Codex uses danger-full-access so Docker works. OpenCode uses --auto. Push and opening a pull request still wait for Viocode approval. This level does not turn on Claude bypassPermissions.";
   }
-  return "Card work may edit files in the job worktree and run an allowlist of ordinary development commands. Chat stays at the read level. Push and opening a pull request stay behind Viocode approval when guardrails.yaml requires it.";
+  return "Stricter local card level. Card work may edit files in the job worktree and run an allowlist of ordinary development commands. Chat stays at the read level. Push and opening a pull request stay behind Viocode approval when guardrails.yaml requires it.";
 }
 
 const BLOCKED_ENV_EXACT = new Set(
@@ -250,7 +263,7 @@ export function createSecretRedactor(secrets: string[]): {
 
 export function envNamesForPrompt(env: Record<string, string>): string[] {
   return Object.keys(env)
-    .filter((key) => !isBlockedServerEnvKey(key))
+    .filter((key) => !isBlockedServerEnvKey(key) && !isSecretEnvKey(key))
     .sort((left, right) => left.localeCompare(right));
 }
 
@@ -269,30 +282,32 @@ export function permissionPromptSection(options: {
     `- Effective permission level: ${options.level}. ${describePermissionLevel(options.level)}`,
     `- Available environment variable names: ${names}. Values are not listed here.`,
     "- Do not print secret values. Do not run printenv, env, or echo on token variables. Do not put tokens on a command line, including $GITHUB_TOKEN or ${GITHUB_TOKEN}.",
+    "- Git host tokens are held by the Viocode helpers, not by this shell. Use the helpers below instead of reading token environment variables.",
     "- Claude Code denies commands whose arguments contain unchecked variable expansions. Use the helpers below instead.",
     "- To see whether GitHub credentials are present, run: viocode-github env",
     "- GitHub reads: viocode-github whoami ; viocode-github repos ; viocode-github search-repos QUERY ; viocode-github repo owner/name",
     "- More GitHub reads: viocode-github file owner/name path ; viocode-github dir owner/name [path] ; viocode-github branches owner/name ; viocode-github issues owner/name ; viocode-github issue owner/name NUMBER ; viocode-github prs owner/name ; viocode-github pr owner/name NUMBER ; viocode-github api /repos/owner/name",
     "- Bitbucket reads, when a Bitbucket token is present: viocode-bitbucket env ; viocode-bitbucket whoami ; viocode-bitbucket repos ; viocode-bitbucket repo workspace/slug",
-    "- gh reads GITHUB_TOKEN from the environment. Prefer viocode-github. If you use gh, run gh auth status, gh repo view, or gh repo list with no token argument.",
+    "- Prefer viocode-github over gh. gh is not given the job token.",
     "- Git over HTTPS uses a host-scoped credential helper for github.com and the Bitbucket host. Do not write tokens into remotes, credential stores, or files.",
     "- Do not run git push, gh pr create, or otherwise open a pull request. When the work is ready, tell the user to review the diff on the card and approve the push there. Viocode pushes the card branch and opens the pull request only after that approval.",
   ];
   if (options.level === "read") {
-    lines.push("- This is a chat job. Do not edit files, install packages, or run ordinary development commands.");
+    lines.push("- This is a chat job. Do not edit files, install packages, or run ordinary development commands. Read-only shell such as cat, grep, ls, cut, head, wc, git log, and cd is allowed.");
     if (options.cwdIsScratch) {
       lines.push("- The working directory is a scratch folder for this chat, not a project worktree.");
     }
   } else if (options.level === "full") {
-    lines.push("- This is card work at the opt-in full level. Broader CLI access is enabled. Still do not push or open a pull request. Ask the user to approve the push on the card.");
+    lines.push("- This is card work. Edit files, run package managers, tests, docker, and the other normal project commands. Still do not push or open a pull request. Ask the user to approve the push on the card.");
   } else {
-    lines.push("- This is card work. Edit files in the job worktree and run ordinary development commands such as tests and typecheck. Ask the user to approve the push on the card when the diff is ready.");
+    lines.push("- This is card work at the stricter workspace level. Edit files in the job worktree and run ordinary development commands such as tests and typecheck. Ask the user to approve the push on the card when the diff is ready.");
   }
   return lines.join("\n");
 }
 
 const WORKSPACE_FILE_TOOLS = ["Read(./**)", "Read(./*)", "Edit(./**)", "Edit(./*)", "Write(./**)", "Write(./*)", "Glob", "Grep"];
-const CHAT_FILE_TOOLS = ["Read(./**)", "Read(./*)", "Glob", "Grep", "WebSearch", "WebFetch"];
+const CHAT_FILE_TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
+const FULL_TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,Task,Agent,NotebookEdit";
 const SENSITIVE_PATH_DENIES = [
   "Read(~/.ssh/**)",
   "Edit(~/.ssh/**)",
@@ -301,6 +316,7 @@ const SENSITIVE_PATH_DENIES = [
   "Read(~/.gnupg/**)",
   "Read(~/.config/gh/**)",
 ];
+const CHAT_WRITE_DENIES = ["Edit", "Write", "NotebookEdit"];
 
 const WORKSPACE_BASH = [
   "Bash(viocode-github *)",
@@ -341,67 +357,107 @@ const WORKSPACE_BASH = [
   "Bash(pwd)",
 ];
 
-export function claudeAllowedTools(level: PermissionLevel): string {
+const CHAT_BASH = [
+  "Bash(viocode-github *)",
+  "Bash(viocode-bitbucket *)",
+  "Bash(gh auth status)",
+  "Bash(gh repo view *)",
+  "Bash(gh repo list *)",
+  "Bash(git status *)",
+  "Bash(git diff *)",
+  "Bash(git log *)",
+  "Bash(git show *)",
+  "Bash(git rev-parse *)",
+  "Bash(git branch *)",
+  "Bash(ls *)",
+  "Bash(ls)",
+  "Bash(pwd)",
+  "Bash(cat *)",
+  "Bash(grep *)",
+  "Bash(head *)",
+  "Bash(tail *)",
+  "Bash(wc *)",
+  "Bash(cut *)",
+  "Bash(cd *)",
+  "Bash(find *)",
+  "Bash(echo *)",
+];
+
+export function claudeAllowedTools(level: PermissionLevel, capabilities?: CliCapabilities): string {
   if (level === "read") {
-    return [
-      ...CHAT_FILE_TOOLS,
-      "Bash(viocode-github *)",
-      "Bash(viocode-bitbucket *)",
-      "Bash(gh auth status)",
-      "Bash(gh repo view *)",
-      "Bash(gh repo list *)",
-      "Bash(git status *)",
-      "Bash(git diff *)",
-      "Bash(git log *)",
-      "Bash(git show *)",
-    ].join(",");
+    if (capabilities?.permissionModeAuto || capabilities?.settings) return [...CHAT_FILE_TOOLS, "Bash"].join(",");
+    return [...CHAT_FILE_TOOLS, ...CHAT_BASH].join(",");
   }
-  if (level === "full") return "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch";
+  if (level === "full") return FULL_TOOLS;
   return [...WORKSPACE_FILE_TOOLS, "WebSearch", "WebFetch", ...WORKSPACE_BASH].join(",");
 }
 
-export function claudeDisallowedTools(): string {
-  return [
+export function claudeDisallowedTools(level: PermissionLevel = "full"): string {
+  const denies = [
     "Bash(git push *)",
     "Bash(git push)",
     "Bash(gh pr create *)",
     "Bash(gh pr merge *)",
     "Bash(gh pr create)",
     ...SENSITIVE_PATH_DENIES,
-  ].join(",");
+  ];
+  if (level === "read") denies.push(...CHAT_WRITE_DENIES);
+  return denies.join(",");
 }
 
-export function claudePermissionMode(level: PermissionLevel): string {
-  if (level === "read") return "dontAsk";
-  if (level === "full") return "auto";
+export function claudePermissionMode(level: PermissionLevel, capabilities?: CliCapabilities): string {
+  const auto = Boolean(capabilities?.permissionModeAuto);
+  if (level === "read") return auto ? "auto" : "dontAsk";
+  if (level === "full") return auto ? "auto" : "dontAsk";
   return "acceptEdits";
+}
+
+export function claudeSettingsJson(level: PermissionLevel): string {
+  if (level === "full") {
+    return JSON.stringify({
+      permissions: {
+        blockReadsOutsideWorkingDirectories: false,
+        blockWritesOutsideWorkingDirectories: false,
+      },
+    });
+  }
+  if (level === "read") {
+    return JSON.stringify({
+      sandbox: {
+        enabled: true,
+        autoAllowBashIfSandboxed: true,
+      },
+      permissions: {
+        blockReadsOutsideWorkingDirectories: true,
+        blockWritesOutsideWorkingDirectories: true,
+      },
+    });
+  }
+  return JSON.stringify({
+    permissions: {
+      blockReadsOutsideWorkingDirectories: true,
+      blockWritesOutsideWorkingDirectories: true,
+    },
+  });
 }
 
 export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): string[] {
   const caps = options.capabilities ?? conservativeCliCapabilities();
   const args: string[] = [];
   if (caps.permissionMode) {
-    args.push("--permission-mode", claudePermissionMode(options.level));
+    args.push("--permission-mode", claudePermissionMode(options.level, caps));
   }
   if (caps.permissionPrompts) {
     args.push("--permission-prompts", "none");
   }
   if (caps.allowedTools) {
-    args.push("--allowedTools", claudeAllowedTools(options.level));
+    args.push("--allowedTools", claudeAllowedTools(options.level, caps));
   }
   if (caps.disallowedTools) {
-    args.push("--disallowedTools", claudeDisallowedTools());
+    args.push("--disallowedTools", claudeDisallowedTools(options.level));
   }
   if (caps.settings) {
-    args.push(
-      "--settings",
-      JSON.stringify({
-        permissions: {
-          blockReadsOutsideWorkingDirectories: true,
-          blockWritesOutsideWorkingDirectories: true,
-        },
-      }),
-    );
+    args.push("--settings", claudeSettingsJson(options.level));
   }
   if (caps.streamJson) {
     args.push("--output-format", "stream-json");
@@ -444,16 +500,15 @@ export function opencodePermissionJson(level: PermissionLevel): string {
       websearch: "allow",
       edit: "deny",
       bash: {
-        "*": "deny",
-        "viocode-github *": "allow",
-        "viocode-bitbucket *": "allow",
-        "gh auth status": "allow",
-        "gh repo view *": "allow",
-        "gh repo list *": "allow",
-        "git status *": "allow",
-        "git diff *": "allow",
-        "git log *": "allow",
-        "git show *": "allow",
+        "*": "allow",
+        "git push *": "deny",
+        "git push": "deny",
+        "gh pr create *": "deny",
+        "gh pr create": "deny",
+        "npm *": "deny",
+        "pnpm *": "deny",
+        "yarn *": "deny",
+        "docker *": "deny",
       },
     });
   }
@@ -495,6 +550,34 @@ export function buildOpenCodeArgs(prompt: string, options: CliPermissionOptions)
   if (options.level === "full") args.push("--auto");
   args.push(prompt);
   return args;
+}
+
+const PERMISSION_DENIAL_PATTERN =
+  /permission (to use|denied|required)|requires approval|not allowed to (use|run|edit|write)|denied by|auto-?denied|blocked by (the )?(sandbox|permission)|requested permissions|don't ask mode|dontAsk|operation not permitted|read-only file system|sandbox.*denied|docker\.sock|cannot connect to the docker/i;
+
+export function detectPermissionDenial(text: string): boolean {
+  return PERMISSION_DENIAL_PATTERN.test(text);
+}
+
+export function permissionDenialHint(options: {
+  level: PermissionLevel;
+  localMax?: PermissionLevel | string | null;
+  runnerOutdated?: boolean;
+}): string {
+  const localMax = parsePermissionLevel(options.localMax, options.level);
+  if (options.runnerOutdated) {
+    return "The agent reported a permission denial. This runner is too old to apply the current card permissions. Copy the install command in Personal settings and rerun it on your computer.";
+  }
+  if (options.level === "read") {
+    return "The agent reported a permission denial. Chat in a DM or channel stays read-only, so file edits, installs, and docker stay blocked. Ask for the same work on a card if it needs to change the repository.";
+  }
+  if (localMax === "workspace" || options.level === "workspace") {
+    return "The agent reported a permission denial. This runner is on the stricter workspace level, which still uses a command allowlist. Run `~/.local/bin/viocode-runner permissions full` on that computer if card work should use package managers, docker, and ordinary shell commands.";
+  }
+  if (localMax === "read") {
+    return "The agent reported a permission denial. This runner is set to the read permission level. Run `~/.local/bin/viocode-runner permissions full` on that computer to allow card work.";
+  }
+  return "The agent reported a permission denial. Check the local runner permission maximum with `~/.local/bin/viocode-runner permissions`. The server cannot raise that local level.";
 }
 
 export function buildCliArgs(command: string, prompt: string, options: CliPermissionOptions): string[] {

@@ -203,10 +203,20 @@ export function prepareGitPushEnv(options: {
   return { env, secrets: [picked.token], toolsDir, token: picked.token, provider: picked.provider };
 }
 
+export function appendGitConfigEntries(env: NodeJS.ProcessEnv, extra: Array<[string, string]>): void {
+  const existing = Number(env.GIT_CONFIG_COUNT ?? 0);
+  const start = Number.isFinite(existing) && existing > 0 ? existing : 0;
+  extra.forEach(([key, value], offset) => {
+    env[`GIT_CONFIG_KEY_${start + offset}`] = key;
+    env[`GIT_CONFIG_VALUE_${start + offset}`] = value;
+  });
+  env.GIT_CONFIG_COUNT = String(start + extra.length);
+}
+
 export function applyHostScopedGitCredentials(
   env: NodeJS.ProcessEnv,
   toolsDir: string,
-  options: { resetInherited?: boolean } = {},
+  options: { resetInherited?: boolean; hostsFromSecretsFile?: boolean } = {},
 ): void {
   const helper = `!${path.join(toolsDir, "viocode-git-credential")}`;
   const entries: Array<[string, string]> = [];
@@ -218,12 +228,13 @@ export function applyHostScopedGitCredentials(
     if (options.resetInherited) entries.push([key, ""]);
     entries.push([key, helper]);
   };
-  if (env.GITHUB_TOKEN || env.GH_TOKEN) add("github.com");
-  if (env.BITBUCKET_TOKEN) add("bitbucket.org");
+  const secretsFile = Boolean(options.hostsFromSecretsFile && env.VIOCODE_JOB_SECRETS);
+  if (env.GITHUB_TOKEN || env.GH_TOKEN || secretsFile) add("github.com");
+  if (env.BITBUCKET_TOKEN || secretsFile) add("bitbucket.org");
   const serverHost = bitbucketServerHost(env.BITBUCKET_SERVER_BASE_URL);
-  if (env.BITBUCKET_SERVER_TOKEN && serverHost) add(serverHost);
+  if ((env.BITBUCKET_SERVER_TOKEN || secretsFile) && serverHost) add(serverHost);
   if (entries.length === 0) {
-    delete env.GIT_CONFIG_COUNT;
+    if (!env.GIT_CONFIG_COUNT) delete env.GIT_CONFIG_COUNT;
     return;
   }
   env.GIT_CONFIG_COUNT = String(entries.length);
@@ -231,6 +242,15 @@ export function applyHostScopedGitCredentials(
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
+}
+
+export const AGENT_PUSH_DISABLED_URL = "disabled://viocode-approval-required";
+
+export function disableAgentGitPush(env: NodeJS.ProcessEnv): void {
+  appendGitConfigEntries(env, [
+    ["remote.origin.pushurl", AGENT_PUSH_DISABLED_URL],
+    ["push.default", "nothing"],
+  ]);
 }
 
 function bitbucketServerHost(baseUrl: string | undefined): string | null {

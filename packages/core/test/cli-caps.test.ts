@@ -61,6 +61,7 @@ process.stdout.write("--permission-mode --permission-prompts --allowedTools --di
       settings: true,
       streamJson: false,
       verbose: false,
+      permissionModeAuto: false,
       codexAskForApproval: false,
       skipGitRepoCheck: false,
     });

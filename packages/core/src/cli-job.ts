@@ -13,8 +13,8 @@ import {
   type CliPermissionOptions,
   type PermissionLevel,
 } from "./permissions.js";
-import { defaultCliToolsDir, installCliTools } from "./cli-tools.js";
-import { applyHostScopedGitCredentials } from "./git-push.js";
+import { defaultCliToolsDir, installCliTools, writeJobSecretsFile } from "./cli-tools.js";
+import { applyHostScopedGitCredentials, disableAgentGitPush } from "./git-push.js";
 
 export interface PreparedCliJob {
   args: string[];
@@ -67,19 +67,33 @@ export function prepareCliJob(options: {
   const env: NodeJS.ProcessEnv = { ...base, ...sanitized };
   const delimiter = path.delimiter;
   env.PATH = `${toolsDir}${delimiter}${base.PATH ?? ""}`;
-  if (sanitized.GITHUB_TOKEN && !sanitized.GH_TOKEN) env.GH_TOKEN = sanitized.GITHUB_TOKEN;
-  if (sanitized.GH_TOKEN && !sanitized.GITHUB_TOKEN) env.GITHUB_TOKEN = sanitized.GH_TOKEN;
+  const heldSecrets: Record<string, string> = {};
+  if (sanitized.GITHUB_TOKEN || sanitized.GH_TOKEN) {
+    heldSecrets.GITHUB_TOKEN = sanitized.GITHUB_TOKEN || sanitized.GH_TOKEN || "";
+    heldSecrets.GH_TOKEN = heldSecrets.GITHUB_TOKEN;
+  }
+  if (sanitized.BITBUCKET_TOKEN) heldSecrets.BITBUCKET_TOKEN = sanitized.BITBUCKET_TOKEN;
+  if (sanitized.BITBUCKET_SERVER_TOKEN) heldSecrets.BITBUCKET_SERVER_TOKEN = sanitized.BITBUCKET_SERVER_TOKEN;
+  if (sanitized.BITBUCKET_USERNAME) heldSecrets.BITBUCKET_USERNAME = sanitized.BITBUCKET_USERNAME;
+  if (sanitized.BITBUCKET_SERVER_BASE_URL) heldSecrets.BITBUCKET_SERVER_BASE_URL = sanitized.BITBUCKET_SERVER_BASE_URL;
+  if (Object.keys(heldSecrets).length > 0) {
+    env.VIOCODE_JOB_SECRETS = writeJobSecretsFile(options.toolsRoot, heldSecrets);
+  }
+  delete env.GITHUB_TOKEN;
+  delete env.GH_TOKEN;
+  delete env.BITBUCKET_TOKEN;
+  delete env.BITBUCKET_SERVER_TOKEN;
   delete env.GIT_ASKPASS;
   env.GIT_TERMINAL_PROMPT = "0";
   env.GCM_INTERACTIVE = "never";
-  applyHostScopedGitCredentials(env, toolsDir);
+  applyHostScopedGitCredentials(env, toolsDir, { hostsFromSecretsFile: true });
+  disableAgentGitPush(env);
   if (options.command === "opencode") {
     env.OPENCODE_PERMISSION = opencodePermissionJson(level);
   }
   const secrets = secretValuesFromEnv({
     ...sanitized,
-    GH_TOKEN: env.GH_TOKEN ?? "",
-    GITHUB_TOKEN: env.GITHUB_TOKEN ?? "",
+    ...heldSecrets,
   });
   return {
     args: buildCliArgs(options.command, prompt, permission),

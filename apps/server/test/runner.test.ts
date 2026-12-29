@@ -525,7 +525,7 @@ describe("runner websocket", () => {
       closers.push(() => connection.close());
       await waitFor(async () => {
         const rows = await json<Array<{ protocolVersion?: number }>>(await created.app.request("/api/runners"));
-        return rows[0]?.protocolVersion === 4 ? rows[0] : null;
+        return rows[0]?.protocolVersion === 5 ? rows[0] : null;
       });
 
       const attached = await created.app.request(`/api/projects/${project.id}/attach-repo`, {

@@ -1,10 +1,20 @@
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { randomBytes } from "node:crypto";
 
 export const CLI_TOOL_NAMES = ["viocode-github", "viocode-bitbucket", "viocode-git-credential"] as const;
 
 export function defaultCliToolsDir(root: string): string {
   return path.join(root, "cli-tools");
+}
+
+export function writeJobSecretsFile(toolsRoot: string, secrets: Record<string, string>): string {
+  const dir = path.join(toolsRoot, "job-secrets");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${randomBytes(8).toString("hex")}.json`);
+  writeFileSync(file, `${JSON.stringify(secrets)}\n`, { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return file;
 }
 
 export function installCliTools(toolsDir: string): string {
@@ -25,9 +35,23 @@ function writeExecutable(file: string, source: string): void {
   chmodSync(file, 0o755);
 }
 
+function helperSecretLoader(): string {
+  return `function jobSecrets() {
+  const file = process.env.VIOCODE_JOB_SECRETS || "";
+  if (!file) return {};
+  try {
+    return JSON.parse(require("fs").readFileSync(file, "utf8"));
+  } catch {
+    return {};
+  }
+}
+`;
+}
+
 function githubHelperSource(): string {
   return `#!/usr/bin/env node
-const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+${helperSecretLoader()}const secrets = jobSecrets();
+const token = secrets.GITHUB_TOKEN || secrets.GH_TOKEN || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
 const apiBase = (process.env.VIOCODE_GITHUB_API_BASE || "https://api.github.com").replace(/\\/$/, "");
 const [command, ...rest] = process.argv.slice(2);
 const OWNER_REPO = /^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/;
@@ -39,7 +63,7 @@ function fail(message, code = 1) {
 }
 
 function present(name) {
-  return process.env[name] ? "set" : "unset";
+  return secrets[name] || process.env[name] ? "set" : "unset";
 }
 
 function requireRepo(spec) {
@@ -208,10 +232,11 @@ main().catch((error) => fail(error instanceof Error ? error.message : "GitHub he
 
 function bitbucketHelperSource(): string {
   return `#!/usr/bin/env node
-const token = process.env.BITBUCKET_TOKEN || process.env.BITBUCKET_SERVER_TOKEN || "";
-const username = process.env.BITBUCKET_USERNAME || "";
+${helperSecretLoader()}const secrets = jobSecrets();
+const token = secrets.BITBUCKET_TOKEN || secrets.BITBUCKET_SERVER_TOKEN || process.env.BITBUCKET_TOKEN || process.env.BITBUCKET_SERVER_TOKEN || "";
+const username = secrets.BITBUCKET_USERNAME || process.env.BITBUCKET_USERNAME || "";
 const cloudBase = "https://api.bitbucket.org/2.0";
-const serverBase = (process.env.BITBUCKET_SERVER_BASE_URL || "").replace(/\\/$/, "");
+const serverBase = (secrets.BITBUCKET_SERVER_BASE_URL || process.env.BITBUCKET_SERVER_BASE_URL || "").replace(/\\/$/, "");
 const [command, ...rest] = process.argv.slice(2);
 
 function fail(message, code = 1) {
@@ -220,7 +245,7 @@ function fail(message, code = 1) {
 }
 
 function present(name) {
-  return process.env[name] ? "set" : "unset";
+  return secrets[name] || process.env[name] ? "set" : "unset";
 }
 
 function authHeader() {
@@ -307,6 +332,7 @@ main().catch((error) => fail(error instanceof Error ? error.message : "Bitbucket
 
 function gitCredentialSource(): string {
   return `#!/usr/bin/env node
+${helperSecretLoader()}const secrets = jobSecrets();
 const chunks = [];
 process.stdin.on("data", (chunk) => chunks.push(chunk));
 process.stdin.on("end", () => {
@@ -317,20 +343,23 @@ process.stdin.on("end", () => {
   }
   if ((fields.protocol || "") !== "https") process.exit(0);
   const host = (fields.host || "").toLowerCase();
-  const githubToken = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
+  const githubToken = secrets.GITHUB_TOKEN || secrets.GH_TOKEN || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
   if (host === "github.com" && githubToken) {
     process.stdout.write("username=x-access-token\\npassword=" + githubToken + "\\n");
     return;
   }
-  if (host === "bitbucket.org" && process.env.BITBUCKET_TOKEN) {
-    process.stdout.write("username=" + (process.env.BITBUCKET_USERNAME || "x-token-auth") + "\\npassword=" + process.env.BITBUCKET_TOKEN + "\\n");
+  const bitbucketToken = secrets.BITBUCKET_TOKEN || process.env.BITBUCKET_TOKEN || "";
+  const bitbucketUser = secrets.BITBUCKET_USERNAME || process.env.BITBUCKET_USERNAME || "x-token-auth";
+  if (host === "bitbucket.org" && bitbucketToken) {
+    process.stdout.write("username=" + bitbucketUser + "\\npassword=" + bitbucketToken + "\\n");
     return;
   }
-  const serverBase = process.env.BITBUCKET_SERVER_BASE_URL || "";
+  const serverBase = secrets.BITBUCKET_SERVER_BASE_URL || process.env.BITBUCKET_SERVER_BASE_URL || "";
+  const serverToken = secrets.BITBUCKET_SERVER_TOKEN || process.env.BITBUCKET_SERVER_TOKEN || "";
   try {
     const serverHost = serverBase ? new URL(serverBase).hostname.toLowerCase() : "";
-    if (serverHost && host === serverHost && process.env.BITBUCKET_SERVER_TOKEN) {
-      process.stdout.write("username=" + (process.env.BITBUCKET_USERNAME || "x-token-auth") + "\\npassword=" + process.env.BITBUCKET_SERVER_TOKEN + "\\n");
+    if (serverHost && host === serverHost && serverToken) {
+      process.stdout.write("username=" + bitbucketUser + "\\npassword=" + serverToken + "\\n");
     }
   } catch {
     process.exit(0);

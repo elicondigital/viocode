@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { RUNNER_PROTOCOL_VERSION, RUNNER_VERSION } from "@viocode/core";
 
 export function runnerInstallDir(repoRoot: string): string {
   return path.join(repoRoot, "packages", "runner", "install");
@@ -42,4 +44,21 @@ export function ensureRunnerBundle(repoRoot: string): string | null {
   });
   if (built.status === 0 && existsSync(archive)) return archive;
   return existsSync(archive) ? archive : null;
+}
+
+export function runnerBundleManifest(repoRoot: string): { version: string; sha256: string; protocolVersion: number } | null {
+  const archive = ensureRunnerBundle(repoRoot);
+  if (!archive) return null;
+  const body = readFileSync(archive);
+  let version = RUNNER_VERSION;
+  const versionFile = path.join(runnerBundleDir(repoRoot), "VERSION");
+  if (existsSync(versionFile)) {
+    const stored = readFileSync(versionFile, "utf8").trim();
+    if (stored) version = stored;
+  }
+  return {
+    version,
+    sha256: createHash("sha256").update(body).digest("hex"),
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+  };
 }

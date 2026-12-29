@@ -292,7 +292,7 @@ function PersonalSettings({
             </button>
           </div>
           <p className="mt-1 text-xs text-muted">
-            Install <code>viocode-runner</code> on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to <code>~/Projects</code> when that folder already exists. The server cannot make the runner work outside those folders. Add more later with <code>~/.local/bin/viocode-runner allow /path/to/folder</code>. The running runner picks up the new folder automatically. The default permission maximum is <code>workspace</code>. View or change it with <code>~/.local/bin/viocode-runner permissions</code>. Chat jobs stay at <code>read</code>. Card jobs use this local maximum, including the opt-in <code>full</code> level. The server cannot grant more than this local maximum.
+            Install <code>viocode-runner</code> on the computer that has your Claude Code, Codex, or OpenCode subscription. One runner can serve many projects. The installer asks which folders the runner may use, defaulting to <code>~/Projects</code> when that folder already exists. The server cannot make the runner work outside those folders. Add more later with <code>~/.local/bin/viocode-runner allow /path/to/folder</code>. The running runner picks up the new folder automatically. The default permission maximum is <code>full</code>, which lets card work edit files and run ordinary project commands. Keep the stricter <code>workspace</code> level with <code>~/.local/bin/viocode-runner permissions workspace</code> if you want the older allowlist. Chat jobs stay at <code>read</code>. The server cannot grant more than this local maximum.
           </p>
           {runners.length === 0 ? (
             <p className="mt-3 text-sm text-muted">
@@ -319,13 +319,17 @@ function PersonalSettings({
                   <div className="mt-1 font-mono text-xs text-muted">
                     Permission maximum: {runner.permissionLevel ?? "unknown on this runner"}
                   </div>
-                  {runner.needsUpgrade ? (
+                  <div className="mt-1 font-mono text-xs text-muted">
+                    Version: {runner.version ?? "unknown on this runner"}
+                    {runner.autoUpdate === false ? " · automatic updates off" : ""}
+                  </div>
+                  {runner.needsUpgrade || runner.canSelfUpdate === false ? (
                     <div className="mt-1 text-xs text-hold">
-                      This runner is older than the current permission controls. Copy the install command from this page and rerun it on your computer. Then use <code>~/.local/bin/viocode-runner permissions</code> to view or change the local maximum.
+                      This runner is too old to update itself. Copy the install command from this page and rerun it on your computer. Then use <code>~/.local/bin/viocode-runner permissions</code> to view or change the local maximum.
                     </div>
                   ) : (
                     <div className="mt-1 text-xs text-muted">
-                      Change the maximum with <code>~/.local/bin/viocode-runner permissions read</code>, <code>workspace</code>, or <code>full</code>. Chat jobs stay at <code>read</code>. Card jobs use this local maximum.
+                      Change the maximum with <code>~/.local/bin/viocode-runner permissions read</code>, <code>workspace</code>, or <code>full</code>. Chat jobs stay at <code>read</code>. Card jobs use this local maximum. This runner updates itself when a newer bundle is available. Run <code>~/.local/bin/viocode-runner update</code> to update now, or <code>~/.local/bin/viocode-runner update --disable</code> to opt out.
                     </div>
                   )}
                   <div className="mt-1 font-mono text-xs text-muted">Last seen {new Date(runner.lastSeen).toLocaleString()}</div>

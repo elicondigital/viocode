@@ -54,6 +54,16 @@ describe("runner CLI helpers", () => {
     });
   });
 
+  it("parses the update command", () => {
+    expect(parseArgs(["update", "--disable", "--config-dir", "/tmp/viocode-runner"])).toEqual({
+      command: "update",
+      help: false,
+      disable: true,
+      configDir: "/tmp/viocode-runner",
+      allow: [],
+    });
+  });
+
   it("treats the bundled runner filename as a direct CLI entry", () => {
     expect(isDirectRun("file:///tmp/viocode-runner.mjs", "/tmp/viocode-runner.mjs")).toBe(true);
     expect(isDirectRun("file:///repo/packages/runner/src/cli.ts", "/repo/packages/runner/src/cli.ts")).toBe(true);

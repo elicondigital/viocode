@@ -205,9 +205,9 @@ export function BoardSettingsView({
               This is a folder on your own computer, not a path on the Viocode server. Each person on {project.name} sets their own checkout.
               Card work uses this folder. If it is missing, the room shows an error instead of running somewhere else.
             </p>
-            {runners[0]?.needsUpgrade ? (
+            {runners[0]?.needsUpgrade || runners[0]?.canSelfUpdate === false ? (
               <p className="mt-2 text-xs text-hold">
-                This runner is outdated. Copy the new install command from Personal settings and rerun it on your computer.
+                This runner is too old to update itself. Copy the install command from Personal settings and rerun it on your computer.
               </p>
             ) : null}
             <div className="mt-3 flex gap-2">

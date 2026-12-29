@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_PERMISSION_LEVEL, parsePermissionLevel, type PermissionLevel } from "@viocode/core";
+import { DEFAULT_PERMISSION_LEVEL, resolveStoredPermissionLevel, type PermissionLevel } from "@viocode/core";
 import { expandUserPath, resolveAllowedFolders } from "./allowlist.js";
 
 export interface RunnerFileConfig {
@@ -10,6 +10,8 @@ export interface RunnerFileConfig {
   token?: string;
   allow?: string[];
   permissions?: PermissionLevel;
+  permissionsChosen?: boolean;
+  autoUpdate?: boolean;
 }
 
 export function defaultRunnerConfigDir(home = process.env.HOME ?? ""): string {
@@ -21,14 +23,24 @@ export function loadRunnerConfig(configDir: string): RunnerFileConfig {
   const loaded: RunnerFileConfig = {};
   try {
     const raw = readFileSync(path.join(configDir, "config.json"), "utf8");
-    const parsed = JSON.parse(raw) as { server?: unknown; repo?: unknown; name?: unknown; allow?: unknown; permissions?: unknown };
+    const parsed = JSON.parse(raw) as {
+      server?: unknown;
+      repo?: unknown;
+      name?: unknown;
+      allow?: unknown;
+      permissions?: unknown;
+      permissionsChosen?: unknown;
+      autoUpdate?: unknown;
+    };
     if (typeof parsed.server === "string" && parsed.server.trim()) loaded.server = parsed.server.trim();
     if (typeof parsed.repo === "string" && parsed.repo.trim()) loaded.repo = parsed.repo.trim();
     if (typeof parsed.name === "string" && parsed.name.trim()) loaded.name = parsed.name.trim();
     if (Array.isArray(parsed.allow)) {
       loaded.allow = parsed.allow.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim());
     }
-    if (typeof parsed.permissions === "string") loaded.permissions = parsePermissionLevel(parsed.permissions);
+    if (typeof parsed.permissions === "string") loaded.permissions = resolveStoredPermissionLevel(parsed);
+    if (parsed.permissionsChosen === true) loaded.permissionsChosen = true;
+    if (typeof parsed.autoUpdate === "boolean") loaded.autoUpdate = parsed.autoUpdate;
   } catch {
     // Missing or unreadable config is handled by the caller.
   }
@@ -55,13 +67,19 @@ export function saveAllowedFolders(configDir: string, folders: string[]): string
   if (current.server) payload.server = current.server;
   if (current.name) payload.name = current.name;
   payload.allow = nextAllow;
-  payload.permissions = current.permissions ?? DEFAULT_PERMISSION_LEVEL;
+  payload.permissions = permissionLevelFromConfig(current);
+  if (current.permissionsChosen) payload.permissionsChosen = true;
+  if (typeof current.autoUpdate === "boolean") payload.autoUpdate = current.autoUpdate;
   writeFileSync(path.join(configDir, "config.json"), `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
   return nextAllow;
 }
 
 export function permissionLevelFromConfig(config: RunnerFileConfig): PermissionLevel {
-  return parsePermissionLevel(config.permissions);
+  return resolveStoredPermissionLevel(config);
+}
+
+export function autoUpdateFromConfig(config: RunnerFileConfig): boolean {
+  return config.autoUpdate !== false;
 }
 
 export function savePermissionLevel(configDir: string, level: PermissionLevel): PermissionLevel {
@@ -73,8 +91,25 @@ export function savePermissionLevel(configDir: string, level: PermissionLevel): 
   if (current.repo) payload.repo = current.repo;
   payload.allow = current.allow ?? [];
   payload.permissions = level;
+  payload.permissionsChosen = true;
+  if (typeof current.autoUpdate === "boolean") payload.autoUpdate = current.autoUpdate;
   writeFileSync(path.join(configDir, "config.json"), `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
   return level;
+}
+
+export function saveAutoUpdate(configDir: string, enabled: boolean): boolean {
+  mkdirSync(configDir, { recursive: true });
+  const current = loadRunnerConfig(configDir);
+  const payload: Record<string, unknown> = {};
+  if (current.server) payload.server = current.server;
+  if (current.name) payload.name = current.name;
+  if (current.repo) payload.repo = current.repo;
+  payload.allow = current.allow ?? [];
+  payload.permissions = permissionLevelFromConfig(current);
+  if (current.permissionsChosen) payload.permissionsChosen = true;
+  payload.autoUpdate = enabled;
+  writeFileSync(path.join(configDir, "config.json"), `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  return enabled;
 }
 
 export function addAllowedFolder(configDir: string, folder: string): string[] {

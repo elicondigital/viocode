@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import {
   createClaudeStreamParser,
   createSecretRedactor,
-  parsePermissionLevel,
+  resolveStoredPermissionLevel,
   prepareCliJob,
   redactSecretValues,
   type AgentAdapter,
@@ -46,10 +46,10 @@ function localPermissionMax(): string {
   const configHome = process.env.XDG_CONFIG_HOME?.trim() || (home ? join(home, ".config") : "");
   try {
     const raw = readFileSync(join(configHome, "viocode-runner", "config.json"), "utf8");
-    const parsed = JSON.parse(raw) as { permissions?: unknown };
-    return parsePermissionLevel(parsed.permissions);
+    const parsed = JSON.parse(raw) as { permissions?: unknown; permissionsChosen?: unknown };
+    return resolveStoredPermissionLevel(parsed);
   } catch {
-    return parsePermissionLevel(undefined);
+    return resolveStoredPermissionLevel(undefined);
   }
 }
 

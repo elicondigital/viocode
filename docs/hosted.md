@@ -133,7 +133,7 @@ After sign-in, Personal settings shows an install command like:
 curl -fsSL https://app.viocode.dev/runner/install.sh | sh -s -- --server https://app.viocode.dev --token <token> --allow ~/Projects
 ```
 
-The runner uses `wss://` when the server URL is `https://`. After install, the permission maximum defaults to `workspace`. View or change it with `~/.local/bin/viocode-runner permissions`. If this machine still has a runner from before the permission controls, rerun the install command.
+The runner uses `wss://` when the server URL is `https://`. After install, the permission maximum defaults to `full`. View or change it with `~/.local/bin/viocode-runner permissions`. If this machine still has a runner that cannot update itself, rerun the install command once.
 
 ## Remaining operational notes
 

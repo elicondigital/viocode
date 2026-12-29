@@ -28,9 +28,9 @@ await esbuild.build({
   logLevel: "info",
 });
 
-writeFileSync(path.join(outDir, "VERSION"), "0.3.0\n");
+writeFileSync(path.join(outDir, "VERSION"), "0.4.0\n");
 rmSync(archive, { force: true });
-const packed = spawnSync("tar", ["-czf", archive, "-C", outDir, "viocode-runner.mjs"], { stdio: "inherit" });
+const packed = spawnSync("tar", ["-czf", archive, "-C", outDir, "viocode-runner.mjs", "VERSION"], { stdio: "inherit" });
 if (packed.status !== 0) {
   process.exit(packed.status ?? 1);
 }

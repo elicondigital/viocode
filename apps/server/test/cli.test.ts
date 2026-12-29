@@ -17,11 +17,11 @@ describe("CLI agent adapters", () => {
     expect(result.status).toBe("failed");
     expect(result.output).toContain("not on PATH");
     expect(events[0]).toContain("claude");
-    const args = spec.buildArgs("hello", { level: "workspace" });
+    const args = spec.buildArgs("hello", { level: "full" });
     expect(args).toContain("--permission-mode");
-    expect(args).toContain("acceptEdits");
-    expect(args.join(" ")).toContain("Bash(npm *)");
-    expect(args.join(" ")).not.toContain("Bash,Read,Edit,Write");
+    expect(args).toContain("dontAsk");
+    expect(args.join(" ")).toContain("Bash,Read,Edit,Write");
+    expect(args.join(" ")).not.toContain("Bash(npm *)");
     expect(args).not.toContain("--bare");
     expect(spec.buildArgs("hello").includes("--bare")).toBe(false);
     expect(spec.buildArgs("hello").includes("--restricted")).toBe(false);

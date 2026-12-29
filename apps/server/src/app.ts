@@ -86,7 +86,7 @@ import { startAgentRuns } from "./runner.js";
 import { RunnerRegistry } from "./runner-registry.js";
 import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
-import { ensureRunnerBundle, readRunnerInstallFile, renderInstallScript, requestOrigin } from "./runner-dist.js";
+import { ensureRunnerBundle, readRunnerInstallFile, renderInstallScript, requestOrigin, runnerBundleManifest } from "./runner-dist.js";
 import { readWebFile, resolveWebFile } from "./static.js";
 import { currentOrganizationId, isOrgAdmin, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
 import { avatarFileResponse, isAllowedAvatarUrl, publicAvatarPath, storeAvatarFile } from "./avatars.js";
@@ -1700,6 +1700,17 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       "content-type": "text/plain; charset=utf-8",
       "cache-control": "no-cache",
     });
+  });
+
+  app.get("/runner/manifest.json", (c) => {
+    const manifest = runnerBundleManifest(repoRoot);
+    if (!manifest) {
+      return c.json(
+        { error: { code: "unavailable", message: "Runner bundle is not available. Rebuild the control plane." } },
+        503,
+      );
+    }
+    return c.json(manifest, 200, { "cache-control": "no-cache" });
   });
 
   app.get("/runner/bundle.tgz", (c) => {
