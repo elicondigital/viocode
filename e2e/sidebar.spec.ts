@@ -20,4 +20,16 @@ test("sidebar nav items open the matching views", async ({ page }) => {
 
   await nav.getByRole("button", { name: /^Board/ }).click();
   await expect(page.getByRole("button", { name: "New Card", exact: true })).toBeVisible();
+
+  const shell = page.locator(".shell");
+  const box = await shell.boundingBox();
+  const viewport = page.viewportSize();
+  expect(box).toBeTruthy();
+  expect(viewport).toBeTruthy();
+  expect(Math.round(box!.x)).toBe(0);
+  expect(Math.round(box!.y)).toBe(0);
+  expect(Math.round(box!.width)).toBe(viewport!.width);
+  expect(Math.round(box!.height)).toBe(viewport!.height);
+  await expect(page.locator(".traffic")).toHaveCount(0);
+  await expect(page.getByText("localhost:5173")).toHaveCount(0);
 });

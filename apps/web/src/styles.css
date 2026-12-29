@@ -40,11 +40,12 @@ html,
 body,
 #root {
   height: 100%;
+  overflow: hidden;
 }
 
 body {
   margin: 0;
-  background: #090b0d;
+  background: var(--ink);
   color: var(--paper);
   font-family: var(--sans);
   font-size: 13px;
@@ -88,7 +89,8 @@ svg.icon {
   scrollbar-color: #2c343c transparent;
 }
 
-.stage {
+.shell,
+.window {
   position: relative;
   width: 100%;
   height: 100%;
@@ -97,11 +99,6 @@ svg.icon {
 }
 
 .window {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--ink);
   display: flex;
   flex-direction: column;
 }
@@ -117,31 +114,7 @@ svg.icon {
   position: relative;
 }
 
-.traffic {
-  display: none;
-  gap: 8px;
-  z-index: 1;
-}
-
-.traffic i {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  display: block;
-  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25);
-}
-
-.traffic i:nth-child(1) {
-  background: #ff5f57;
-}
-.traffic i:nth-child(2) {
-  background: #febc2e;
-}
-.traffic i:nth-child(3) {
-  background: #28c840;
-}
-
-.chrome-center {
+.brand {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -149,13 +122,8 @@ svg.icon {
   color: #c6c8bf;
 }
 
-.chrome-center .url {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--muted);
-  display: flex;
-  gap: 6px;
-  align-items: center;
+.brand b {
+  font-weight: 600;
 }
 
 .chrome-right {
@@ -2097,52 +2065,11 @@ kbd {
 
 .login-stage {
   min-height: 100%;
+  height: 100%;
   display: grid;
   place-items: center;
   padding: 24px;
-}
-
-@media (min-width: 1100px) {
-  .stage {
-    padding: 38px 40px;
-    background:
-      radial-gradient(ellipse 900px 650px at 18% -8%, rgba(118, 139, 74, 0.25), transparent 65%),
-      radial-gradient(ellipse 850px 700px at 95% 100%, rgba(57, 91, 105, 0.32), transparent 68%),
-      radial-gradient(ellipse 1000px 600px at 65% 0%, rgba(70, 78, 65, 0.28), transparent 70%),
-      linear-gradient(145deg, #171c18 0%, #0b0e10 48%, #101619 100%);
-  }
-
-  .stage:before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background-image: linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-    background-size: 40px 40px;
-    mask-image: radial-gradient(ellipse at center, black 20%, transparent 78%);
-    pointer-events: none;
-  }
-
-  .window {
-    border: 1px solid #414a4c;
-    border-radius: 13px;
-    box-shadow:
-      0 0 0 1px rgba(0, 0, 0, 0.5),
-      0 1px 0 rgba(255, 255, 255, 0.12) inset,
-      0 30px 80px rgba(0, 0, 0, 0.65),
-      0 8px 24px rgba(0, 0, 0, 0.4),
-      0 0 120px rgba(180, 210, 90, 0.055);
-  }
-
-  .traffic {
-    display: flex;
-  }
-
-  .chrome-center {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-  }
+  background: var(--ink);
 }
 
 @media (max-width: 1099px) {
@@ -2202,7 +2129,6 @@ kbd {
 }
 
 @media (max-width: 720px) {
-  .chrome-right,
   .liveitem:not(.livecount) {
     display: none;
   }
