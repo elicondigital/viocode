@@ -4,8 +4,11 @@ import { delimiter, join } from "node:path";
 import { spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import {
+  claudeAutoModeUnavailable,
+  claudeUsedAutoMode,
   createClaudeStreamParser,
   createSecretRedactor,
+  detectCliCapabilities,
   resolveStoredPermissionLevel,
   prepareCliJob,
   redactSecretValues,
@@ -79,68 +82,83 @@ export function createCliAdapter(
           resolve(result);
         };
         const prompt = composeCliPrompt(input);
-        const prepared = prepareCliJob({
-          command: spec.command,
-          prompt,
-          serverEnv: input.env,
-          localMax: localPermissionMax(),
-          cardId: input.cardId,
-          roomKind: input.roomKind ?? (input.cardId ? "card" : "channel"),
-          cwd: input.cwd,
-          toolsRoot: join(tmpdir(), "viocode-cli-tools"),
-        });
-        const child = spawn(spec.command, prepared.args, {
-          cwd: input.cwd,
-          env: prepared.env,
-          stdio: ["ignore", "pipe", "pipe"],
-          signal: input.signal,
-        });
-        const stdoutRedactor = createSecretRedactor(prepared.secrets);
-        const stderrRedactor = createSecretRedactor(prepared.secrets);
-        const streamParser = spec.command === "claude" ? createClaudeStreamParser() : null;
-        let stdout = "";
-        let stderr = "";
-        const emitStdout = (text: string) => {
-          stdout += text;
-          if (!streamParser) {
-            sink.emit({ type: "token", text });
-            return;
-          }
-          const progress = streamParser.push(text);
-          if (!streamParser.streamed()) {
-            if (!text.trimStart().startsWith("{")) sink.emit({ type: "token", text });
-            return;
-          }
-          for (const item of progress) {
-            sink.emit({ type: "status", status: "running", text: item.text });
-          }
+        const capabilities = detectCliCapabilities(spec.command);
+        const runOnce = (permissionModeAuto: boolean) => {
+          const prepared = prepareCliJob({
+            command: spec.command,
+            prompt,
+            serverEnv: input.env,
+            localMax: localPermissionMax(),
+            cardId: input.cardId,
+            roomKind: input.roomKind ?? (input.cardId ? "card" : "channel"),
+            cwd: input.cwd,
+            toolsRoot: join(tmpdir(), "viocode-cli-tools"),
+            capabilities: { ...capabilities, permissionModeAuto },
+          });
+          const child = spawn(spec.command, prepared.args, {
+            cwd: input.cwd,
+            env: prepared.env,
+            stdio: ["ignore", "pipe", "pipe"],
+            signal: input.signal,
+          });
+          const stdoutRedactor = createSecretRedactor(prepared.secrets);
+          const stderrRedactor = createSecretRedactor(prepared.secrets);
+          const streamParser = spec.command === "claude" ? createClaudeStreamParser() : null;
+          let stdout = "";
+          let stderr = "";
+          const emitStdout = (text: string) => {
+            stdout += text;
+            if (!streamParser) {
+              sink.emit({ type: "token", text });
+              return;
+            }
+            const progress = streamParser.push(text);
+            if (!streamParser.streamed()) {
+              if (!text.trimStart().startsWith("{")) sink.emit({ type: "token", text });
+              return;
+            }
+            for (const item of progress) {
+              sink.emit({ type: "status", status: "running", text: item.text });
+            }
+          };
+          child.stdout.on("data", (chunk: Buffer) => {
+            const text = stdoutRedactor.push(chunk.toString());
+            if (!text) return;
+            emitStdout(text);
+          });
+          child.stderr.on("data", (chunk: Buffer) => {
+            const text = stderrRedactor.push(chunk.toString());
+            if (!text) return;
+            stderr += text;
+          });
+          child.on("error", (error) => {
+            sink.emit({ type: "error", message: error.message });
+            finish({ status: "failed", output: error.message });
+          });
+          child.on("close", (code) => {
+            const stdoutTail = stdoutRedactor.flush();
+            const stderrTail = stderrRedactor.flush();
+            if (stdoutTail) emitStdout(stdoutTail);
+            if (stderrTail) stderr += stderrTail;
+            stdout = redactSecretValues(stdout, prepared.secrets);
+            stderr = redactSecretValues(stderr, prepared.secrets);
+            const parsed = streamParser?.finish(stdout);
+            const output = parsed?.streamed ? redactSecretValues(parsed.output, prepared.secrets) : stdout;
+            const combined = `${stderr}\n${output}`;
+            if (
+              permissionModeAuto &&
+              spec.command === "claude" &&
+              claudeUsedAutoMode(prepared.args) &&
+              claudeAutoModeUnavailable(combined)
+            ) {
+              runOnce(false);
+              return;
+            }
+            if (code === 0 && !parsed?.isError) finish({ status: "succeeded", output });
+            else finish({ status: "failed", output: (stderr || output || `${spec.command} exited ${code ?? "unknown"}`).trim() });
+          });
         };
-        child.stdout.on("data", (chunk: Buffer) => {
-          const text = stdoutRedactor.push(chunk.toString());
-          if (!text) return;
-          emitStdout(text);
-        });
-        child.stderr.on("data", (chunk: Buffer) => {
-          const text = stderrRedactor.push(chunk.toString());
-          if (!text) return;
-          stderr += text;
-        });
-        child.on("error", (error) => {
-          sink.emit({ type: "error", message: error.message });
-          finish({ status: "failed", output: error.message });
-        });
-        child.on("close", (code) => {
-          const stdoutTail = stdoutRedactor.flush();
-          const stderrTail = stderrRedactor.flush();
-          if (stdoutTail) emitStdout(stdoutTail);
-          if (stderrTail) stderr += stderrTail;
-          stdout = redactSecretValues(stdout, prepared.secrets);
-          stderr = redactSecretValues(stderr, prepared.secrets);
-          const parsed = streamParser?.finish(stdout);
-          const output = parsed?.streamed ? redactSecretValues(parsed.output, prepared.secrets) : stdout;
-          if (code === 0 && !parsed?.isError) finish({ status: "succeeded", output });
-          else finish({ status: "failed", output: (stderr || output || `${spec.command} exited ${code ?? "unknown"}`).trim() });
-        });
+        runOnce(capabilities.permissionModeAuto);
       });
     },
   };

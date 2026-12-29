@@ -59,12 +59,16 @@ describe("CLI permission policy", () => {
     const claude = buildCliArgs("claude", "review this", { level: "read", capabilities: caps });
     expect(claude).toContain("--permission-mode");
     expect(claude).toContain("dontAsk");
-    expect(claude.join(" ")).toContain("Bash");
-    expect(claude.join(" ")).toContain("sandbox");
+    expect(claude.join(" ")).toContain("Bash(cat *)");
+    expect(claude.join(" ")).toContain("Bash(grep *)");
+    expect(claude.join(" ")).not.toMatch(/allowedTools [^ ]*Bash,/);
+    expect(claude.join(" ")).not.toContain("auto");
     expect(claude.join(" ")).toContain("WebSearch");
     expect(claude.join(" ")).toContain("WebFetch");
     expect(claude.join(" ")).toContain("Read");
     expect(claude.join(" ")).not.toContain("$GITHUB_TOKEN");
+    if (caps.sandboxAvailable) expect(claude.join(" ")).toContain("sandbox");
+    else expect(claude.join(" ")).not.toContain("sandbox");
     expect(claude).not.toContain("--bare");
     expect(claude).not.toContain("--restricted");
     expect(claude).not.toContain("bypassPermissions");
@@ -87,7 +91,8 @@ describe("CLI permission policy", () => {
       capabilities: { ...caps, permissionModeAuto: true },
     });
     expect(broad).toContain("auto");
-    expect(broad.join(" ")).toContain("Bash,Read,Edit,Write");
+    expect(broad.join(" ")).toContain("Read,Edit,Write");
+    expect(broad.join(" ")).not.toContain("Bash,Read,Edit,Write");
     expect(broad.join(" ")).toContain("blockReadsOutsideWorkingDirectories\":false");
     expect(broad.join(" ")).not.toContain("bypassPermissions");
     expect(broad).not.toContain("--bare");
@@ -96,13 +101,14 @@ describe("CLI permission policy", () => {
     expect(broadFallback).toContain("dontAsk");
     expect(broadFallback.join(" ")).toContain("Bash,Read,Edit,Write");
 
-    const chatAuto = buildCliArgs("claude", "review this", {
+    const chatSandbox = buildCliArgs("claude", "review this", {
       level: "read",
-      capabilities: { ...caps, permissionModeAuto: true },
+      capabilities: { ...caps, sandboxAvailable: true },
     });
-    expect(chatAuto).toContain("auto");
-    expect(chatAuto.join(" ")).toContain("Edit");
-    expect(chatAuto.join(" ")).toContain("sandbox");
+    expect(chatSandbox).toContain("dontAsk");
+    expect(chatSandbox).not.toContain("auto");
+    expect(chatSandbox.join(" ")).toContain("sandbox");
+    expect(chatSandbox.join(" ")).toContain("Bash(cat *)");
 
     const full = buildCliArgs("codex", "fix it", { level: "full", capabilities: caps });
     expect(full).toContain("danger-full-access");
@@ -249,9 +255,9 @@ describe("pre-approved GitHub helper", () => {
     expect(prepared.env.NODE_OPTIONS).toBeUndefined();
     expect(prepared.env.GIT_ASKPASS).toBeUndefined();
     expect(prepared.env.GIT_CONFIG_KEY_0).toBe("credential.https://github.com.helper");
-    expect(prepared.env.GITHUB_TOKEN).toBeUndefined();
-    expect(prepared.env.GH_TOKEN).toBeUndefined();
-    expect(prepared.env.VIOCODE_JOB_SECRETS).toBeTruthy();
+    expect(prepared.env.GITHUB_TOKEN).toBe("ghp_job_secret_value");
+    expect(prepared.env.GH_TOKEN).toBe("ghp_job_secret_value");
+    expect(prepared.env.VIOCODE_JOB_SECRETS).toBeUndefined();
     expect(prepared.env.GIT_CONFIG_VALUE_1 === "disabled://viocode-approval-required" || Object.values(prepared.env).includes("disabled://viocode-approval-required")).toBe(true);
     expect(prepared.secrets).toEqual(["ghp_job_secret_value"]);
     expect(prepared.prompt).toContain("GITHUB_TOKEN");
@@ -259,25 +265,20 @@ describe("pre-approved GitHub helper", () => {
     expect(prepared.args.join(" ")).not.toContain("ghp_job_secret_value");
   });
 
-  it("lets the GitHub helper read a held token after the agent shell loses it", async () => {
-    const toolsRoot = await mkdtemp(path.join(tmpdir(), "viocode-held-"));
+  it("keeps the process-scoped push block on agent jobs", async () => {
+    const toolsRoot = await mkdtemp(path.join(tmpdir(), "viocode-push-block-"));
     tempDirs.push(toolsRoot);
     const prepared = prepareCliJob({
       command: "claude",
-      prompt: "Who am I on GitHub?",
-      serverEnv: { GITHUB_TOKEN: "ghp_held_secret_value" },
+      prompt: "status",
       localMax: "full",
-      roomKind: "dm",
+      cardId: "crd_1",
+      roomKind: "card",
       toolsRoot,
       baseEnv: { PATH: "/usr/bin" },
       capabilities: caps,
     });
-    const envCheck = await runHelper(path.join(prepared.toolsDir, "viocode-github"), ["env"], {
-      VIOCODE_JOB_SECRETS: prepared.env.VIOCODE_JOB_SECRETS ?? "",
-    });
-    expect(envCheck.status).toBe(0);
-    expect(envCheck.stdout).toContain("GITHUB_TOKEN=set");
-    expect(envCheck.stdout).not.toContain("ghp_held_secret_value");
+    expect(Object.values(prepared.env)).toContain("disabled://viocode-approval-required");
   });
 });
 

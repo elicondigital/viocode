@@ -216,7 +216,7 @@ export function appendGitConfigEntries(env: NodeJS.ProcessEnv, extra: Array<[str
 export function applyHostScopedGitCredentials(
   env: NodeJS.ProcessEnv,
   toolsDir: string,
-  options: { resetInherited?: boolean; hostsFromSecretsFile?: boolean } = {},
+  options: { resetInherited?: boolean } = {},
 ): void {
   const helper = `!${path.join(toolsDir, "viocode-git-credential")}`;
   const entries: Array<[string, string]> = [];
@@ -228,11 +228,10 @@ export function applyHostScopedGitCredentials(
     if (options.resetInherited) entries.push([key, ""]);
     entries.push([key, helper]);
   };
-  const secretsFile = Boolean(options.hostsFromSecretsFile && env.VIOCODE_JOB_SECRETS);
-  if (env.GITHUB_TOKEN || env.GH_TOKEN || secretsFile) add("github.com");
-  if (env.BITBUCKET_TOKEN || secretsFile) add("bitbucket.org");
+  if (env.GITHUB_TOKEN || env.GH_TOKEN) add("github.com");
+  if (env.BITBUCKET_TOKEN) add("bitbucket.org");
   const serverHost = bitbucketServerHost(env.BITBUCKET_SERVER_BASE_URL);
-  if ((env.BITBUCKET_SERVER_TOKEN || secretsFile) && serverHost) add(serverHost);
+  if (env.BITBUCKET_SERVER_TOKEN && serverHost) add(serverHost);
   if (entries.length === 0) {
     if (!env.GIT_CONFIG_COUNT) delete env.GIT_CONFIG_COUNT;
     return;

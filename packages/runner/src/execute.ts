@@ -8,6 +8,9 @@ import {
   createSecretRedactor,
   evaluatePath,
   loadGuardrailFile,
+  claudeAutoModeUnavailable,
+  claudeUsedAutoMode,
+  detectCliCapabilities,
   prepareCliJob,
   redactSecretValues,
   sanitizeServerEnv,
@@ -173,7 +176,8 @@ async function runCommand(
   if (!(await commandOnPath(spec.command))) {
     throw new Error(`${spec.label} is not on PATH (looked for ${spec.command}).`);
   }
-  const prepared = prepareCliJob({
+  const capabilities = detectCliCapabilities(spec.command);
+  const jobOptions = {
     command: spec.command,
     prompt,
     serverEnv: job.env,
@@ -184,8 +188,18 @@ async function runCommand(
     cwd,
     scratchRoot: runtime.scratchRoot,
     toolsRoot: runtime.dataDir,
-  });
-  return spawnCli(spec.command, prepared.args, cwd, prepared.env, prepared.secrets, job.jobId, send);
+    capabilities,
+  };
+  const prepared = prepareCliJob(jobOptions);
+  const first = await spawnCli(spec.command, prepared.args, cwd, prepared.env, prepared.secrets, job.jobId, send);
+  if (spec.command === "claude" && claudeUsedAutoMode(prepared.args) && claudeAutoModeUnavailable(first.text)) {
+    const fallback = prepareCliJob({
+      ...jobOptions,
+      capabilities: { ...capabilities, permissionModeAuto: false },
+    });
+    return spawnCli(spec.command, fallback.args, cwd, fallback.env, fallback.secrets, job.jobId, send);
+  }
+  return first;
 }
 
 async function runMock(

@@ -215,7 +215,7 @@ describe("runner execute path safety", () => {
         expect(complete.output).toContain(`path0:${path.join(runtime.dataDir, "cli-tools")}`);
         expect(complete.output).toContain("node_options:");
         expect(complete.output).not.toContain("--require ./evil.js");
-        expect(complete.output).not.toContain("token:");
+        expect(complete.output).toContain("token:***");
         expect(complete.output).not.toContain("ghp_execute_secret_value");
       }
     } finally {

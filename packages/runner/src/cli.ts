@@ -20,6 +20,7 @@ import {
   defaultInstallDir,
   installedRunnerPath,
   installDirFromRunner,
+  restartInstalledRunnerService,
   RUNNER_UPDATE_RESTART_EXIT,
 } from "./update.js";
 
@@ -144,10 +145,14 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const installDir = installDirFromRunner(runnerPath);
     const server = stored.server ?? process.env.VIOCODE_CONTROL_PLANE_URL ?? "http://127.0.0.1:8787";
     try {
-      const result = await applyRunnerUpdate({ server, installDir });
+      const result = await applyRunnerUpdate({ server, installDir, allowRejected: true });
       console.log(result.message);
       if (result.updated) {
-        console.log("Restart the background runner so the new bundle starts. The installed service does this after an automatic update.");
+        if (restartInstalledRunnerService()) {
+          console.log("Restarted the background runner onto the new build.");
+        } else {
+          console.log("Restart the background runner so the new bundle starts.");
+        }
         console.log(`If the new runner fails to start, restore ${path.join(installDir, "viocode-runner.mjs.prev")}.`);
       }
       if (!parsed.enable && !autoUpdateFromConfig(loadRunnerConfig(configDir))) {
@@ -231,6 +236,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         onUpdated: () => {
           connection.close();
           resolve(RUNNER_UPDATE_RESTART_EXIT);
+          process.exit(RUNNER_UPDATE_RESTART_EXIT);
         },
       });
       const shutdown = () => {

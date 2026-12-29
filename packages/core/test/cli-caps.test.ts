@@ -2,7 +2,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { clearCliCapabilityCache, detectCliCapabilities } from "../src/cli-caps.js";
+import { clearCliCapabilityCache, detectClaudeSandboxAvailable, detectCliCapabilities } from "../src/cli-caps.js";
 import { buildCliArgs } from "../src/permissions.js";
 
 const tempDirs: string[] = [];
@@ -62,9 +62,17 @@ process.stdout.write("--permission-mode --permission-prompts --allowedTools --di
       streamJson: false,
       verbose: false,
       permissionModeAuto: false,
+      sandboxAvailable: detectClaudeSandboxAvailable(`${bin}${path.delimiter}${path.dirname(process.execPath)}`),
       codexAskForApproval: false,
       skipGitRepoCheck: false,
     });
+  });
+
+  it("detects auto only from the --permission-mode choices", async () => {
+    const { permissionModeChoicesIncludeAuto } = await import("../src/cli-caps.js");
+    expect(permissionModeChoicesIncludeAuto('--permission-mode <mode>  choices: "default", "acceptEdits", "auto", "dontAsk"')).toBe(true);
+    expect(permissionModeChoicesIncludeAuto("--permission-mode --allowedTools\nAutomatically runs tools")).toBe(false);
+    expect(permissionModeChoicesIncludeAuto("auto mode is mentioned without the flag")).toBe(false);
   });
 
   it("falls back when help cannot be read and does not cache that failure", async () => {

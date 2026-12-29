@@ -9,6 +9,7 @@ import {
   installedRunnerPath,
   installDirFromRunner,
   maybeAutoUpdate,
+  RUNNER_UPDATE_INTERVAL_MS,
 } from "./update.js";
 import { detectClis } from "./detect.js";
 import { discoverGitRepos } from "./discover.js";
@@ -69,6 +70,8 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
   let heartbeat: NodeJS.Timeout | null = null;
   let attempt = 0;
   let reconnectTimer: NodeJS.Timeout | null = null;
+  let updateTimer: NodeJS.Timeout | null = null;
+  let updateInFlight = false;
 
   const send = (message: RunnerClientMessage) => {
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -104,14 +107,20 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
   };
 
   const maybeUpdate = () => {
+    if (updateInFlight) return;
+    updateInFlight = true;
     void maybeAutoUpdate({
       server: options.server,
       configDir: options.configDir,
-      activeJobs: runtime.activeJobs,
+      activeJobs: () => runtime.activeJobs,
       log,
-    }).then((result) => {
-      if (result === "updated") options.onUpdated?.();
-    });
+    })
+      .then((result) => {
+        if (result === "updated" && runtime.activeJobs === 0) options.onUpdated?.();
+      })
+      .finally(() => {
+        updateInFlight = false;
+      });
   };
 
   const connect = () => {
@@ -128,9 +137,11 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
       heartbeat = setInterval(() => {
         if (refreshAllowlist()) announce();
         else send({ type: "runner:heartbeat", runnerId });
-        maybeUpdate();
       }, heartbeatMs);
       heartbeat.unref?.();
+      if (updateTimer) clearInterval(updateTimer);
+      updateTimer = setInterval(() => maybeUpdate(), options.heartbeatMs ? Math.max(options.heartbeatMs, RUNNER_UPDATE_INTERVAL_MS) : RUNNER_UPDATE_INTERVAL_MS);
+      updateTimer.unref?.();
     });
     socket.on("message", (data) => {
       refreshAllowlist();
@@ -139,6 +150,8 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     socket.on("close", (code, reason) => {
       if (heartbeat) clearInterval(heartbeat);
       heartbeat = null;
+      if (updateTimer) clearInterval(updateTimer);
+      updateTimer = null;
       socket = null;
       if (closed) return;
       const detail = reason.toString() || `code ${code}`;
@@ -167,6 +180,7 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     close: () => {
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
+      if (updateTimer) clearInterval(updateTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
     },

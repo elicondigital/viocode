@@ -17,10 +17,12 @@ import { autoUpdateFromConfig, defaultRunnerConfigDir, loadRunnerConfig } from "
 import { defaultRunnerDataDir } from "./scratch.js";
 
 export const RUNNER_UPDATE_RESTART_EXIT = 75;
+export const RUNNER_UPDATE_INTERVAL_MS = 30 * 60 * 1000;
 
 export interface RunnerManifest {
   version: string;
   sha256: string;
+  mjsSha256: string;
   protocolVersion: number;
 }
 
@@ -34,20 +36,8 @@ export function installDirFromRunner(runnerPath: string): string {
   return path.dirname(runnerPath);
 }
 
-export function compareVersions(left: string, right: string): number {
-  const parse = (value: string) =>
-    value
-      .trim()
-      .split(".")
-      .map((part) => Number.parseInt(part.replace(/[^0-9].*$/, ""), 10) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    const delta = (a[index] ?? 0) - (b[index] ?? 0);
-    if (delta !== 0) return delta;
-  }
-  return 0;
+export function hashFile(file: string): string {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
 export function currentRunnerVersion(installDir?: string | null): string {
@@ -62,6 +52,25 @@ export function currentRunnerVersion(installDir?: string | null): string {
   return RUNNER_VERSION;
 }
 
+export function currentRunnerHash(installDir: string): string | null {
+  const file = path.join(installDir, "viocode-runner.mjs");
+  if (!existsSync(file)) return null;
+  return hashFile(file);
+}
+
+export function rejectedBuildHash(installDir: string): string | null {
+  try {
+    const stored = readFileSync(path.join(installDir, "update-rejected"), "utf8").trim().toLowerCase();
+    return stored || null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberRejectedBuild(installDir: string, hash: string): void {
+  writeFileSync(path.join(installDir, "update-rejected"), `${hash.toLowerCase()}\n`);
+}
+
 export async function fetchRunnerManifest(server: string, fetchImpl: typeof fetch = fetch): Promise<RunnerManifest> {
   const origin = server.replace(/\/$/, "").replace(/^ws/, "http");
   const response = await fetchImpl(`${origin}/runner/manifest.json`, { headers: { accept: "application/json" } });
@@ -71,6 +80,7 @@ export async function fetchRunnerManifest(server: string, fetchImpl: typeof fetc
   return {
     version: parsed.version,
     sha256: parsed.sha256.toLowerCase(),
+    mjsSha256: (parsed.mjsSha256 ?? "").toLowerCase(),
     protocolVersion: typeof parsed.protocolVersion === "number" ? parsed.protocolVersion : 0,
   };
 }
@@ -92,7 +102,7 @@ export async function downloadAndVerifyBundle(options: {
   writeFileSync(options.destFile, body);
 }
 
-export function extractRunnerBundle(archive: string, destDir: string): { runner: string; version: string } {
+export function extractRunnerBundle(archive: string, destDir: string): { runner: string; version: string; hash: string } {
   mkdirSync(destDir, { recursive: true });
   const listed = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
   if (listed.status !== 0) throw new Error("The runner bundle is not a valid archive.");
@@ -107,7 +117,7 @@ export function extractRunnerBundle(archive: string, destDir: string): { runner:
   } catch {
     // Older bundles may omit VERSION.
   }
-  return { runner, version };
+  return { runner, version, hash: hashFile(runner) };
 }
 
 export function swapRunnerBundle(options: {
@@ -129,6 +139,7 @@ export function rollbackRunnerBundle(installDir: string): boolean {
   const current = path.join(installDir, "viocode-runner.mjs");
   const previous = path.join(installDir, "viocode-runner.mjs.prev");
   if (!existsSync(previous)) return false;
+  if (existsSync(current)) rememberRejectedBuild(installDir, hashFile(current));
   copyFileSync(previous, current);
   rmSync(path.join(installDir, "update-pending"), { force: true });
   return true;
@@ -146,11 +157,27 @@ export async function applyRunnerUpdate(options: {
   server: string;
   installDir: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ updated: boolean; version: string; message: string }> {
+  activeJobs?: () => number;
+  allowRejected?: boolean;
+}): Promise<{ updated: boolean; version: string; hash: string | null; message: string }> {
   const manifest = await fetchRunnerManifest(options.server, options.fetchImpl);
-  const current = currentRunnerVersion(options.installDir);
-  if (compareVersions(manifest.version, current) <= 0) {
-    return { updated: false, version: current, message: `viocode-runner ${current} is already current.` };
+  const currentHash = currentRunnerHash(options.installDir);
+  const currentVersion = currentRunnerVersion(options.installDir);
+  if (manifest.mjsSha256 && currentHash === manifest.mjsSha256) {
+    return {
+      updated: false,
+      version: currentVersion,
+      hash: currentHash,
+      message: `viocode-runner ${currentVersion} is already current.`,
+    };
+  }
+  if (!options.allowRejected && manifest.mjsSha256 && rejectedBuildHash(options.installDir) === manifest.mjsSha256) {
+    return {
+      updated: false,
+      version: currentVersion,
+      hash: currentHash,
+      message: "Skipping a runner build that failed to start after the last update.",
+    };
   }
   const temp = mkdtempSync(path.join(tmpdir(), "viocode-runner-update-"));
   try {
@@ -162,6 +189,33 @@ export async function applyRunnerUpdate(options: {
       fetchImpl: options.fetchImpl,
     });
     const extracted = extractRunnerBundle(archive, path.join(temp, "extract"));
+    if (manifest.mjsSha256 && extracted.hash !== manifest.mjsSha256) {
+      throw new Error("The extracted runner bundle did not match the published runner hash.");
+    }
+    if (currentHash && extracted.hash === currentHash) {
+      return {
+        updated: false,
+        version: currentVersion,
+        hash: currentHash,
+        message: `viocode-runner ${currentVersion} is already current.`,
+      };
+    }
+    if (!options.allowRejected && rejectedBuildHash(options.installDir) === extracted.hash) {
+      return {
+        updated: false,
+        version: currentVersion,
+        hash: currentHash,
+        message: "Skipping a runner build that failed to start after the last update.",
+      };
+    }
+    if ((options.activeJobs?.() ?? 0) > 0) {
+      return {
+        updated: false,
+        version: currentVersion,
+        hash: currentHash,
+        message: "A job started while the update was downloading. The runner will retry when idle.",
+      };
+    }
     swapRunnerBundle({
       installDir: options.installDir,
       nextRunner: extracted.runner,
@@ -170,7 +224,8 @@ export async function applyRunnerUpdate(options: {
     return {
       updated: true,
       version: extracted.version || manifest.version,
-      message: `Updated viocode-runner from ${current} to ${extracted.version || manifest.version}.`,
+      hash: extracted.hash,
+      message: `Updated viocode-runner from ${currentVersion} to ${extracted.version || manifest.version}.`,
     };
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -180,7 +235,7 @@ export async function applyRunnerUpdate(options: {
 export async function maybeAutoUpdate(options: {
   server: string;
   configDir?: string;
-  activeJobs: number;
+  activeJobs: number | (() => number);
   log?: (line: string) => void;
   fetchImpl?: typeof fetch;
 }): Promise<"idle" | "updated" | "skipped"> {
@@ -189,21 +244,44 @@ export async function maybeAutoUpdate(options: {
   const configDir = options.configDir ?? defaultRunnerConfigDir();
   const stored = loadRunnerConfig(configDir);
   if (!autoUpdateFromConfig(stored)) return "skipped";
-  if (options.activeJobs > 0) return "idle";
+  const jobs = typeof options.activeJobs === "function" ? options.activeJobs() : options.activeJobs;
+  if (jobs > 0) return "idle";
   const installDir = installDirFromRunner(runnerPath);
   try {
     const result = await applyRunnerUpdate({
       server: options.server || stored.server || "",
       installDir,
       fetchImpl: options.fetchImpl,
+      activeJobs: typeof options.activeJobs === "function" ? options.activeJobs : () => options.activeJobs as number,
     });
-    if (!result.updated) return "skipped";
+    if (!result.updated) {
+      if (result.message.includes("job started")) return "idle";
+      return "skipped";
+    }
+    const remaining = typeof options.activeJobs === "function" ? options.activeJobs() : options.activeJobs;
+    if (remaining > 0) {
+      rollbackRunnerBundle(installDir);
+      rmSync(path.join(installDir, "update-rejected"), { force: true });
+      return "idle";
+    }
     options.log?.(result.message);
     return "updated";
   } catch (error) {
     options.log?.(error instanceof Error ? error.message : "Runner update failed.");
     return "skipped";
   }
+}
+
+export function restartInstalledRunnerService(): boolean {
+  if (process.env.VIOCODE_RUNNER_SKIP_SERVICE === "1") return false;
+  if (process.platform === "darwin") {
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid == null) return false;
+    const kicked = spawnSync("launchctl", ["kickstart", "-k", `gui/${uid}/io.viocode.runner`], { encoding: "utf8" });
+    return kicked.status === 0;
+  }
+  const restarted = spawnSync("systemctl", ["--user", "restart", "viocode-runner.service"], { encoding: "utf8" });
+  return restarted.status === 0;
 }
 
 export function defaultInstallDir(): string {

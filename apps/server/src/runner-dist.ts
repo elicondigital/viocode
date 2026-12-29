@@ -46,7 +46,12 @@ export function ensureRunnerBundle(repoRoot: string): string | null {
   return existsSync(archive) ? archive : null;
 }
 
-export function runnerBundleManifest(repoRoot: string): { version: string; sha256: string; protocolVersion: number } | null {
+export function runnerBundleManifest(repoRoot: string): {
+  version: string;
+  sha256: string;
+  mjsSha256: string;
+  protocolVersion: number;
+} | null {
   const archive = ensureRunnerBundle(repoRoot);
   if (!archive) return null;
   const body = readFileSync(archive);
@@ -56,9 +61,12 @@ export function runnerBundleManifest(repoRoot: string): { version: string; sha25
     const stored = readFileSync(versionFile, "utf8").trim();
     if (stored) version = stored;
   }
+  const runnerFile = path.join(runnerBundleDir(repoRoot), "viocode-runner.mjs");
+  if (!existsSync(runnerFile)) return null;
   return {
     version,
     sha256: createHash("sha256").update(body).digest("hex"),
+    mjsSha256: createHash("sha256").update(readFileSync(runnerFile)).digest("hex"),
     protocolVersion: RUNNER_PROTOCOL_VERSION,
   };
 }

@@ -263,7 +263,7 @@ export function createSecretRedactor(secrets: string[]): {
 
 export function envNamesForPrompt(env: Record<string, string>): string[] {
   return Object.keys(env)
-    .filter((key) => !isBlockedServerEnvKey(key) && !isSecretEnvKey(key))
+    .filter((key) => !isBlockedServerEnvKey(key))
     .sort((left, right) => left.localeCompare(right));
 }
 
@@ -282,13 +282,12 @@ export function permissionPromptSection(options: {
     `- Effective permission level: ${options.level}. ${describePermissionLevel(options.level)}`,
     `- Available environment variable names: ${names}. Values are not listed here.`,
     "- Do not print secret values. Do not run printenv, env, or echo on token variables. Do not put tokens on a command line, including $GITHUB_TOKEN or ${GITHUB_TOKEN}.",
-    "- Git host tokens are held by the Viocode helpers, not by this shell. Use the helpers below instead of reading token environment variables.",
     "- Claude Code denies commands whose arguments contain unchecked variable expansions. Use the helpers below instead.",
     "- To see whether GitHub credentials are present, run: viocode-github env",
     "- GitHub reads: viocode-github whoami ; viocode-github repos ; viocode-github search-repos QUERY ; viocode-github repo owner/name",
     "- More GitHub reads: viocode-github file owner/name path ; viocode-github dir owner/name [path] ; viocode-github branches owner/name ; viocode-github issues owner/name ; viocode-github issue owner/name NUMBER ; viocode-github prs owner/name ; viocode-github pr owner/name NUMBER ; viocode-github api /repos/owner/name",
     "- Bitbucket reads, when a Bitbucket token is present: viocode-bitbucket env ; viocode-bitbucket whoami ; viocode-bitbucket repos ; viocode-bitbucket repo workspace/slug",
-    "- Prefer viocode-github over gh. gh is not given the job token.",
+    "- gh reads GITHUB_TOKEN from the environment. Prefer viocode-github. If you use gh, run gh auth status, gh repo view, or gh repo list with no token argument.",
     "- Git over HTTPS uses a host-scoped credential helper for github.com and the Bitbucket host. Do not write tokens into remotes, credential stores, or files.",
     "- Do not run git push, gh pr create, or otherwise open a pull request. When the work is ready, tell the user to review the diff on the card and approve the push there. Viocode pushes the card branch and opens the pull request only after that approval.",
   ];
@@ -308,6 +307,7 @@ export function permissionPromptSection(options: {
 const WORKSPACE_FILE_TOOLS = ["Read(./**)", "Read(./*)", "Edit(./**)", "Edit(./*)", "Write(./**)", "Write(./*)", "Glob", "Grep"];
 const CHAT_FILE_TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch"];
 const FULL_TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,Task,Agent,NotebookEdit";
+const FULL_FILE_TOOLS = "Read,Edit,Write,Glob,Grep,WebSearch,WebFetch,Task,Agent,NotebookEdit";
 const SENSITIVE_PATH_DENIES = [
   "Read(~/.ssh/**)",
   "Edit(~/.ssh/**)",
@@ -384,11 +384,8 @@ const CHAT_BASH = [
 ];
 
 export function claudeAllowedTools(level: PermissionLevel, capabilities?: CliCapabilities): string {
-  if (level === "read") {
-    if (capabilities?.permissionModeAuto || capabilities?.settings) return [...CHAT_FILE_TOOLS, "Bash"].join(",");
-    return [...CHAT_FILE_TOOLS, ...CHAT_BASH].join(",");
-  }
-  if (level === "full") return FULL_TOOLS;
+  if (level === "read") return [...CHAT_FILE_TOOLS, ...CHAT_BASH].join(",");
+  if (level === "full") return capabilities?.permissionModeAuto ? FULL_FILE_TOOLS : FULL_TOOLS;
   return [...WORKSPACE_FILE_TOOLS, "WebSearch", "WebFetch", ...WORKSPACE_BASH].join(",");
 }
 
@@ -406,13 +403,12 @@ export function claudeDisallowedTools(level: PermissionLevel = "full"): string {
 }
 
 export function claudePermissionMode(level: PermissionLevel, capabilities?: CliCapabilities): string {
-  const auto = Boolean(capabilities?.permissionModeAuto);
-  if (level === "read") return auto ? "auto" : "dontAsk";
-  if (level === "full") return auto ? "auto" : "dontAsk";
+  if (level === "read") return "dontAsk";
+  if (level === "full") return capabilities?.permissionModeAuto ? "auto" : "dontAsk";
   return "acceptEdits";
 }
 
-export function claudeSettingsJson(level: PermissionLevel): string {
+export function claudeSettingsJson(level: PermissionLevel, capabilities?: CliCapabilities): string {
   if (level === "full") {
     return JSON.stringify({
       permissions: {
@@ -422,16 +418,19 @@ export function claudeSettingsJson(level: PermissionLevel): string {
     });
   }
   if (level === "read") {
-    return JSON.stringify({
-      sandbox: {
-        enabled: true,
-        autoAllowBashIfSandboxed: true,
-      },
+    const settings: Record<string, unknown> = {
       permissions: {
         blockReadsOutsideWorkingDirectories: true,
         blockWritesOutsideWorkingDirectories: true,
       },
-    });
+    };
+    if (capabilities?.sandboxAvailable) {
+      settings.sandbox = {
+        enabled: true,
+        autoAllowBashIfSandboxed: false,
+      };
+    }
+    return JSON.stringify(settings);
   }
   return JSON.stringify({
     permissions: {
@@ -457,7 +456,7 @@ export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): 
     args.push("--disallowedTools", claudeDisallowedTools(options.level));
   }
   if (caps.settings) {
-    args.push("--settings", claudeSettingsJson(options.level));
+    args.push("--settings", claudeSettingsJson(options.level, caps));
   }
   if (caps.streamJson) {
     args.push("--output-format", "stream-json");
@@ -500,15 +499,29 @@ export function opencodePermissionJson(level: PermissionLevel): string {
       websearch: "allow",
       edit: "deny",
       bash: {
-        "*": "allow",
-        "git push *": "deny",
-        "git push": "deny",
-        "gh pr create *": "deny",
-        "gh pr create": "deny",
-        "npm *": "deny",
-        "pnpm *": "deny",
-        "yarn *": "deny",
-        "docker *": "deny",
+        "*": "deny",
+        "viocode-github *": "allow",
+        "viocode-bitbucket *": "allow",
+        "gh auth status": "allow",
+        "gh repo view *": "allow",
+        "gh repo list *": "allow",
+        "git status *": "allow",
+        "git diff *": "allow",
+        "git log *": "allow",
+        "git show *": "allow",
+        "git rev-parse *": "allow",
+        "git branch *": "allow",
+        "ls *": "allow",
+        ls: "allow",
+        pwd: "allow",
+        "cat *": "allow",
+        "grep *": "allow",
+        "head *": "allow",
+        "tail *": "allow",
+        "wc *": "allow",
+        "cut *": "allow",
+        "cd *": "allow",
+        "find *": "allow",
       },
     });
   }
@@ -557,6 +570,17 @@ const PERMISSION_DENIAL_PATTERN =
 
 export function detectPermissionDenial(text: string): boolean {
   return PERMISSION_DENIAL_PATTERN.test(text);
+}
+
+export function claudeAutoModeUnavailable(text: string): boolean {
+  return /auto mode (isn'?t|is not) available|starting (the session )?in Manual|permission[- ]mode auto.{0,40}unavailable|auto mode is unavailable/i.test(
+    text,
+  );
+}
+
+export function claudeUsedAutoMode(args: string[]): boolean {
+  const index = args.indexOf("--permission-mode");
+  return index >= 0 && args[index + 1] === "auto";
 }
 
 export function permissionDenialHint(options: {

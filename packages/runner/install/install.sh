@@ -498,6 +498,7 @@ while true; do
   fi
   if [ -f "\$INSTALL_DIR/update-pending" ] && [ -f "\$INSTALL_DIR/viocode-runner.mjs.prev" ]; then
     printf '%s\n' "The updated runner failed to start; rolling back."
+    "\$NODE_BIN" -e 'const fs=require("fs"); const crypto=require("crypto"); const file=process.argv[1]; fs.writeFileSync(process.argv[2], crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")+"\\n");' "\$INSTALL_DIR/viocode-runner.mjs" "\$INSTALL_DIR/update-rejected"
     cp "\$INSTALL_DIR/viocode-runner.mjs.prev" "\$INSTALL_DIR/viocode-runner.mjs"
     rm -f "\$INSTALL_DIR/update-pending"
     continue
