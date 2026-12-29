@@ -357,6 +357,10 @@ describe("card review readiness", () => {
     );
     expect(ready.reviewReady).toBe(true);
     expect(ready.canApprove).toBe(true);
+    const board = await json<{ columns: Array<{ cards: Array<{ id: string; reviewReady?: boolean }> }> }>(
+      await created.app.request(`/api/projects/${project.id}/board?limit=20`),
+    );
+    expect(board.columns.flatMap((column) => column.cards).find((item) => item.id === card.id)?.reviewReady).toBe(true);
     const rejected = await created.app.request(`/api/cards/${card.id}/approval/reject`, {
       method: "POST",
       headers: { "content-type": "application/json" },

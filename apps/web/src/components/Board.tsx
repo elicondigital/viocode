@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type ActiveAgentRun,
@@ -12,6 +12,7 @@ import {
   type UserAccount,
   type WorkflowColumn,
 } from "../api";
+import { BOARD_PAGE_SIZE, boardQuery, loadedColumnLimits } from "../board-query";
 import { AgentAvatar } from "./AgentAvatar";
 import { Dots, Icon } from "./icons";
 
@@ -82,21 +83,40 @@ export function Board({
   const [filter, setFilter] = useState("");
   const [columns, setColumns] = useState<WorkflowColumn[]>([]);
   const [baseBranch, setBaseBranch] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState<string | null>(null);
+  const filterRef = useRef(filter);
+  const boardRef = useRef(board);
+  filterRef.current = filter;
+  boardRef.current = board;
 
-  async function load() {
+  async function load(options?: { preserveLoaded?: boolean }) {
     if (!project) {
       setBoard(null);
       setColumns([]);
       setError(null);
       return;
     }
-    setBoard(await api<BoardData>(`/api/projects/${project.id}/board`));
+    const current = boardRef.current;
+    const limits =
+      options?.preserveLoaded && current
+        ? loadedColumnLimits(current.columns)
+        : undefined;
+    const next = await api<BoardData>(
+      `/api/projects/${project.id}/board${boardQuery({
+        limit: BOARD_PAGE_SIZE,
+        q: filterRef.current,
+        limits,
+      })}`,
+    );
+    setBoard(next);
     setColumns(await api<WorkflowColumn[]>(`/api/projects/${project.id}/workflow`));
     setError(null);
   }
 
   useEffect(() => {
     setRepoRoot(project?.repoRoot ?? "");
+    setFilter("");
+    filterRef.current = "";
     void load().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load the board"));
     if (!project) {
       setBaseBranch(null);
@@ -109,8 +129,16 @@ export function Board({
 
   useEffect(() => {
     if (!project) return;
-    const timer = window.setInterval(() => {
+    const timer = window.setTimeout(() => {
       void load().catch(() => undefined);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [filter, project?.id]);
+
+  useEffect(() => {
+    if (!project) return;
+    const timer = window.setInterval(() => {
+      void load({ preserveLoaded: true }).catch(() => undefined);
     }, 2000);
     return () => window.clearInterval(timer);
   }, [project?.id]);
@@ -127,7 +155,7 @@ export function Board({
     if (!project) return;
     const next = title.trim();
     if (!next) return;
-    await api("/api/cards", {
+    const created = await api<Card>("/api/cards", {
       method: "POST",
       body: JSON.stringify({ projectId: project.id, title: next, spec: spec.trim(), plan: plan.trim(), status: cardStatus ?? undefined }),
     });
@@ -136,19 +164,64 @@ export function Board({
     setPlan("");
     setCardFormOpen(false);
     setCardStatus(null);
-    await load();
+    setBoard((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        columns: current.columns.map((column) => {
+          if (column.id !== created.status) {
+            return column;
+          }
+          const matches = !filter.trim() || `${created.title} ${created.body} ${created.spec} ${created.plan} ${created.externalKey ?? ""} ${created.branchName}`.toLowerCase().includes(filter.trim().toLowerCase());
+          if (!matches) return column;
+          return {
+            ...column,
+            cards: [created, ...column.cards.filter((card) => card.id !== created.id)].slice(0, Math.max(column.cards.length, BOARD_PAGE_SIZE)),
+            total: column.total + 1,
+            hasMore: column.total + 1 > Math.max(column.cards.length, BOARD_PAGE_SIZE) || column.hasMore,
+          };
+        }),
+      };
+    });
+  }
+
+  async function loadMore(columnId: string) {
+    if (!project || !board) return;
+    const column = board.columns.find((item) => item.id === columnId);
+    if (!column?.hasMore) return;
+    setLoadingMore(columnId);
+    try {
+      const next = await api<BoardData>(
+        `/api/projects/${project.id}/board${boardQuery({
+          limit: BOARD_PAGE_SIZE,
+          offset: column.cards.length,
+          status: columnId,
+          q: filter,
+        })}`,
+      );
+      const page = next.columns.find((item) => item.id === columnId);
+      if (!page) return;
+      setBoard((current) => {
+        if (!current) return current;
+        return {
+          ...current,
+          columns: current.columns.map((item) => {
+            if (item.id !== columnId) return { ...item, total: next.columns.find((column) => column.id === item.id)?.total ?? item.total };
+            const seen = new Set(item.cards.map((card) => card.id));
+            const cards = [...item.cards, ...page.cards.filter((card) => !seen.has(card.id))];
+            return { ...item, cards, total: page.total, hasMore: page.hasMore };
+          }),
+        };
+      });
+    } finally {
+      setLoadingMore(null);
+    }
   }
 
   const cards = useMemo(() => board?.columns.flatMap((column) => column.cards) ?? [], [board]);
+  const totalCards = useMemo(() => board?.columns.reduce((sum, column) => sum + (column.total ?? column.cards.length), 0) ?? 0, [board]);
   const featuredId = cards.find((card) => card.liveHandle)?.id ?? cards.find((card) => card.status === "in_progress")?.id ?? null;
-  const visibleColumns = (board?.columns ?? []).map((column) => ({
-    ...column,
-    cards: column.cards.filter((card) => {
-      const q = filter.trim().toLowerCase();
-      if (!q) return true;
-      return `${card.title} ${card.body} ${card.externalKey ?? ""} ${card.branchName}`.toLowerCase().includes(q);
-    }),
-  }));
+  const visibleColumns = board?.columns ?? [];
   const liveRuns = activeRuns.slice(0, 3);
   const projectGroup = project?.groupId ? groups.find((item) => item.id === project.groupId) : undefined;
 
@@ -423,7 +496,7 @@ export function Board({
               <div className="colhead">
                 <Icon name={accent.icon} style={{ color: accent.color }} />
                 <h2>{column.title}</h2>
-                <span className="colcount">{column.cards.length}</span>
+                <span className="colcount">{column.total ?? column.cards.length}</span>
                 <button
                   type="button"
                   className="plus"
@@ -441,6 +514,11 @@ export function Board({
                 {column.cards.map((card) => (
                   <BoardCard key={card.id} card={card} featured={card.id === featuredId} columnTitle={column.title} onOpen={() => onOpenCard(card)} />
                 ))}
+                {column.hasMore ? (
+                  <button type="button" className="btn load-more" disabled={loadingMore === column.id} onClick={() => void loadMore(column.id)}>
+                    {loadingMore === column.id ? "Loading" : "Load more"}
+                  </button>
+                ) : null}
               </div>
             </div>
           );
@@ -452,7 +530,7 @@ export function Board({
           Viocode
         </span>
         <span>
-          {cards.length} {cards.length === 1 ? "card" : "cards"}
+          {totalCards} {totalCards === 1 ? "card" : "cards"}
         </span>
         <span>
           <i className="dot" style={{ width: 5, height: 5 }} />

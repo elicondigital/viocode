@@ -11,6 +11,7 @@ import {
   type UserAccount,
 } from "../api";
 import { deleteBoardConfirmMessage } from "../board-actions";
+import { visibleSidebarCardRooms } from "../card-rooms";
 import { groupProjects, readCollapsedGroupIds, writeCollapsedGroupIds } from "../project-groups";
 import { AgentAvatar } from "./AgentAvatar";
 import { Icon } from "./icons";
@@ -338,7 +339,7 @@ export function Sidebar({
             <Icon name="plus" />
           </button>
         </div>
-        {cardRooms.slice(-6).reverse().map((room) => (
+        {visibleSidebarCardRooms(cardRooms, selection.type === "card" ? selection.cardId : null).map((room) => (
           <button
             key={room.id}
             type="button"

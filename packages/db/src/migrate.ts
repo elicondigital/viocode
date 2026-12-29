@@ -982,6 +982,7 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "010_project_groups") migrateProjectGroups(sqlite);
   else if (id === "011_approval_push_binding") bindApprovalPush(sqlite);
   else if (id === "012_agent_run_identity") bindAgentRunIdentity(sqlite);
+  else if (id === "013_last_activity") migrateLastActivity(sqlite);
   else bindCardReviewReady(sqlite);
 }
 
@@ -994,6 +995,42 @@ function bindAgentRunIdentity(sqlite: Database.Database): void {
   ensureColumn(sqlite, "agent_runs", "handle", "ALTER TABLE agent_runs ADD COLUMN handle TEXT");
   ensureColumn(sqlite, "agent_runs", "display_name", "ALTER TABLE agent_runs ADD COLUMN display_name TEXT");
   ensureColumn(sqlite, "agent_runs", "parent_message_id", "ALTER TABLE agent_runs ADD COLUMN parent_message_id TEXT");
+}
+
+function migrateLastActivity(sqlite: Database.Database): void {
+  ensureColumn(sqlite, "cards", "last_activity_at", "ALTER TABLE cards ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(sqlite, "rooms", "last_activity_at", "ALTER TABLE rooms ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0");
+  sqlite.exec(`
+    UPDATE cards
+    SET last_activity_at = MAX(
+      updated_at,
+      created_at,
+      COALESCE((SELECT MAX(created_at) FROM messages WHERE messages.room_id = cards.room_id), 0),
+      COALESCE((
+        SELECT MAX(COALESCE(finished_at, started_at, created_at))
+        FROM agent_runs
+        WHERE agent_runs.card_id = cards.id OR agent_runs.room_id = cards.room_id
+      ), 0)
+    );
+
+    UPDATE rooms
+    SET last_activity_at = MAX(
+      updated_at,
+      created_at,
+      COALESCE((SELECT MAX(created_at) FROM messages WHERE messages.room_id = rooms.id), 0),
+      COALESCE((
+        SELECT MAX(COALESCE(finished_at, started_at, created_at))
+        FROM agent_runs
+        WHERE agent_runs.room_id = rooms.id
+      ), 0),
+      COALESCE((SELECT last_activity_at FROM cards WHERE cards.id = rooms.card_id), 0)
+    );
+
+    CREATE INDEX IF NOT EXISTS cards_project_activity ON cards(project_id, last_activity_at);
+    CREATE INDEX IF NOT EXISTS cards_project_status_activity ON cards(project_id, status, last_activity_at);
+    CREATE INDEX IF NOT EXISTS rooms_project_kind_activity ON rooms(project_id, kind, last_activity_at);
+    CREATE INDEX IF NOT EXISTS agent_runs_card ON agent_runs(card_id);
+  `);
 }
 
 function bindCardReviewReady(sqlite: Database.Database): void {

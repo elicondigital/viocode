@@ -120,10 +120,13 @@ export const cards = pgTable(
     reviewReady: boolean("review_ready").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true, mode: "date" }).notNull(),
   },
   (table) => [
     index("cards_project_status").on(table.projectId, table.status),
     index("cards_project_external").on(table.projectId, table.externalKey),
+    index("cards_project_activity").on(table.projectId, table.lastActivityAt),
+    index("cards_project_status_activity").on(table.projectId, table.status, table.lastActivityAt),
   ],
 );
 
@@ -144,11 +147,13 @@ export const rooms = pgTable(
     dmPairKey: text("dm_pair_key"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true, mode: "date" }).notNull(),
   },
   (table) => [
     index("rooms_project_kind").on(table.projectId, table.kind),
     index("rooms_organization_kind").on(table.organizationId, table.kind),
     uniqueIndex("rooms_dm_pair_key").on(table.dmPairKey),
+    index("rooms_project_kind_activity").on(table.projectId, table.kind, table.lastActivityAt),
   ],
 );
 
@@ -195,7 +200,7 @@ export const agentRuns = pgTable(
     displayName: text("display_name"),
     parentMessageId: text("parent_message_id"),
   },
-  (table) => [index("agent_runs_room").on(table.roomId)],
+  (table) => [index("agent_runs_room").on(table.roomId), index("agent_runs_card").on(table.cardId)],
 );
 
 export const guardrailEvents = pgTable(
