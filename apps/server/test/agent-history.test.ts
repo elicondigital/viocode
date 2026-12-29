@@ -234,20 +234,32 @@ describe("agent room history", () => {
       }),
     );
 
-    for (const kind of ["channel", "dm"] as const) {
-      const room = await json<{ id: string }>(
-        await created.app.request("/api/rooms", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ projectId: project.id, kind, title: `${kind} room` }),
-        }),
-      );
-      await post(created.app, room.id, `Earlier note in the ${kind}`);
-      await post(created.app, room.id, "@cody");
-      const prompt = seen.at(-1)?.prompt ?? "";
-      expect(historySection(prompt)).toContain(`Earlier note in the ${kind}`);
-      expect(currentRequestText(prompt)).toContain("@cody");
-    }
+    const channel = await json<{ id: string }>(
+      await created.app.request("/api/rooms", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: project.id, kind: "channel", title: "channel room" }),
+      }),
+    );
+    await post(created.app, channel.id, "Earlier note in the channel");
+    await post(created.app, channel.id, "@cody");
+    expect(historySection(seen.at(-1)?.prompt ?? "")).toContain("Earlier note in the channel");
+    expect(currentRequestText(seen.at(-1)?.prompt ?? "")).toContain("@cody");
+
+    const agents = await json<Array<{ id: string; handle: string }>>(await created.app.request("/api/agent-profiles"));
+    const cody = agents.find((agent) => agent.handle === "cody");
+    const dm = await json<{ id: string }>(
+      await created.app.request("/api/dms", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ peerKind: "agent", peerId: cody?.id }),
+      }),
+    );
+    await post(created.app, dm.id, "Earlier note in the dm");
+    await post(created.app, dm.id, "Please continue");
+    const dmPrompt = seen.at(-1)?.prompt ?? "";
+    expect(historySection(dmPrompt)).toContain("Earlier note in the dm");
+    expect(currentRequestText(dmPrompt)).toContain("Please continue");
   });
 
   it("includes the thread parent, earlier thread replies, and nearby room context", async () => {
@@ -530,15 +542,17 @@ process.stdout.write(process.argv.slice(2).join(" "));
         body: JSON.stringify({ name: "API History" }),
       }),
     );
+    const agents = await json<Array<{ id: string; handle: string }>>(await created.app.request("/api/agent-profiles"));
+    const cody = agents.find((agent) => agent.handle === "cody");
     const room = await json<{ id: string }>(
-      await created.app.request("/api/rooms", {
+      await created.app.request("/api/dms", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ projectId: project.id, kind: "dm", title: "API" }),
+        body: JSON.stringify({ peerKind: "agent", peerId: cody?.id }),
       }),
     );
     await post(created.app, room.id, "API should see this earlier note");
-    await post(created.app, room.id, "@cody");
+    await post(created.app, room.id, "Please continue");
     expect(bodies.length).toBeGreaterThan(0);
     const payload = JSON.parse(bodies.at(-1) ?? "{}") as { messages?: Array<{ content?: string }> };
     expect(payload.messages?.[0]?.content).toContain("API should see this earlier note");

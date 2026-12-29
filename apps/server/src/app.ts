@@ -19,6 +19,7 @@ import {
   createProjectSchema,
   createReviewCommentSchema,
   createOrganizationSchema,
+  createDmSchema,
   createRoomSchema,
   createTokenSchema,
   joinOrganizationSchema,
@@ -71,6 +72,7 @@ import { RoomHub } from "./hub.js";
 import { NativeIssueTracker } from "./issues.js";
 import { MemoryStore } from "./memory.js";
 import { mentionRecords, resolveRunTargets } from "./mentions-resolve.js";
+import { filterMemoriesForViewer, memoryAllowedForViewer } from "./dm-privacy.js";
 import { QdrantClient } from "./qdrant.js";
 import { buildReview } from "./review.js";
 import { startAgentRuns } from "./runner.js";
@@ -687,7 +689,11 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const agent = await requireAgent(store, c.get("tenant").organization.id, c.req.param("agentId"));
     if (!agent) return missing(c, "Agent not found.");
     const tier = parseTier(c.req.query("tier"));
-    const rows = await memory.list({ agentId: agent.id, organizationId: c.get("tenant").organization.id, tier });
+    const rows = await filterMemoriesForViewer(
+      store,
+      await memory.list({ agentId: agent.id, organizationId: c.get("tenant").organization.id, tier }),
+      c.get("user").id,
+    );
     return c.json(tier ? rows : rows.filter((row) => row.tier !== "collective"));
   });
 
@@ -699,6 +705,12 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const tier = parsed.data.tier ?? "memory";
     if (tier === "collective") {
       return c.json({ error: { code: "invalid", message: "Use /api/collective-consciousness for shared memories." } }, 400);
+    }
+    if (parsed.data.sourceRoomId) {
+      const source = await store.getRoom(parsed.data.sourceRoomId);
+      if (source?.kind === "dm") {
+        return c.json({ error: { code: "invalid", message: "Direct message content cannot be saved to shared memory." } }, 400);
+      }
     }
     const user = c.get("user");
     return c.json(
@@ -721,15 +733,19 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const parsed = searchMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     return c.json(
-      await memory.search(
-        parsed.data.query,
-        {
-          agentId: agent.id,
-          projectId: parsed.data.projectId,
-          organizationId: c.get("tenant").organization.id,
-          tier: parsed.data.tier ?? "memory",
-        },
-        parsed.data.limit ?? 8,
+      await filterMemoriesForViewer(
+        store,
+        await memory.search(
+          parsed.data.query,
+          {
+            agentId: agent.id,
+            projectId: parsed.data.projectId,
+            organizationId: c.get("tenant").organization.id,
+            tier: parsed.data.tier ?? "memory",
+          },
+          parsed.data.limit ?? 8,
+        ),
+        c.get("user").id,
       ),
     );
   });
@@ -737,6 +753,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.patch("/api/memories/:memoryId", async (c) => {
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
+    if (!(await memoryAllowedForViewer(store, existing, c.get("user").id))) return missing(c, "Memory not found.");
     const parsed = updateMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
     return c.json(await memory.update(existing.id, parsed.data));
@@ -745,6 +762,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.delete("/api/memories/:memoryId", async (c) => {
     const existing = await store.getMemory(c.req.param("memoryId"));
     if (!existing || existing.organizationId !== c.get("tenant").organization.id) return missing(c, "Memory not found.");
+    if (!(await memoryAllowedForViewer(store, existing, c.get("user").id))) return missing(c, "Memory not found.");
     await memory.remove(c.req.param("memoryId"));
     return c.json({ ok: true });
   });
@@ -753,14 +771,20 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const organizationId = c.get("tenant").organization.id;
     const query = c.req.query("q")?.trim();
     if (query) {
-      return c.json(await memory.search(query, { organizationId, tier: "collective" }, 20));
+      return c.json(await filterMemoriesForViewer(store, await memory.search(query, { organizationId, tier: "collective" }, 20), c.get("user").id));
     }
-    return c.json(await memory.list({ organizationId, tier: "collective" }));
+    return c.json(await filterMemoriesForViewer(store, await memory.list({ organizationId, tier: "collective" }), c.get("user").id));
   });
 
   app.post("/api/collective-consciousness", async (c) => {
     const parsed = createMemorySchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
+    if (parsed.data.sourceRoomId) {
+      const source = await store.getRoom(parsed.data.sourceRoomId);
+      if (source?.kind === "dm") {
+        return c.json({ error: { code: "invalid", message: "Direct message content cannot be saved to shared memory." } }, 400);
+      }
+    }
     const user = c.get("user");
     return c.json(
       await memory.add({
@@ -1205,12 +1229,31 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     if (!projectId) return c.json({ error: { code: "invalid", message: "projectId is required." } }, 400);
     if (!(await requireProject(store, c.get("tenant").organization.id, projectId))) return missing(c, "Project not found.");
     const kind = c.req.query("kind");
-    if (kind && kind !== "card" && kind !== "channel" && kind !== "dm") {
+    if (kind === "dm") {
+      return c.json({ error: { code: "invalid", message: "Use /api/dms for direct messages." } }, 400);
+    }
+    if (kind && kind !== "card" && kind !== "channel") {
       return c.json({ error: { code: "invalid", message: "Unknown room kind." } }, 400);
     }
     return c.json(
       await presentRooms(store, await store.listRooms(projectId, kind as RoomKind | undefined), c.get("user").id, hosted),
     );
+  });
+
+  app.get("/api/dms", async (c) => {
+    const rooms = await store.listDirectMessages(c.get("tenant").organization.id, c.get("user").id);
+    return c.json(await presentRooms(store, rooms, c.get("user").id, hosted));
+  });
+
+  app.get("/api/dms/candidates", async (c) => {
+    return c.json(await store.listDmCandidates(c.get("tenant").organization.id, c.get("user").id));
+  });
+
+  app.post("/api/dms", async (c) => {
+    const parsed = createDmSchema.safeParse(await readJson(c));
+    if (!parsed.success) return invalid(c, parsed.error);
+    const room = await store.openDirectMessage(c.get("tenant").organization.id, c.get("user").id, parsed.data);
+    return c.json(await presentRoom(store, room, c.get("user").id, hosted), 201);
   });
 
   app.post("/api/rooms", async (c) => {
@@ -1235,16 +1278,20 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/rooms/:roomId", async (c) => {
-    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
     if (!room) return missing(c, "Room not found.");
-    return c.json(await presentRoom(store, room, c.get("user").id, hosted));
+    const presented = room.kind === "dm" ? await store.presentDm(room, c.get("user").id) : room;
+    return c.json(await presentRoom(store, presented, c.get("user").id, hosted));
   });
 
   app.patch("/api/rooms/:roomId", async (c) => {
     const parsed = updateRoomSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
     if (!room) return missing(c, "Room not found.");
+    if (room.kind === "dm" && parsed.data.title) {
+      return c.json({ error: { code: "invalid", message: "Direct messages keep the other participant's name." } }, 400);
+    }
     if (parsed.data.workingDir) {
       const checked = await validateUserFolder({
         runners,
@@ -1260,11 +1307,12 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
       await store.setUserRoomPath(c.get("user").id, room.id, parsed.data.workingDir);
     }
     const updated = await store.updateRoom(room.id, hosted ? { ...parsed.data, workingDir: undefined } : parsed.data);
-    return c.json(await presentRoom(store, updated, c.get("user").id, hosted));
+    const presented = updated.kind === "dm" ? await store.presentDm(updated, c.get("user").id) : updated;
+    return c.json(await presentRoom(store, presented, c.get("user").id, hosted));
   });
 
   app.delete("/api/rooms/:roomId", async (c) => {
-    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
     if (!room) return missing(c, "Room not found.");
     await store.deleteRoom(room.id);
     return c.json({ ok: true });
@@ -1273,20 +1321,20 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   app.post("/api/rooms/:roomId/promote", async (c) => {
     const parsed = promoteRoomSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
-    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
     if (!room) return missing(c, "Room not found.");
     const result = await store.promoteRoom(room.id, parsed.data);
     return c.json(result, 201);
   });
 
   app.get("/api/rooms/:roomId/messages", async (c) => {
-    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
     if (!room) return missing(c, "Room not found.");
     return c.json(await store.listRootMessages(room.id, c.get("user").id));
   });
 
   app.post("/api/rooms/:roomId/messages", async (c) => {
-    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"));
+    const room = await requireRoom(store, c.get("tenant").organization.id, c.req.param("roomId"), c.get("user").id);
     if (!room) return missing(c, "Room not found.");
     const parsed = createMessageSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -1313,7 +1361,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     }
     const hydrated = (await store.getMessage(message.id, user.id)) ?? message;
     hub.publish(room.id, { type: "message", message: hydrated });
-    const targets = await resolveRunTargets(store, body, organizationId);
+    const targets = await resolveMessageTargets(store, room, body, organizationId);
     if (targets.length > 0) {
       await startAgentRuns({
         store,
@@ -1344,7 +1392,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const organizationId = c.get("tenant").organization.id;
     const message = await store.getMessage(c.req.param("messageId"), c.get("user").id);
     if (!message) return missing(c, "Message not found.");
-    const room = await requireRoom(store, organizationId, message.roomId);
+    const room = await requireRoom(store, organizationId, message.roomId, c.get("user").id);
     if (!room) return missing(c, "Message not found.");
     const parentId = message.parentMessageId ?? message.id;
     const parent = await store.getMessage(parentId, c.get("user").id);
@@ -1356,7 +1404,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const organizationId = c.get("tenant").organization.id;
     const message = await store.getMessage(c.req.param("messageId"));
     if (!message) return missing(c, "Message not found.");
-    const room = await requireRoom(store, organizationId, message.roomId);
+    const room = await requireRoom(store, organizationId, message.roomId, c.get("user").id);
     if (!room) return missing(c, "Message not found.");
     const parsed = toggleReactionSchema.safeParse(await readJson(c));
     if (!parsed.success) return invalid(c, parsed.error);
@@ -1369,7 +1417,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const organizationId = c.get("tenant").organization.id;
     const message = await store.getMessage(c.req.param("messageId"));
     if (!message) return missing(c, "Message not found.");
-    const room = await requireRoom(store, organizationId, message.roomId);
+    const room = await requireRoom(store, organizationId, message.roomId, c.get("user").id);
     if (!room) return missing(c, "Message not found.");
     const saved = await store.saveMessage({
       userId: c.get("user").id,
@@ -1383,7 +1431,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const organizationId = c.get("tenant").organization.id;
     const message = await store.getMessage(c.req.param("messageId"));
     if (!message) return missing(c, "Message not found.");
-    const room = await requireRoom(store, organizationId, message.roomId);
+    const room = await requireRoom(store, organizationId, message.roomId, c.get("user").id);
     if (!room) return missing(c, "Message not found.");
     await store.unsaveMessage(c.get("user").id, message.id);
     return c.json({ ok: true });
@@ -1394,14 +1442,14 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
   });
 
   app.get("/api/agent-runs/active", async (c) => {
-    return c.json(await store.listActiveRuns(c.get("tenant").organization.id));
+    return c.json(await store.listActiveRuns(c.get("tenant").organization.id, c.get("user").id));
   });
 
   app.post("/api/uploads", async (c) => {
     const organizationId = c.get("tenant").organization.id;
     const body = await c.req.parseBody();
     const roomId = typeof body.roomId === "string" ? body.roomId : "";
-    const room = await requireRoom(store, organizationId, roomId);
+    const room = await requireRoom(store, organizationId, roomId, c.get("user").id);
     if (!room) return missing(c, "Room not found.");
     const file = body.file;
     if (!file || typeof file === "string") {
@@ -1439,7 +1487,7 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     const organizationId = c.get("tenant").organization.id;
     const attachment = await store.getAttachment(c.req.param("attachmentId"));
     if (!attachment || attachment.organizationId !== organizationId) return missing(c, "Attachment not found.");
-    const room = await requireRoom(store, organizationId, attachment.roomId);
+    const room = await requireRoom(store, organizationId, attachment.roomId, c.get("user").id);
     if (!room) return missing(c, "Attachment not found.");
     return fileResponse({
       storagePath: attachment.storagePath,
@@ -1541,11 +1589,21 @@ async function requireCard(store: Store, organizationId: string, cardId: string)
   return project ? card : null;
 }
 
-async function requireRoom(store: Store, organizationId: string, roomId: string) {
+async function requireRoom(store: Store, organizationId: string, roomId: string, userId: string) {
   const room = await store.getRoom(roomId);
   if (!room) return null;
-  const project = await requireProject(store, organizationId, room.projectId);
-  return project ? room : null;
+  if (!(await store.userCanAccessRoom(room, userId, organizationId))) return null;
+  return room;
+}
+
+async function resolveMessageTargets(store: Store, room: Awaited<ReturnType<Store["getRoom"]>> extends infer T ? Exclude<T, null> : never, body: string, organizationId: string) {
+  if (room.kind === "dm") {
+    if (room.dmPeerKind !== "agent" || !room.dmPeerId) return [];
+    const agent = await store.getAgent(room.dmPeerId);
+    if (!agent || agent.organizationId !== organizationId) return [];
+    return [{ adapterId: agent.provider, agent, handle: agent.handle }];
+  }
+  return resolveRunTargets(store, body, organizationId);
 }
 
 async function requireAgent(store: Store, organizationId: string, agentId: string) {
@@ -1625,7 +1683,9 @@ function attachWebSocket(
         socket.close(1008, "Sign in required");
         return;
       }
-      const allowed = await userCanAccessRoom(store, user.id, roomId);
+      const room = await store.getRoom(roomId);
+      const organizationId = room ? await store.roomOrganizationId(room) : null;
+      const allowed = Boolean(room && organizationId && (await store.userCanAccessRoom(room, user.id, organizationId)));
       if (!allowed) {
         socket.close(1008, "Room not found");
         return;
@@ -1700,15 +1760,6 @@ function attachWebSocket(
   });
 
   return rooms;
-}
-
-async function userCanAccessRoom(store: Store, userId: string, roomId: string): Promise<boolean> {
-  const room = await store.getRoom(roomId);
-  if (!room) return false;
-  const project = await store.getProject(room.projectId);
-  if (!project?.organizationId) return false;
-  const member = await store.getOrganizationMember(project.organizationId, userId);
-  return Boolean(member);
 }
 
 function resolveSocketUser(

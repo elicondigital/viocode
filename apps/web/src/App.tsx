@@ -11,6 +11,7 @@ import {
   type Project,
   type Room,
   type SavedMessage,
+  type DmCandidate,
 } from "./api";
 import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
@@ -19,6 +20,7 @@ import { CollectiveView } from "./components/CollectiveView";
 import { LoginView } from "./components/LoginView";
 import { RoomsView } from "./components/RoomsView";
 import { RoomView } from "./components/RoomView";
+import { DmPicker } from "./components/DmPicker";
 import { SavedView } from "./components/SavedView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
@@ -44,15 +46,18 @@ export function App() {
   const [search, setSearch] = useState("");
   const [boardCreateTick, setBoardCreateTick] = useState(0);
   const [cardCreateTick, setCardCreateTick] = useState(0);
+  const [dmPickerOpen, setDmPickerOpen] = useState(false);
+
+  const refreshDms = useCallback(async () => {
+    setDms(await api<Room[]>("/api/dms"));
+  }, []);
 
   const refreshRooms = useCallback(async (projectId: string) => {
-    const [nextChannels, nextDms, nextCards] = await Promise.all([
+    const [nextChannels, nextCards] = await Promise.all([
       api<Room[]>(`/api/rooms?projectId=${projectId}&kind=channel`),
-      api<Room[]>(`/api/rooms?projectId=${projectId}&kind=dm`),
       api<Room[]>(`/api/rooms?projectId=${projectId}&kind=card`),
     ]);
     setChannels(nextChannels);
-    setDms(nextDms);
     setCardRooms(nextCards);
   }, []);
 
@@ -77,6 +82,7 @@ export function App() {
       }
       const nextProjects = await api<Project[]>("/api/projects");
       setProjects(nextProjects);
+      await refreshDms();
       const storedProject = preferredProjectId ?? localStorage.getItem("viocode.projectId");
       const nextProject = nextProjects.find((item) => item.id === storedProject) ?? nextProjects[0] ?? null;
       setProject(nextProject);
@@ -86,12 +92,11 @@ export function App() {
         setError(null);
       } else {
         setChannels([]);
-        setDms([]);
         setCardRooms([]);
         setError(null);
       }
     },
-    [refreshRooms, session?.user.activeOrganizationId],
+    [refreshDms, refreshRooms, session?.user.activeOrganizationId],
   );
 
   useEffect(() => {
@@ -188,6 +193,10 @@ export function App() {
   }
 
   async function createRoom(kind: "channel" | "dm", title: string, workingDir?: string) {
+    if (kind === "dm") {
+      setDmPickerOpen(true);
+      return;
+    }
     if (!project) {
       setError("Create a board in this workspace before adding a room.");
       return;
@@ -200,10 +209,20 @@ export function App() {
     setSelection({ type: "room", roomId: room.id, kind });
   }
 
+  async function openDirectMessage(candidate: DmCandidate) {
+    const room = await api<Room>("/api/dms", {
+      method: "POST",
+      body: JSON.stringify({ peerKind: candidate.peerKind, peerId: candidate.peerId }),
+    });
+    await refreshDms();
+    setDmPickerOpen(false);
+    setSelection({ type: "room", roomId: room.id, kind: "dm" });
+  }
+
   async function deleteRoom(roomId: string) {
-    if (!project) return;
     await api(`/api/rooms/${roomId}`, { method: "DELETE" });
-    await refreshRooms(project.id);
+    if (project) await refreshRooms(project.id);
+    await refreshDms();
     if (selection.type === "room" && selection.roomId === roomId) setSelection({ type: "board" });
     if (selection.type === "card") setSelection({ type: "board" });
   }
@@ -301,6 +320,7 @@ export function App() {
             onSelectProject={(projectId) => void selectProject(projectId)}
             onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
             onCreateRoom={createRoom}
+            onNewDm={() => setDmPickerOpen(true)}
             onDeleteRoom={(roomId) => void deleteRoom(roomId)}
             onNewBoard={() => {
               setSelection({ type: "board" });
@@ -350,6 +370,7 @@ export function App() {
                 onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
                 onOpenDm={(roomId) => setSelection({ type: "room", roomId, kind: "dm" })}
                 onCreateRoom={createRoom}
+                onNewDm={() => setDmPickerOpen(true)}
                 onCreatedCard={(cardId) => {
                   if (project) void refreshRooms(project.id);
                   setSelection({ type: "card", cardId });
@@ -368,17 +389,18 @@ export function App() {
                 onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
               />
             ) : null}
-            {project && selection.type === "room" ? (
+            {selection.type === "room" ? (
               <RoomView
                 roomId={selection.roomId}
                 project={project}
                 onBack={() => setSelection({ type: "rooms" })}
                 onDeleted={() => {
-                  void refreshRooms(project.id);
+                  if (project) void refreshRooms(project.id);
+                  void refreshDms();
                   setSelection({ type: "rooms" });
                 }}
                 onPromoted={(card: Card) => {
-                  void refreshRooms(project.id);
+                  if (project) void refreshRooms(project.id);
                   setSelection({ type: "card", cardId: card.id });
                 }}
                 onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
@@ -388,9 +410,13 @@ export function App() {
               <SavedView
                 onJump={(item: SavedMessage) => {
                   void (async () => {
-                    if (item.projectId !== project?.id) await selectProject(item.projectId);
+                    if (item.roomKind === "dm") {
+                      setSelection({ type: "room", roomId: item.roomId, kind: "dm" });
+                      return;
+                    }
+                    if (item.projectId && item.projectId !== project?.id) await selectProject(item.projectId);
                     if (item.cardId) setSelection({ type: "card", cardId: item.cardId });
-                    else setSelection({ type: "room", roomId: item.roomId, kind: item.roomKind === "dm" ? "dm" : "channel" });
+                    else setSelection({ type: "room", roomId: item.roomId, kind: "channel" });
                   })();
                 }}
               />
@@ -412,6 +438,7 @@ export function App() {
           </main>
         </div>
       </div>
+      {dmPickerOpen ? <DmPicker onPick={openDirectMessage} onClose={() => setDmPickerOpen(false)} /> : null}
       {searchOpen ? (
         <div className="overlay" onClick={() => setSearchOpen(false)}>
           <div className="palette" onClick={(event) => event.stopPropagation()}>

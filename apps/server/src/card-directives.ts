@@ -73,6 +73,7 @@ export async function applyCardDirectives(options: {
   directives: CardDirective[];
 }): Promise<AppliedCardDirective[]> {
   const applied: AppliedCardDirective[] = [];
+  if (options.room.kind === "dm" || !options.room.projectId) return applied;
   const project = await options.store.getProject(options.room.projectId);
   if (!project) return applied;
   if (options.organizationId && project.organizationId && project.organizationId !== options.organizationId) {

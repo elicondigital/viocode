@@ -1,4 +1,5 @@
-import type { Sql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
+import { decideLegacyDm } from "./private-dms.js";
 import { SCHEMA_MIGRATION_IDS } from "./schema-migrations.js";
 
 /**
@@ -724,6 +725,24 @@ WHERE rooms.working_dir IS NOT NULL
   );
 `;
 
+const PRIVATE_DMS_SQL = `
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS organization_id TEXT;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS dm_user_id TEXT;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS dm_peer_kind TEXT;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS dm_peer_id TEXT;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS dm_pair_key TEXT;
+ALTER TABLE rooms ALTER COLUMN project_id DROP NOT NULL;
+
+UPDATE rooms
+SET organization_id = projects.organization_id
+FROM projects
+WHERE rooms.project_id = projects.id
+  AND rooms.organization_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS rooms_organization_kind ON rooms(organization_id, kind);
+CREATE UNIQUE INDEX IF NOT EXISTS rooms_dm_pair_key ON rooms(dm_pair_key);
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
@@ -732,6 +751,7 @@ const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "005_session_organization": SESSION_ORGANIZATION_SQL,
   "006_repair_memberships": REPAIR_MEMBERSHIPS_SQL,
   "007_user_local_paths": USER_LOCAL_PATHS_SQL,
+  "008_private_dms": PRIVATE_DMS_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */
@@ -752,7 +772,82 @@ export async function migratePostgres(sql: Sql): Promise<void> {
     if (applied.has(id)) continue;
     await sql.begin(async (tx) => {
       await tx.unsafe(POSTGRES_STEPS[id]);
+      if (id === "008_private_dms") await convertLegacyPostgresDms(tx);
       await tx`INSERT INTO schema_migrations (id, applied_at) VALUES (${id}, NOW())`;
     });
+  }
+}
+
+async function convertLegacyPostgresDms(sql: Sql | TransactionSql): Promise<void> {
+  const rooms = await sql<Array<{ id: string; organization_id: string | null; title: string }>>`
+    SELECT id, organization_id, title
+    FROM rooms
+    WHERE kind = 'dm' AND (dm_pair_key IS NULL OR dm_pair_key = '')
+  `;
+  for (const room of rooms) {
+    const organizationId = room.organization_id;
+    if (!organizationId) {
+      await sql`UPDATE rooms SET kind = 'channel' WHERE id = ${room.id}`;
+      continue;
+    }
+    const agents = await sql<Array<{ id: string; handle: string; name: string }>>`
+      SELECT id, handle, name FROM agents WHERE organization_id = ${organizationId}
+    `;
+    const members = await sql<Array<{ userId: string; handle: string; displayName: string }>>`
+      SELECT m.user_id AS "userId", u.handle AS handle, u.display_name AS "displayName"
+      FROM organization_members m
+      JOIN users u ON u.id = m.user_id
+      WHERE m.organization_id = ${organizationId}
+    `;
+    const authors = await sql<Array<{ authorId: string }>>`
+      SELECT DISTINCT author_id AS "authorId"
+      FROM messages
+      WHERE room_id = ${room.id} AND author_type = 'human'
+    `;
+    const decision = decideLegacyDm({
+      title: room.title,
+      organizationId,
+      agents,
+      members,
+      humanAuthorIds: authors.map((row) => row.authorId),
+    });
+    if (decision.action === "channel") {
+      await sql`UPDATE rooms SET kind = 'channel' WHERE id = ${room.id}`;
+      continue;
+    }
+    const taken = await sql<Array<{ id: string }>>`SELECT id FROM rooms WHERE dm_pair_key = ${decision.pairKey}`;
+    if (taken.length > 0) {
+      await sql`UPDATE rooms SET kind = 'channel' WHERE id = ${room.id}`;
+      continue;
+    }
+    if (decision.action === "agent") {
+      await sql`
+        UPDATE rooms
+        SET organization_id = ${organizationId},
+            project_id = NULL,
+            kind = 'dm',
+            title = ${decision.agentName},
+            participant_ids = ${sql.json([decision.userId])},
+            dm_user_id = ${decision.userId},
+            dm_peer_kind = 'agent',
+            dm_peer_id = ${decision.agentId},
+            dm_pair_key = ${decision.pairKey}
+        WHERE id = ${room.id}
+      `;
+      continue;
+    }
+    await sql`
+      UPDATE rooms
+      SET organization_id = ${organizationId},
+          project_id = NULL,
+          kind = 'dm',
+          title = ${decision.title},
+          participant_ids = ${sql.json(decision.userIds)},
+          dm_user_id = ${decision.userIds[0]},
+          dm_peer_kind = 'user',
+          dm_peer_id = ${decision.userIds[1]},
+          dm_pair_key = ${decision.pairKey}
+      WHERE id = ${room.id}
+    `;
   }
 }

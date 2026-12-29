@@ -2,6 +2,12 @@ export { openDatabase, openConfiguredDatabase, openPostgresHandle, openSqliteHan
 export { migrate } from "./migrate.js";
 export { migratePostgres, POSTGRES_MIGRATE_SQL } from "./migrate.postgres.js";
 export { SCHEMA_MIGRATION_IDS } from "./schema-migrations.js";
+export {
+  agentDmPairKey,
+  decideLegacyDm,
+  userDmPairKey,
+  type LegacyDmDecision,
+} from "./private-dms.js";
 export { postgresSchema } from "./schema.postgres.js";
 export {
   sqliteSchema,

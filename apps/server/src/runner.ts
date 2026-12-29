@@ -367,8 +367,9 @@ async function runAdapter(
       tokenCount: plan?.tokens ?? 0,
     });
     const rawOutput = result.output || "The agent finished without output.";
+    const privateDm = options.room.kind === "dm";
     const directives = parseMemoryDirectives(rawOutput);
-    if (target.agent) {
+    if (target.agent && !privateDm) {
       for (const directive of directives) {
         await options.memory.add({
           agentId: directive.tier === "collective" ? null : target.agent.id,
@@ -386,15 +387,17 @@ async function runAdapter(
         });
       }
     }
-    const afterMemory = stripMemoryDirectives(rawOutput, directives);
+    const afterMemory = stripMemoryDirectives(rawOutput, privateDm ? [] : directives);
     const cardDirectives = parseCardDirectives(rawOutput);
-    const appliedCards = await applyCardDirectives({
-      store: options.store,
-      hub: options.hub,
-      room: options.room,
-      organizationId: options.organizationId ?? project?.organizationId ?? null,
-      directives: cardDirectives,
-    });
+    const appliedCards = privateDm
+      ? []
+      : await applyCardDirectives({
+          store: options.store,
+          hub: options.hub,
+          room: options.room,
+          organizationId: options.organizationId ?? project?.organizationId ?? null,
+          directives: cardDirectives,
+        });
     const displayBody = stripCardDirectives(afterMemory, appliedCards);
     const message = await options.store.addMessage({
       roomId: options.room.id,
@@ -418,7 +421,7 @@ async function runAdapter(
       });
       options.hub.publish(options.room.id, { type: "message", message: summary });
     }
-    if (target.agent && displayBody.trim()) {
+    if (target.agent && displayBody.trim() && !privateDm) {
       await options.memory.add({
         agentId: target.agent.id,
         organizationId: options.organizationId ?? project?.organizationId ?? null,
@@ -434,7 +437,7 @@ async function runAdapter(
         contributorName: target.agent.name,
       });
     }
-    await delegateMentions(options, target, displayBody, message.id);
+    if (!privateDm) await delegateMentions(options, target, displayBody, message.id);
     options.hub.publish(options.room.id, {
       type: "agent",
       runId: run.id,

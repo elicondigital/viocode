@@ -176,21 +176,22 @@ describe("server API", () => {
 
   it("creates a DM and rejects an empty message", async () => {
     const { app: api } = app();
-    const project = await json<{ id: string }>(
-      await api.request("/api/projects", {
+    const agent = await json<{ id: string }>(
+      await api.request("/api/agent-profiles", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: "Direct" }),
+        body: JSON.stringify({ name: "Mock", handle: "mock", provider: "mock" }),
       }),
     );
-    const room = await json<{ id: string; kind: string }>(
-      await api.request("/api/rooms", {
+    const room = await json<{ id: string; kind: string; projectId: string | null }>(
+      await api.request("/api/dms", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ projectId: project.id, kind: "dm", title: "Mock" }),
+        body: JSON.stringify({ peerKind: "agent", peerId: agent.id }),
       }),
     );
     expect(room.kind).toBe("dm");
+    expect(room.projectId).toBeNull();
     const empty = await api.request(`/api/rooms/${room.id}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Card, type Project, type Room } from "../api";
+import { AgentAvatar } from "./AgentAvatar";
 import { ChatPane } from "./ChatPane";
 
 export function RoomView({
@@ -11,7 +12,7 @@ export function RoomView({
   onOpenCard,
 }: {
   roomId: string;
-  project: Project;
+  project: Project | null;
   onBack: () => void;
   onPromoted: (card: Card) => void;
   onDeleted: () => void;
@@ -65,7 +66,7 @@ export function RoomView({
 
   async function destroy() {
     if (!room) return;
-    if (!window.confirm(`Delete room "${room.title}"? This removes its messages.`)) return;
+    if (!window.confirm(`Delete room "${room.dmPeerName ?? room.title}"? This removes its messages.`)) return;
     await api(`/api/rooms/${room.id}`, { method: "DELETE" });
     onDeleted();
   }
@@ -73,7 +74,14 @@ export function RoomView({
   if (error && !room) return <p className="p-5 text-sm text-deny">{error}</p>;
   if (!room) return <p className="p-5 text-sm text-muted">Loading room.</p>;
 
-  const effectiveDir = room.workingDir || project.repoRoot || "Project default";
+  const isDm = room.kind === "dm";
+  const peerName = room.dmPeerName ?? room.title;
+  const effectiveDir = room.workingDir || "Runner scratch directory";
+  const composerPlaceholder = isDm
+    ? room.dmPeerKind === "agent"
+      ? `Message ${peerName}`
+      : `Message ${peerName}`
+    : "Message the room, or @mention an agent...";
 
   return (
     <section className="room">
@@ -81,14 +89,28 @@ export function RoomView({
         <div className="roomtop">
           <div className="crumbs" style={{ margin: 0 }}>
             <button type="button" onClick={onBack} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
-              {project.name}
+              {isDm ? "Direct messages" : project?.name ?? "Workspace"}
             </button>
             <span>/</span>
-            <span>{room.kind === "dm" ? "Direct" : "Rooms"}</span>
+            <span>{isDm ? "Direct" : "Rooms"}</span>
           </div>
         </div>
-        <h1>{room.kind === "channel" ? `#${room.title.replace(/^#/, "")}` : room.title}</h1>
+        <h1 style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {isDm ? (
+            <AgentAvatar
+              name={peerName}
+              avatarUrl={room.dmPeerAvatarUrl}
+              handle={room.dmPeerHandle}
+              human={room.dmPeerKind === "user"}
+              size={28}
+            />
+          ) : null}
+          {room.kind === "channel" ? `#${room.title.replace(/^#/, "")}` : isDm ? peerName : room.title}
+        </h1>
         <div className="roommeta">
+        {isDm && room.dmPeerKind === "user" ? (
+          <span className="muted">Private conversation. Agents do not run here.</span>
+        ) : (
         <form
           className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
           onSubmit={(event) => {
@@ -102,7 +124,7 @@ export function RoomView({
           <input
             value={workingDir}
             onChange={(event) => setWorkingDir(event.target.value)}
-            placeholder={project.repoRoot ?? "Your folder on this computer"}
+            placeholder={isDm ? "Your folder on this computer" : project?.repoRoot ?? "Your folder on this computer"}
             aria-label="Your room folder on this computer"
             className="min-w-0 flex-1 rounded border border-line bg-ink px-2 py-1 text-sm"
           />
@@ -110,7 +132,8 @@ export function RoomView({
             Save dir
           </button>
         </form>
-        {room.kind !== "card" ? (
+        )}
+        {room.kind === "channel" ? (
           <button
             type="button"
             disabled={busy}
@@ -126,7 +149,7 @@ export function RoomView({
         </div>
       </header>
       {error ? <p className="px-4 py-2 text-xs text-deny">{error}</p> : null}
-      <ChatPane roomId={room.id} onOpenCard={onOpenCard} />
+      <ChatPane roomId={room.id} onOpenCard={onOpenCard} placeholder={composerPlaceholder} skipProjectRoles={isDm} hideMention={isDm} />
     </section>
   );
 }

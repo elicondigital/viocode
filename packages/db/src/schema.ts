@@ -100,18 +100,25 @@ export const rooms = sqliteTable(
   "rooms",
   {
     id: text("id").primaryKey(),
-    projectId: text("project_id")
-      .notNull()
-      .references(() => projects.id),
+    organizationId: text("organization_id"),
+    projectId: text("project_id").references(() => projects.id),
     kind: text("kind").notNull(),
     title: text("title").notNull(),
     cardId: text("card_id").references(() => cards.id),
     participantIds: text("participant_ids").notNull().default("[]"),
     workingDir: text("working_dir"),
+    dmUserId: text("dm_user_id"),
+    dmPeerKind: text("dm_peer_kind"),
+    dmPeerId: text("dm_peer_id"),
+    dmPairKey: text("dm_pair_key"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
   },
-  (table) => [index("rooms_project_kind").on(table.projectId, table.kind)],
+  (table) => [
+    index("rooms_project_kind").on(table.projectId, table.kind),
+    index("rooms_organization_kind").on(table.organizationId, table.kind),
+    uniqueIndex("rooms_dm_pair_key").on(table.dmPairKey),
+  ],
 );
 
 export const messages = sqliteTable(

@@ -8,11 +8,13 @@ export function Composer({
   roomId,
   placeholder,
   submitLabel = "Send",
+  hideMention = false,
   onSend,
 }: {
   roomId: string;
   placeholder: string;
   submitLabel?: string;
+  hideMention?: boolean;
   onSend: (body: string, attachmentIds: string[]) => Promise<void>;
 }) {
   const [draft, setDraft] = useState("");
@@ -137,6 +139,7 @@ export function Composer({
           <button type="button" className="tool" onClick={() => fileInput.current?.click()} aria-label="Attach">
             <Icon name="paperclip" />
           </button>
+          {hideMention ? null : (
           <button
             type="button"
             className="tool mentiontool"
@@ -148,6 +151,7 @@ export function Composer({
             <Icon name="at" />
             @mention
           </button>
+          )}
           <button type="button" className="tool" onClick={() => fileInput.current?.click()} aria-label="Attach image">
             <Icon name="image" />
           </button>

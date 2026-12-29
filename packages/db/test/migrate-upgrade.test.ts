@@ -188,6 +188,8 @@ describe("sqlite schema upgrade", () => {
 
     const columns = sqlite.prepare(`PRAGMA table_info(rooms)`).all() as Array<{ name: string }>;
     expect(columns.map((column) => column.name)).toContain("working_dir");
+    expect(columns.map((column) => column.name)).toContain("dm_pair_key");
+    expect(columns.map((column) => column.name)).toContain("organization_id");
     const dangling = sqlite
       .prepare(`SELECT name, sql FROM sqlite_master WHERE sql LIKE '%_old%'`)
       .all() as Array<{ name: string; sql: string }>;

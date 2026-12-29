@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
+import { decideLegacyDm } from "./private-dms.js";
 import { SCHEMA_MIGRATION_IDS, type SchemaMigrationId } from "./schema-migrations.js";
 
 const CREATE_TABLES_SQL = `
@@ -793,6 +794,131 @@ function migrateUserLocalPaths(sqlite: Database.Database): void {
   }
 }
 
+function migratePrivateDms(sqlite: Database.Database): void {
+  const roomsSql = tableSql(sqlite, "rooms");
+  if (!columnNames(sqlite, "rooms").includes("dm_pair_key") || roomsSql.includes("project_id TEXT NOT NULL")) {
+    rebuildTable(
+      sqlite,
+      "rooms",
+      `CREATE TABLE rooms (
+        id TEXT PRIMARY KEY,
+        organization_id TEXT,
+        project_id TEXT REFERENCES projects(id),
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        card_id TEXT REFERENCES cards(id),
+        participant_ids TEXT NOT NULL DEFAULT '[]',
+        working_dir TEXT,
+        dm_user_id TEXT,
+        dm_peer_kind TEXT,
+        dm_peer_id TEXT,
+        dm_pair_key TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      [
+        "id",
+        "organization_id",
+        "project_id",
+        "kind",
+        "title",
+        "card_id",
+        "participant_ids",
+        "working_dir",
+        "dm_user_id",
+        "dm_peer_kind",
+        "dm_peer_id",
+        "dm_pair_key",
+        "created_at",
+        "updated_at",
+      ],
+    );
+  }
+
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS rooms_project_kind ON rooms(project_id, kind);
+    CREATE INDEX IF NOT EXISTS rooms_organization_kind ON rooms(organization_id, kind);
+    CREATE UNIQUE INDEX IF NOT EXISTS rooms_dm_pair_key ON rooms(dm_pair_key);
+  `);
+
+  sqlite.exec(`
+    UPDATE rooms
+    SET organization_id = (
+      SELECT projects.organization_id FROM projects WHERE projects.id = rooms.project_id
+    )
+    WHERE organization_id IS NULL AND project_id IS NOT NULL
+  `);
+
+  convertLegacySqliteDms(sqlite);
+}
+
+function convertLegacySqliteDms(sqlite: Database.Database): void {
+  const rooms = sqlite
+    .prepare(
+      `SELECT id, organization_id, project_id, title FROM rooms WHERE kind = 'dm' AND (dm_pair_key IS NULL OR dm_pair_key = '')`,
+    )
+    .all() as Array<{ id: string; organization_id: string | null; project_id: string | null; title: string }>;
+  const agentsForOrg = sqlite.prepare(`SELECT id, handle, name FROM agents WHERE organization_id = ?`);
+  const membersForOrg = sqlite.prepare(
+    `SELECT m.user_id AS userId, u.handle AS handle, u.display_name AS displayName
+     FROM organization_members m
+     JOIN users u ON u.id = m.user_id
+     WHERE m.organization_id = ?`,
+  );
+  const humanAuthors = sqlite.prepare(
+    `SELECT DISTINCT author_id AS authorId FROM messages WHERE room_id = ? AND author_type = 'human'`,
+  );
+  const existingPair = sqlite.prepare(`SELECT id FROM rooms WHERE dm_pair_key = ?`);
+  const asChannel = sqlite.prepare(`UPDATE rooms SET kind = 'channel', dm_user_id = NULL, dm_peer_kind = NULL, dm_peer_id = NULL, dm_pair_key = NULL WHERE id = ?`);
+  const asAgentDm = sqlite.prepare(
+    `UPDATE rooms
+     SET organization_id = ?, project_id = NULL, kind = 'dm', title = ?, participant_ids = ?, dm_user_id = ?, dm_peer_kind = 'agent', dm_peer_id = ?, dm_pair_key = ?
+     WHERE id = ?`,
+  );
+  const asUserDm = sqlite.prepare(
+    `UPDATE rooms
+     SET organization_id = ?, project_id = NULL, kind = 'dm', title = ?, participant_ids = ?, dm_user_id = ?, dm_peer_kind = 'user', dm_peer_id = ?, dm_pair_key = ?
+     WHERE id = ?`,
+  );
+
+  for (const room of rooms) {
+    const organizationId = room.organization_id;
+    if (!organizationId) {
+      asChannel.run(room.id);
+      continue;
+    }
+    const agents = agentsForOrg.all(organizationId) as Array<{ id: string; handle: string; name: string }>;
+    const members = membersForOrg.all(organizationId) as Array<{ userId: string; handle: string; displayName: string }>;
+    const humanAuthorIds = (humanAuthors.all(room.id) as Array<{ authorId: string }>).map((row) => row.authorId);
+    const decision = decideLegacyDm({ title: room.title, organizationId, agents, members, humanAuthorIds });
+    if (decision.action === "channel" || existingPair.get(decision.pairKey)) {
+      asChannel.run(room.id);
+      continue;
+    }
+    if (decision.action === "agent") {
+      asAgentDm.run(
+        organizationId,
+        decision.agentName,
+        JSON.stringify([decision.userId]),
+        decision.userId,
+        decision.agentId,
+        decision.pairKey,
+        room.id,
+      );
+      continue;
+    }
+    asUserDm.run(
+      organizationId,
+      decision.title,
+      JSON.stringify(decision.userIds),
+      decision.userIds[0],
+      decision.userIds[1],
+      decision.pairKey,
+      room.id,
+    );
+  }
+}
+
 function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   if (id === "001_create_tables") sqlite.exec(CREATE_TABLES_SQL);
   else if (id === "002_add_columns") addColumns(sqlite);
@@ -800,7 +926,8 @@ function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   else if (id === "004_indexes_and_constraints") applyConstraints(sqlite);
   else if (id === "005_session_organization") bindSessionOrganizations(sqlite);
   else if (id === "006_repair_memberships") repairMemberships(sqlite);
-  else migrateUserLocalPaths(sqlite);
+  else if (id === "007_user_local_paths") migrateUserLocalPaths(sqlite);
+  else migratePrivateDms(sqlite);
 }
 
 export function migrate(sqlite: Database.Database): void {

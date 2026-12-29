@@ -41,6 +41,7 @@ interface SidebarProps {
   onSelectProject: (projectId: string) => void;
   onSwitchOrganization: (organizationId: string) => void;
   onCreateRoom: (kind: "channel" | "dm", title: string, workingDir?: string) => Promise<void>;
+  onNewDm: () => void;
   onDeleteRoom: (roomId: string) => void;
   onNewBoard: () => void;
   onNewCard: () => void;
@@ -68,6 +69,7 @@ export function Sidebar({
   onSelectProject,
   onSwitchOrganization,
   onCreateRoom,
+  onNewDm,
   onDeleteRoom,
   onNewBoard,
   onNewCard,
@@ -79,7 +81,6 @@ export function Sidebar({
   const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
   const [orgOpen, setOrgOpen] = useState(false);
   const [channelForm, setChannelForm] = useState(false);
-  const [dmForm, setDmForm] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -182,7 +183,7 @@ export function Sidebar({
           icon="rooms"
           label="Rooms"
           active={selection.type === "rooms" || selection.type === "room"}
-          end={String(channels.length + cardRooms.length + dms.length)}
+          end={String(channels.length + cardRooms.length)}
           count
           onClick={() => onSelect({ type: "rooms" })}
         />
@@ -228,13 +229,14 @@ export function Sidebar({
         ))}
         <div className="section">
           Direct Messages
-          <button type="button" aria-label="New DM" onClick={() => setDmForm((value) => !value)} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
+          <button type="button" aria-label="New DM" onClick={onNewDm} style={{ background: "none", border: 0, color: "inherit", cursor: "pointer" }}>
             <Icon name="plus" />
           </button>
         </div>
         {dms.map((room) => {
-          const agent = matchDmAgent(room.title, agents);
+          const agent = room.dmPeerKind === "agent" ? agents.find((item) => item.id === room.dmPeerId) ?? matchDmAgent(room.title, agents) : null;
           const role = agent ? roles.find((item) => item.agentId === agent.id) : undefined;
+          const label = room.dmPeerName ?? room.title;
           return (
             <button
               key={room.id}
@@ -242,13 +244,19 @@ export function Sidebar({
               className={`nav ${selection.type === "room" && selection.roomId === room.id ? "active" : ""}`}
               onClick={() => onSelect({ type: "room", roomId: room.id, kind: "dm" })}
             >
-              <AgentAvatar name={agent?.name ?? room.title} avatarUrl={agent?.avatarUrl} handle={agent?.handle} role={role?.role} size={19} />
-              <span>@{agent?.handle ?? room.title.replace(/^@/, "")}</span>
+              <AgentAvatar
+                name={label}
+                avatarUrl={room.dmPeerAvatarUrl ?? agent?.avatarUrl}
+                handle={room.dmPeerHandle ?? agent?.handle}
+                role={role?.role}
+                human={room.dmPeerKind === "user"}
+                size={19}
+              />
+              <span>{label}</span>
               {role?.role ? <span className="end">{role.role}</span> : <span className="end"><i className="dot" style={{ width: 5, height: 5 }} /></span>}
             </button>
           );
         })}
-        {dmForm ? <RoomForm kind="dm" onCreate={onCreateRoom} onDone={() => setDmForm(false)} /> : null}
       </div>
       <div className="sidebottom">
         <button

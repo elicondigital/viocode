@@ -10,11 +10,17 @@ export function ChatPane({
   onActivity,
   onOpenCard,
   onCardEvent,
+  placeholder = "Message the room, or @mention an agent...",
+  skipProjectRoles = false,
+  hideMention = false,
 }: {
   roomId: string;
   onActivity?: () => void;
   onOpenCard?: (cardId: string) => void;
   onCardEvent?: (card: Card) => void;
+  placeholder?: string;
+  skipProjectRoles?: boolean;
+  hideMention?: boolean;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [agents, setAgents] = useState<LiveAgent[]>([]);
@@ -49,16 +55,18 @@ export function ChatPane({
         if (!cancelled) setProfiles(rows);
       })
       .catch(() => undefined);
-    api<Room>(`/api/rooms/${roomId}`)
-      .then((room) => api<ProjectAgentRole[]>(`/api/projects/${room.projectId}/agent-roles`))
-      .then((rows) => {
-        if (!cancelled) setRoles(rows);
-      })
-      .catch(() => undefined);
+    if (!skipProjectRoles) {
+      api<Room>(`/api/rooms/${roomId}`)
+        .then((room) => (room.projectId ? api<ProjectAgentRole[]>(`/api/projects/${room.projectId}/agent-roles`) : []))
+        .then((rows) => {
+          if (!cancelled) setRoles(rows);
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
-  }, [roomId]);
+  }, [roomId, skipProjectRoles]);
 
   useEffect(() => {
     const close = roomSocket(
@@ -122,7 +130,8 @@ export function ChatPane({
         {error ? <p className="px-4 text-xs text-deny">{error}</p> : null}
         <Composer
           roomId={roomId}
-          placeholder="Message the room, or @mention an agent..."
+          placeholder={placeholder}
+          hideMention={hideMention}
           onSend={async (body, attachmentIds) => {
             const message = await api<Message>(`/api/rooms/${roomId}/messages`, {
               method: "POST",
@@ -143,6 +152,7 @@ export function ChatPane({
             profiles={profiles}
             roles={roles}
             onOpenCard={onOpenCard}
+            hideMention={hideMention}
             onClose={() => setThreadId(null)}
           />
         </div>

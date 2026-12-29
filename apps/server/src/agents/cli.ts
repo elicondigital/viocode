@@ -40,7 +40,7 @@ export function createCliAdapter(
     available: () => exists(spec.command),
     async run(input, sink) {
       if (!(await exists(spec.command))) {
-        const message = `${spec.label} is not on PATH (looked for ${spec.command}). Install the CLI, or mention @mock.`;
+        const message = `${spec.label} is not on PATH (looked for ${spec.command}). Install the CLI, or use @mock in a channel or card room.`;
         sink.emit({ type: "error", message });
         return { status: "failed", output: message };
       }

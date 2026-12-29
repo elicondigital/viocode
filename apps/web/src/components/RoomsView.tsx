@@ -13,6 +13,7 @@ export function RoomsView({
   onOpenCard,
   onOpenDm,
   onCreateRoom,
+  onNewDm,
   onCreatedCard,
 }: {
   project: Project | null;
@@ -23,6 +24,7 @@ export function RoomsView({
   onOpenCard: (cardId: string) => void;
   onOpenDm: (roomId: string) => void;
   onCreateRoom: (kind: "channel" | "dm", title: string, workingDir?: string) => Promise<void>;
+  onNewDm: () => void;
   onCreatedCard: (cardId: string) => void;
 }) {
   const [filter, setFilter] = useState<RoomFilter>("all");
@@ -54,8 +56,8 @@ export function RoomsView({
         onCreatedCard(card.id);
         return;
       }
-      if (creating === "channel" || creating === "dm") {
-        await onCreateRoom(creating, next);
+      if (creating === "channel") {
+        await onCreateRoom("channel", next);
         setTitle("");
         setCreating(null);
       }
@@ -79,7 +81,7 @@ export function RoomsView({
               <Icon name="plus" />
               Channel
             </button>
-            <button type="button" className="btn" onClick={() => setCreating("dm")}>
+            <button type="button" className="btn" onClick={onNewDm}>
               <Icon name="plus" />
               Direct message
             </button>
@@ -109,7 +111,7 @@ export function RoomsView({
             autoFocus
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            placeholder={creating === "channel" ? "Channel name" : creating === "dm" ? "Direct message name" : "Card room title"}
+            placeholder={creating === "channel" ? "Channel name" : "Card room title"}
             aria-label="New room title"
           />
           <button type="submit" className="btn primary">
@@ -128,7 +130,7 @@ export function RoomsView({
         </form>
       ) : null}
       {error ? <p className="px-5 py-2 text-sm text-deny">{error}</p> : null}
-      {!project ? <p className="px-5 py-4 muted">Select a project to see its rooms.</p> : null}
+      {!project ? <p className="px-5 py-4 muted">Select a project to see its channels and cards. Direct messages stay available.</p> : null}
       <div className="rooms-list">
         {rooms.length === 0 ? <p className="muted">No rooms in this view yet.</p> : null}
         {rooms.map(({ room, type }) => (
@@ -146,7 +148,7 @@ export function RoomsView({
               {type === "channel" ? <span className="hash">#</span> : type === "card" ? <Icon name="branch" /> : <Icon name="rooms" />}
             </span>
             <span className="grow">
-              <span className="rooms-name">{type === "channel" ? `#${room.title.replace(/^#/, "")}` : room.title}</span>
+              <span className="rooms-name">{type === "channel" ? `#${room.title.replace(/^#/, "")}` : room.dmPeerName ?? room.title}</span>
               <span className="rooms-meta">
                 {type === "channel" ? "Channel" : type === "card" ? "Card room" : "Direct message"}
                 {room.workingDir ? ` · ${room.workingDir}` : ""}

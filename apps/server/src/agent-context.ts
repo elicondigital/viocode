@@ -1,5 +1,6 @@
 import type { AgentMemory, AgentProfile, Card, ProjectAgentRole, Room } from "@viocode/core";
 import { CARD_DIRECTIVE_INSTRUCTIONS } from "./card-directives.js";
+import { filterMemoriesForRun } from "./dm-privacy.js";
 import { MEMORY_DIRECTIVE_INSTRUCTIONS } from "./memory-directives.js";
 import type { MemoryStore } from "./memory.js";
 import type { Store } from "./store.js";
@@ -11,12 +12,13 @@ export async function composeAgentInstructions(options: {
   memory: MemoryStore;
   agent: AgentProfile | null;
   prompt: string;
-  projectId: string;
+  projectId: string | null;
   organizationId?: string;
   room?: Room;
   card?: Card | null;
 }): Promise<{ instructions: string; memories: string[] }> {
   const sections: string[] = [];
+  const privateDm = options.room?.kind === "dm";
   if (options.agent?.instructions.trim()) sections.push(options.agent.instructions.trim());
 
   const consciousness = options.agent
@@ -26,8 +28,11 @@ export async function composeAgentInstructions(options: {
         tier: "consciousness",
       })
     : [];
-  if (consciousness.length > 0) {
-    sections.push(`Consciousness (always loaded):\n${consciousness.map((item) => `- ${item.text}`).join("\n")}`);
+  const visibleConsciousness = options.room
+    ? await filterMemoriesForRun(options.store, consciousness, options.room)
+    : consciousness;
+  if (visibleConsciousness.length > 0) {
+    sections.push(`Consciousness (always loaded):\n${visibleConsciousness.map((item) => `- ${item.text}`).join("\n")}`);
   }
 
   const lookup = options.agent
@@ -35,19 +40,22 @@ export async function composeAgentInstructions(options: {
         options.prompt,
         {
           agentId: options.agent.id,
-          projectId: options.projectId,
+          projectId: options.projectId ?? undefined,
           organizationId: options.organizationId,
           tier: "memory",
         },
         6,
       )
-    : await options.memory.search(
-        options.prompt,
-        { projectId: options.projectId, organizationId: options.organizationId, tier: "memory" },
-        6,
-      );
-  if (lookup.length > 0) {
-    sections.push(`Relevant memories:\n${lookup.map((item) => `- ${item.text}`).join("\n")}`);
+    : options.projectId
+      ? await options.memory.search(
+          options.prompt,
+          { projectId: options.projectId, organizationId: options.organizationId, tier: "memory" },
+          6,
+        )
+      : [];
+  const visibleLookup = options.room ? await filterMemoriesForRun(options.store, lookup, options.room) : lookup;
+  if (visibleLookup.length > 0) {
+    sections.push(`Relevant memories:\n${visibleLookup.map((item) => `- ${item.text}`).join("\n")}`);
   }
 
   const collective = await options.memory.search(
@@ -55,28 +63,36 @@ export async function composeAgentInstructions(options: {
     { organizationId: options.organizationId, tier: "collective" },
     6,
   );
-  if (collective.length > 0) {
-    sections.push(`Collective Consciousness:\n${collective.map((item) => `- ${item.text}`).join("\n")}`);
+  const visibleCollective = options.room ? await filterMemoriesForRun(options.store, collective, options.room) : collective;
+  if (visibleCollective.length > 0) {
+    sections.push(`Collective Consciousness:\n${visibleCollective.map((item) => `- ${item.text}`).join("\n")}`);
   }
 
-  const roster = await options.store.listProjectAgentRoles(options.projectId);
-  if (roster.length > 0) {
-    sections.push(`Project roster:\n${roster.map(formatRosterLine).join("\n")}`);
-    sections.push(
-      "To hand work to another agent on this project, mention their @handle in your reply. They will be invoked in this same room and thread.",
-    );
-  } else {
-    const agents = await options.store.listAgents(options.organizationId);
-    if (agents.length > 0) {
+  if (!privateDm && options.projectId) {
+    const roster = await options.store.listProjectAgentRoles(options.projectId);
+    if (roster.length > 0) {
+      sections.push(`Project roster:\n${roster.map(formatRosterLine).join("\n")}`);
       sections.push(
-        `Workspace agents:\n${agents.map((agent) => `- @${agent.handle} (${agent.name})`).join("\n")}`,
+        "To hand work to another agent on this project, mention their @handle in your reply. They will be invoked in this same room and thread.",
       );
+    } else {
+      const agents = await options.store.listAgents(options.organizationId);
+      if (agents.length > 0) {
+        sections.push(
+          `Workspace agents:\n${agents.map((agent) => `- @${agent.handle} (${agent.name})`).join("\n")}`,
+        );
+      }
     }
   }
 
-  if (options.agent) sections.push(MEMORY_DIRECTIVE_INSTRUCTIONS);
+  if (options.agent && !privateDm) sections.push(MEMORY_DIRECTIVE_INSTRUCTIONS);
+  if (privateDm) {
+    sections.push(
+      "This is a private direct message. Reply only to the person in this conversation. Do not mention other agents, do not hand work off, and do not write shared memories or board cards.",
+    );
+  }
 
-  const board = await options.store.listCards(options.projectId);
+  const board = !privateDm && options.projectId ? await options.store.listCards(options.projectId) : [];
   if (options.card) {
     sections.push(
       [
@@ -102,9 +118,9 @@ export async function composeAgentInstructions(options: {
   sections.push(
     "The current request is the message under \"Current message (act on this now):\". Earlier room messages are context for references and pending work. Do not redo requests that were already completed.",
   );
-  sections.push(CARD_DIRECTIVE_INSTRUCTIONS);
+  if (!privateDm) sections.push(CARD_DIRECTIVE_INSTRUCTIONS);
 
-  const memories = [...lookup, ...collective].map((item) => item.text);
+  const memories = [...visibleLookup, ...visibleCollective].map((item) => item.text);
   return { instructions: sections.join("\n\n"), memories };
 }
 

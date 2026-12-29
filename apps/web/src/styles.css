@@ -1957,6 +1957,31 @@ kbd {
   background: #252e30;
 }
 
+.dm-picker {
+  max-height: min(70vh, 560px);
+  overflow: auto;
+}
+
+.dm-picker-label {
+  margin: 0;
+  padding: 10px 14px 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.dm-picker button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dm-picker button:disabled {
+  opacity: 0.6;
+}
+
 .msg-toolbar {
   position: absolute;
   top: -10px;
@@ -2165,5 +2190,14 @@ kbd {
   .roomhead h1,
   .boardhead h1 {
     font-size: 18px;
+  }
+
+  .roommeta form {
+    width: 100%;
+  }
+
+  .roommeta input {
+    min-width: 0;
+    flex: 1 1 140px;
   }
 }

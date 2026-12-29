@@ -12,6 +12,7 @@ export function ThreadPanel({
   profiles = [],
   roles = [],
   onOpenCard,
+  hideMention = false,
   onClose,
 }: {
   roomId: string;
@@ -21,6 +22,7 @@ export function ThreadPanel({
   profiles?: AgentProfile[];
   roles?: ProjectAgentRole[];
   onOpenCard?: (cardId: string) => void;
+  hideMention?: boolean;
   onClose: () => void;
 }) {
   const [parent, setParent] = useState<Message | null>(null);
@@ -86,7 +88,8 @@ export function ThreadPanel({
       </div>
       <Composer
         roomId={roomId}
-        placeholder="Reply in thread. Mention @mock to invoke an agent."
+        placeholder={hideMention ? "Reply in thread" : "Reply in thread. Mention @mock to invoke an agent."}
+        hideMention={hideMention}
         submitLabel="Reply"
         onSend={async (body, attachmentIds) => {
           const reply = await api<Message>(`/api/rooms/${roomId}/messages`, {
