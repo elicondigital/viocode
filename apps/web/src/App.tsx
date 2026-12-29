@@ -15,7 +15,6 @@ import { AgentsView } from "./components/AgentsView";
 import { Board } from "./components/Board";
 import { CardRoom } from "./components/CardRoom";
 import { CollectiveView } from "./components/CollectiveView";
-import { Icon } from "./components/icons";
 import { LoginView } from "./components/LoginView";
 import { RoomsView } from "./components/RoomsView";
 import { RoomView } from "./components/RoomView";
@@ -225,7 +224,6 @@ export function App() {
     ? (["claude", "codex", "opencode"] as const).filter((name) => runner.clis[name]).join(", ")
     : "";
   const hostLabel = runner ? `${runner.hostname || runner.name} · online${cliList ? ` · ${cliList}` : ""}` : "Runner offline";
-  const urlLabel = typeof window !== "undefined" ? window.location.host : "viocode";
 
   const searchHits = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -264,22 +262,12 @@ export function App() {
   }
 
   return (
-    <div className="stage">
+    <div className="shell">
       <div className="window">
         <header className="titlebar">
-          <div className="traffic" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </div>
-          <div className="chrome-center">
+          <div className="brand">
             <i className="diamond" />
-            <b style={{ fontWeight: 600 }}>Viocode</b>
-            <span style={{ color: "#4b5558" }}>/</span>
-            <span className="url">
-              <Icon name="lock" size={10} />
-              {urlLabel}
-            </span>
+            <b>Viocode</b>
           </div>
           <div className="chrome-right">
             <i className="dot" style={{ width: 5, height: 5, background: runnerOnline ? undefined : "#91988f" }} />
