@@ -5,6 +5,7 @@ export const SCHEMA_MIGRATION_IDS = [
   "003_backfill",
   "004_indexes_and_constraints",
   "005_session_organization",
+  "006_repair_memberships",
 ] as const;
 
 export type SchemaMigrationId = (typeof SCHEMA_MIGRATION_IDS)[number];

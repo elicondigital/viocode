@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type AppSettings, type ConnectedRunnerInfo, type DetectedCli, type Organization, type OrganizationMember, type Project, type ProjectGitIntegration, type ProjectJiraConfig, type ProviderConfig } from "../api";
+import { isLoopbackAlias, pageControlPlaneUrl, runnerConnectServer } from "../control-plane";
 
 const PROVIDERS: Array<{ kind: ProviderConfig["kind"]; label: string; secret: boolean }> = [
   { kind: "cli-claude", label: "Claude Code CLI", secret: false },
@@ -25,7 +26,9 @@ export function SettingsView({
   const [runners, setRunners] = useState<ConnectedRunnerInfo[]>([]);
   const [runnerToken, setRunnerToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [controlPlaneUrl, setControlPlaneUrl] = useState(localStorage.getItem("viocode.controlPlaneUrl") ?? "http://127.0.0.1:8787");
+  const [controlPlaneUrl, setControlPlaneUrl] = useState(
+    localStorage.getItem("viocode.controlPlaneUrl") ?? pageControlPlaneUrl(),
+  );
   const [repoPath, setRepoPath] = useState(project?.repoRoot ?? "");
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +79,13 @@ export function SettingsView({
     setRunners(nextRunners);
     sessionStorage.setItem("viocode.runnerToken", tokenResponse.token);
     setRunnerToken(tokenResponse.token);
-    if (nextSettings.controlPlaneUrl) setControlPlaneUrl(nextSettings.controlPlaneUrl);
+    if (nextSettings.controlPlaneUrl) {
+      setControlPlaneUrl(
+        isLoopbackAlias(nextSettings.controlPlaneUrl, window.location)
+          ? pageControlPlaneUrl()
+          : nextSettings.controlPlaneUrl,
+      );
+    }
     if (nextGit) {
       setGit({
         provider: nextGit.provider,
@@ -114,16 +123,18 @@ export function SettingsView({
   }, [project?.id]);
 
   async function saveControlPlane() {
-    localStorage.setItem("viocode.controlPlaneUrl", controlPlaneUrl);
+    const nextUrl = isLoopbackAlias(controlPlaneUrl, window.location) ? pageControlPlaneUrl() : controlPlaneUrl;
+    localStorage.setItem("viocode.controlPlaneUrl", nextUrl);
+    setControlPlaneUrl(nextUrl);
     const saved = await api<AppSettings>("/api/settings", {
       method: "PATCH",
-      body: JSON.stringify({ controlPlaneUrl }),
+      body: JSON.stringify({ controlPlaneUrl: nextUrl }),
     });
     setSettings(saved);
     setNotice("Control plane URL saved.");
   }
 
-  const runnerServer = controlPlaneUrl.replace(/\/$/, "") || "http://127.0.0.1:8787";
+  const runnerServer = runnerConnectServer(controlPlaneUrl);
   const runnerCommand = [
     "npm run runner -- connect",
     `--server ${runnerServer}`,

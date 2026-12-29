@@ -544,12 +544,94 @@ WHERE sessions.user_id = users.id
   AND users.active_organization_id IS NOT NULL;
 `;
 
+const REPAIR_MEMBERSHIPS_SQL = `
+DO $$
+DECLARE
+  rec RECORD;
+  personal_org_id TEXT;
+  next_slug TEXT;
+  now_ts TIMESTAMPTZ := NOW();
+BEGIN
+  FOR rec IN
+    SELECT id, handle, display_name, active_organization_id
+    FROM users
+  LOOP
+    personal_org_id := NULL;
+    SELECT o.id
+      INTO personal_org_id
+    FROM organizations o
+    JOIN organization_members m ON m.organization_id = o.id
+    WHERE m.user_id = rec.id
+      AND o.kind = 'personal'
+      AND o.created_by_user_id = rec.id
+    ORDER BY o.created_at ASC
+    LIMIT 1;
+
+    IF personal_org_id IS NULL THEN
+      personal_org_id := 'org_repair_' || substr(md5(rec.id), 1, 16);
+      next_slug := CASE
+        WHEN rec.id = 'local' THEN 'personal-local'
+        ELSE 'personal-' || COALESCE(NULLIF(rec.handle, ''), 'user')
+      END;
+      IF EXISTS (SELECT 1 FROM organizations WHERE slug = next_slug) THEN
+        next_slug := next_slug || '-' || substr(md5(personal_org_id), 1, 6);
+      END IF;
+
+      INSERT INTO organizations (id, name, slug, kind, invite_code, created_by_user_id, created_at, updated_at)
+      VALUES (
+        personal_org_id,
+        CASE WHEN rec.id = 'local' THEN 'Personal' ELSE COALESCE(rec.display_name, 'Owner') || '''s workspace' END,
+        next_slug,
+        'personal',
+        'repair-' || substr(md5(personal_org_id), 1, 10),
+        rec.id,
+        now_ts,
+        now_ts
+      )
+      ON CONFLICT (id) DO NOTHING;
+
+      INSERT INTO organization_members (id, organization_id, user_id, role, created_at)
+      SELECT
+        'omb_repair_' || substr(md5(personal_org_id || rec.id), 1, 12),
+        personal_org_id,
+        rec.id,
+        'owner',
+        now_ts
+      WHERE NOT EXISTS (
+        SELECT 1 FROM organization_members
+        WHERE organization_id = personal_org_id AND user_id = rec.id
+      );
+    END IF;
+
+    IF rec.active_organization_id IS NULL
+      OR rec.active_organization_id = ''
+      OR NOT EXISTS (
+        SELECT 1 FROM organization_members
+        WHERE user_id = rec.id AND organization_id = rec.active_organization_id
+      )
+    THEN
+      UPDATE users
+      SET active_organization_id = personal_org_id, updated_at = now_ts
+      WHERE id = rec.id;
+    END IF;
+  END LOOP;
+END $$;
+
+UPDATE sessions
+SET organization_id = users.active_organization_id
+FROM users
+WHERE sessions.user_id = users.id
+  AND sessions.organization_id IS NULL
+  AND users.active_organization_id IS NOT NULL;
+`;
+
 const POSTGRES_STEPS: Record<(typeof SCHEMA_MIGRATION_IDS)[number], string> = {
   "001_create_tables": CREATE_TABLES_SQL,
   "002_add_columns": ADD_COLUMNS_SQL,
   "003_backfill": BACKFILL_SQL,
   "004_indexes_and_constraints": INDEXES_AND_CONSTRAINTS_SQL,
   "005_session_organization": SESSION_ORGANIZATION_SQL,
+  "006_repair_memberships": REPAIR_MEMBERSHIPS_SQL,
 };
 
 /** Concatenated SQL kept for callers that still inspect the bootstrap script. */

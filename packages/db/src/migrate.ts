@@ -656,12 +656,67 @@ function applyConstraints(sqlite: Database.Database): void {
   sqlite.exec(INDEXES_SQL);
 }
 
+function repairMemberships(sqlite: Database.Database): void {
+  const users = sqlite
+    .prepare(`SELECT id, handle, display_name, active_organization_id FROM users`)
+    .all() as Array<{ id: string; handle: string; display_name: string; active_organization_id: string | null }>;
+  const findPersonal = sqlite.prepare(
+    `SELECT o.id AS id
+     FROM organizations o
+     JOIN organization_members m ON m.organization_id = o.id
+     WHERE m.user_id = ? AND o.kind = 'personal' AND o.created_by_user_id = ?
+     ORDER BY o.created_at ASC
+     LIMIT 1`,
+  );
+  const slugTaken = sqlite.prepare(`SELECT 1 FROM organizations WHERE slug = ?`);
+  const insertOrg = sqlite.prepare(
+    `INSERT INTO organizations (id, name, slug, kind, invite_code, created_by_user_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'personal', ?, ?, ?, ?)`,
+  );
+  const insertMember = sqlite.prepare(
+    `INSERT INTO organization_members (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`,
+  );
+  const memberOf = sqlite.prepare(`SELECT 1 FROM organization_members WHERE organization_id = ? AND user_id = ?`);
+  const setActive = sqlite.prepare(`UPDATE users SET active_organization_id = ?, updated_at = ? WHERE id = ?`);
+  const now = Date.now();
+
+  for (const user of users) {
+    const existing = findPersonal.get(user.id, user.id) as { id: string } | undefined;
+    let organizationId = existing?.id;
+    if (!organizationId) {
+      organizationId = createId("org");
+      let slug = user.id === "local" ? "personal-local" : `personal-${user.handle || "user"}`;
+      if (slugTaken.get(slug)) slug = `${slug}-${organizationId.slice(-6)}`;
+      insertOrg.run(
+        organizationId,
+        user.id === "local" ? "Personal" : `${user.display_name}'s workspace`,
+        slug,
+        `repair-${organizationId.slice(-8)}`,
+        user.id,
+        now,
+        now,
+      );
+      insertMember.run(createId("omb"), organizationId, user.id, now);
+    } else if (!memberOf.get(organizationId, user.id)) {
+      insertMember.run(createId("omb"), organizationId, user.id, now);
+    }
+
+    const active = user.active_organization_id?.trim() || "";
+    if (!active || !memberOf.get(active, user.id)) {
+      setActive.run(organizationId, now, user.id);
+    }
+  }
+
+  bindSessionOrganizations(sqlite);
+}
+
 function runStep(sqlite: Database.Database, id: SchemaMigrationId): void {
   if (id === "001_create_tables") sqlite.exec(CREATE_TABLES_SQL);
   else if (id === "002_add_columns") addColumns(sqlite);
   else if (id === "003_backfill") backfill(sqlite);
   else if (id === "004_indexes_and_constraints") applyConstraints(sqlite);
-  else bindSessionOrganizations(sqlite);
+  else if (id === "005_session_organization") bindSessionOrganizations(sqlite);
+  else repairMemberships(sqlite);
 }
 
 export function migrate(sqlite: Database.Database): void {
