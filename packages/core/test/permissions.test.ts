@@ -11,6 +11,7 @@ import { installCliTools } from "../src/cli-tools.js";
 import {
   buildCliArgs,
   createSecretRedactor,
+  claudeAutoUnavailableAtStartup,
   detectPermissionDenial,
   effectivePermissionLevel,
   isBlockedServerEnvKey,
@@ -67,8 +68,9 @@ describe("CLI permission policy", () => {
     expect(claude.join(" ")).toContain("WebFetch");
     expect(claude.join(" ")).toContain("Read");
     expect(claude.join(" ")).not.toContain("$GITHUB_TOKEN");
-    if (caps.sandboxAvailable) expect(claude.join(" ")).toContain("sandbox");
-    else expect(claude.join(" ")).not.toContain("sandbox");
+    expect(claude.join(" ")).not.toContain("sandbox");
+    expect(claude.join(" ")).not.toContain("Bash(find *)");
+    expect(claude.join(" ")).not.toContain("Bash(git branch *)");
     expect(claude).not.toContain("--bare");
     expect(claude).not.toContain("--restricted");
     expect(claude).not.toContain("bypassPermissions");
@@ -101,14 +103,11 @@ describe("CLI permission policy", () => {
     expect(broadFallback).toContain("dontAsk");
     expect(broadFallback.join(" ")).toContain("Bash,Read,Edit,Write");
 
-    const chatSandbox = buildCliArgs("claude", "review this", {
-      level: "read",
-      capabilities: { ...caps, sandboxAvailable: true },
-    });
-    expect(chatSandbox).toContain("dontAsk");
-    expect(chatSandbox).not.toContain("auto");
-    expect(chatSandbox.join(" ")).toContain("sandbox");
-    expect(chatSandbox.join(" ")).toContain("Bash(cat *)");
+    const chat = buildCliArgs("claude", "review this", { level: "read", capabilities: caps });
+    expect(chat).toContain("dontAsk");
+    expect(chat).not.toContain("auto");
+    expect(chat.join(" ")).not.toContain("sandbox");
+    expect(chat.join(" ")).toContain("Bash(cat *)");
 
     const full = buildCliArgs("codex", "fix it", { level: "full", capabilities: caps });
     expect(full).toContain("danger-full-access");
@@ -289,6 +288,27 @@ describe("permission denial hints", () => {
     expect(permissionDenialHint({ level: "read" })).toMatch(/read-only/);
     expect(permissionDenialHint({ level: "workspace", localMax: "workspace" })).toMatch(/permissions full/);
     expect(permissionDenialHint({ level: "full", runnerOutdated: true })).toMatch(/too old/);
+  });
+
+  it("retries auto mode only when the CLI reports it unavailable at startup", () => {
+    expect(
+      claudeAutoUnavailableAtStartup({
+        stderr: "Auto mode isn't available. Starting the session in Manual.",
+        stdout: "done",
+      }),
+    ).toBe(true);
+    expect(
+      claudeAutoUnavailableAtStartup({
+        stderr: "",
+        stdout: '{"type":"system","subtype":"init","permissionMode":"default","message":"auto mode is unavailable"}\n{"type":"result","result":"ok"}',
+      }),
+    ).toBe(true);
+    expect(
+      claudeAutoUnavailableAtStartup({
+        stderr: "",
+        stdout: '{"type":"result","result":"Auto mode is unavailable in this reply, but the job finished."}',
+      }),
+    ).toBe(false);
   });
 });
 

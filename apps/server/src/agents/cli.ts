@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import {
-  claudeAutoModeUnavailable,
+  claudeAutoUnavailableAtStartup,
   claudeUsedAutoMode,
   createClaudeStreamParser,
   createSecretRedactor,
@@ -144,12 +144,11 @@ export function createCliAdapter(
             stderr = redactSecretValues(stderr, prepared.secrets);
             const parsed = streamParser?.finish(stdout);
             const output = parsed?.streamed ? redactSecretValues(parsed.output, prepared.secrets) : stdout;
-            const combined = `${stderr}\n${output}`;
             if (
               permissionModeAuto &&
               spec.command === "claude" &&
               claudeUsedAutoMode(prepared.args) &&
-              claudeAutoModeUnavailable(combined)
+              claudeAutoUnavailableAtStartup({ stderr, stdout })
             ) {
               runOnce(false);
               return;

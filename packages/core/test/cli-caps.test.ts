@@ -2,7 +2,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { clearCliCapabilityCache, detectClaudeSandboxAvailable, detectCliCapabilities } from "../src/cli-caps.js";
+import { clearCliCapabilityCache, detectCliCapabilities } from "../src/cli-caps.js";
 import { buildCliArgs } from "../src/permissions.js";
 
 const tempDirs: string[] = [];
@@ -62,7 +62,6 @@ process.stdout.write("--permission-mode --permission-prompts --allowedTools --di
       streamJson: false,
       verbose: false,
       permissionModeAuto: false,
-      sandboxAvailable: detectClaudeSandboxAvailable(`${bin}${path.delimiter}${path.dirname(process.execPath)}`),
       codexAskForApproval: false,
       skipGitRepoCheck: false,
     });

@@ -368,7 +368,6 @@ const CHAT_BASH = [
   "Bash(git log *)",
   "Bash(git show *)",
   "Bash(git rev-parse *)",
-  "Bash(git branch *)",
   "Bash(ls *)",
   "Bash(ls)",
   "Bash(pwd)",
@@ -379,7 +378,6 @@ const CHAT_BASH = [
   "Bash(wc *)",
   "Bash(cut *)",
   "Bash(cd *)",
-  "Bash(find *)",
   "Bash(echo *)",
 ];
 
@@ -408,7 +406,7 @@ export function claudePermissionMode(level: PermissionLevel, capabilities?: CliC
   return "acceptEdits";
 }
 
-export function claudeSettingsJson(level: PermissionLevel, capabilities?: CliCapabilities): string {
+export function claudeSettingsJson(level: PermissionLevel): string {
   if (level === "full") {
     return JSON.stringify({
       permissions: {
@@ -416,21 +414,6 @@ export function claudeSettingsJson(level: PermissionLevel, capabilities?: CliCap
         blockWritesOutsideWorkingDirectories: false,
       },
     });
-  }
-  if (level === "read") {
-    const settings: Record<string, unknown> = {
-      permissions: {
-        blockReadsOutsideWorkingDirectories: true,
-        blockWritesOutsideWorkingDirectories: true,
-      },
-    };
-    if (capabilities?.sandboxAvailable) {
-      settings.sandbox = {
-        enabled: true,
-        autoAllowBashIfSandboxed: false,
-      };
-    }
-    return JSON.stringify(settings);
   }
   return JSON.stringify({
     permissions: {
@@ -456,7 +439,7 @@ export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): 
     args.push("--disallowedTools", claudeDisallowedTools(options.level));
   }
   if (caps.settings) {
-    args.push("--settings", claudeSettingsJson(options.level, caps));
+    args.push("--settings", claudeSettingsJson(options.level));
   }
   if (caps.streamJson) {
     args.push("--output-format", "stream-json");
@@ -510,7 +493,6 @@ export function opencodePermissionJson(level: PermissionLevel): string {
         "git log *": "allow",
         "git show *": "allow",
         "git rev-parse *": "allow",
-        "git branch *": "allow",
         "ls *": "allow",
         ls: "allow",
         pwd: "allow",
@@ -521,7 +503,6 @@ export function opencodePermissionJson(level: PermissionLevel): string {
         "wc *": "allow",
         "cut *": "allow",
         "cd *": "allow",
-        "find *": "allow",
       },
     });
   }
@@ -576,6 +557,26 @@ export function claudeAutoModeUnavailable(text: string): boolean {
   return /auto mode (isn'?t|is not) available|starting (the session )?in Manual|permission[- ]mode auto.{0,40}unavailable|auto mode is unavailable/i.test(
     text,
   );
+}
+
+export function claudeInitEventText(stdout: string): string {
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as { type?: unknown; subtype?: unknown };
+      if (parsed?.type === "system" && parsed?.subtype === "init") return trimmed;
+    } catch {
+      continue;
+    }
+  }
+  return "";
+}
+
+export function claudeAutoUnavailableAtStartup(options: { stderr: string; stdout: string }): boolean {
+  if (claudeAutoModeUnavailable(options.stderr)) return true;
+  const init = claudeInitEventText(options.stdout);
+  return Boolean(init) && claudeAutoModeUnavailable(init);
 }
 
 export function claudeUsedAutoMode(args: string[]): boolean {

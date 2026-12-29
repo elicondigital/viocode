@@ -8,7 +8,7 @@ import {
   createSecretRedactor,
   evaluatePath,
   loadGuardrailFile,
-  claudeAutoModeUnavailable,
+  claudeAutoUnavailableAtStartup,
   claudeUsedAutoMode,
   detectCliCapabilities,
   prepareCliJob,
@@ -192,7 +192,11 @@ async function runCommand(
   };
   const prepared = prepareCliJob(jobOptions);
   const first = await spawnCli(spec.command, prepared.args, cwd, prepared.env, prepared.secrets, job.jobId, send);
-  if (spec.command === "claude" && claudeUsedAutoMode(prepared.args) && claudeAutoModeUnavailable(first.text)) {
+  if (
+    spec.command === "claude" &&
+    claudeUsedAutoMode(prepared.args) &&
+    claudeAutoUnavailableAtStartup({ stderr: first.stderr, stdout: first.stdout })
+  ) {
     const fallback = prepareCliJob({
       ...jobOptions,
       capabilities: { ...capabilities, permissionModeAuto: false },
@@ -234,7 +238,7 @@ function spawnCli(
   secrets: string[],
   jobId: string,
   send: (message: RunnerClientMessage) => void,
-): Promise<{ status: "succeeded" | "failed"; text: string }> {
+): Promise<{ status: "succeeded" | "failed"; text: string; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     if (!cwd || !existsSync(cwd)) {
       reject(new Error("The runner refused to start a job without a working directory."));
@@ -279,8 +283,8 @@ function spawnCli(
       if (parsed) parsed.push(stdout);
       const finished = parsed?.finish(stdout);
       const text = finished?.streamed ? redactSecretValues(finished.output, secrets) : stdout;
-      if (code === 0 && !finished?.isError) resolve({ status: "succeeded", text });
-      else resolve({ status: "failed", text: (stderr || text || `${command} exited ${code ?? "unknown"}`).trim() });
+      if (code === 0 && !finished?.isError) resolve({ status: "succeeded", text, stdout, stderr });
+      else resolve({ status: "failed", text: (stderr || text || `${command} exited ${code ?? "unknown"}`).trim(), stdout, stderr });
     });
   });
 }

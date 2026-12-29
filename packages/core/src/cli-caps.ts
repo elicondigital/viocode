@@ -1,6 +1,4 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants } from "node:fs";
-import path from "node:path";
 
 export interface CliCapabilities {
   permissionMode: boolean;
@@ -11,7 +9,6 @@ export interface CliCapabilities {
   streamJson: boolean;
   verbose: boolean;
   permissionModeAuto: boolean;
-  sandboxAvailable: boolean;
   codexAskForApproval: boolean;
   skipGitRepoCheck: boolean;
 }
@@ -28,7 +25,6 @@ export function conservativeCliCapabilities(): CliCapabilities {
     streamJson: false,
     verbose: false,
     permissionModeAuto: false,
-    sandboxAvailable: false,
     codexAskForApproval: true,
     skipGitRepoCheck: true,
   };
@@ -53,7 +49,6 @@ export function detectCliCapabilities(command: string, pathEnv = process.env.PAT
     streamJson: help.includes("--output-format"),
     verbose: help.includes("--verbose"),
     permissionModeAuto: permissionModeChoicesIncludeAuto(help),
-    sandboxAvailable: command === "claude" ? detectClaudeSandboxAvailable(pathEnv) : false,
     codexAskForApproval: help.includes("--ask-for-approval") || help.includes("-a, --ask-for-approval"),
     skipGitRepoCheck: help.includes("--skip-git-repo-check"),
   };
@@ -83,25 +78,6 @@ export function permissionModeChoicesIncludeAuto(help: string): boolean {
     (match) => match[1],
   );
   return modes.includes("auto") && modes.some((mode) => mode !== "auto");
-}
-
-export function detectClaudeSandboxAvailable(pathEnv = process.env.PATH ?? "", platform = process.platform): boolean {
-  if (platform === "darwin") return true;
-  if (platform !== "linux") return false;
-  return commandOnPath("bwrap", pathEnv);
-}
-
-function commandOnPath(command: string, pathEnv: string): boolean {
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    try {
-      accessSync(path.join(dir, command), constants.X_OK);
-      return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
 }
 
 function readHelp(command: string, args: string[], pathEnv: string): string {
