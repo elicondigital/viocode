@@ -69,7 +69,7 @@ export function CardRoom({
   const dir = room?.workingDir || project?.repoRoot || card.worktreePath;
 
   return (
-    <section className="flex h-full min-h-0 min-w-0 overflow-hidden">
+    <section className="card-room flex h-full min-h-0 min-w-0 overflow-hidden">
       <div className="room">
         <header className="roomhead">
           <div className="roomtop">
@@ -167,9 +167,18 @@ export function CardRoom({
         />
       </div>
       {detailsOpen ? (
-        <CardDetailsPanel card={card} columns={columns} onClose={() => setDetailsOpen(false)} onCard={setCard} />
+        <div className="pane-slot details-slot open">
+          <button type="button" className="pane-backdrop" aria-label="Close card details" onClick={() => setDetailsOpen(false)} />
+          <CardDetailsPanel card={card} columns={columns} onClose={() => setDetailsOpen(false)} onCard={setCard} />
+        </div>
       ) : (
-        <div className={reviewOpen ? "contents" : "hidden lg:contents"}>
+        <div className={`pane-slot review-slot ${reviewOpen ? "open" : ""}`}>
+          {reviewOpen ? <button type="button" className="pane-backdrop" aria-label="Close review" onClick={() => setReviewOpen(false)} /> : null}
+          {reviewOpen ? (
+            <button type="button" className="btn pane-close" onClick={() => setReviewOpen(false)}>
+              Close review
+            </button>
+          ) : null}
           <ReviewPanel cardId={card.id} refreshToken={reviewToken} />
         </div>
       )}

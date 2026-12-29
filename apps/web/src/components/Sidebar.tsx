@@ -63,6 +63,7 @@ interface SidebarProps {
   onSearch: () => void;
   agentsRunning?: number;
   runnerOnline?: boolean;
+  drawerOpen?: boolean;
 }
 
 export function Sidebar({
@@ -98,6 +99,7 @@ export function Sidebar({
   onLogin,
   onSearch,
   runnerOnline = false,
+  drawerOpen = false,
 }: SidebarProps) {
   const [roles, setRoles] = useState<ProjectAgentRole[]>([]);
   const [orgOpen, setOrgOpen] = useState(false);
@@ -188,7 +190,7 @@ export function Sidebar({
   }
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${drawerOpen ? "open" : ""}`} id="workspace-drawer">
       <button type="button" className="workspace" onClick={() => setOrgOpen((value) => !value)}>
         <div className="orglogo">{orgLetter}</div>
         <div className="grow">
@@ -221,13 +223,6 @@ export function Sidebar({
           <kbd>⌘ K</kbd>
         </span>
       </button>
-      <div className="mobile-nav">
-        <Nav icon="board" label="Board" active={selection.type === "board"} onClick={() => onSelect({ type: "board" })} />
-        <Nav icon="rooms" label="Rooms" active={selection.type === "rooms" || selection.type === "room"} onClick={() => onSelect({ type: "rooms" })} />
-        <Nav icon="agents" label="Agents" active={selection.type === "agents"} onClick={() => onSelect({ type: "agents" })} />
-        <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
-        <Nav icon="settings" label="Settings" active={selection.type === "settings" || selection.type === "board-settings"} onClick={() => onSelect({ type: "settings" })} />
-      </div>
       <div className="side-scroll">
         <div className="section" style={{ marginTop: 0 }}>
           Projects
@@ -303,18 +298,18 @@ export function Sidebar({
         <div className="divider" />
         <div style={{ height: 10 }} />
         <div className="desktop-nav">
-        <Nav icon="board" label="Board" active={selection.type === "board"} onClick={() => onSelect({ type: "board" })} />
-        <Nav
-          icon="rooms"
-          label="Rooms"
-          active={selection.type === "rooms" || selection.type === "room"}
-          end={String(channels.length + cardRooms.length)}
-          count
-          onClick={() => onSelect({ type: "rooms" })}
-        />
-        <Nav icon="agents" label="Agents" active={selection.type === "agents"} end={String(agents.length)} onClick={() => onSelect({ type: "agents" })} />
-        <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
-        <Nav icon="settings" label="Settings" active={selection.type === "settings" || selection.type === "board-settings"} onClick={() => onSelect({ type: "settings" })} />
+          <Nav icon="board" label="Board" active={selection.type === "board"} onClick={() => onSelect({ type: "board" })} />
+          <Nav
+            icon="rooms"
+            label="Rooms"
+            active={selection.type === "rooms" || selection.type === "room"}
+            end={String(channels.length + cardRooms.length)}
+            count
+            onClick={() => onSelect({ type: "rooms" })}
+          />
+          <Nav icon="agents" label="Agents" active={selection.type === "agents"} end={String(agents.length)} onClick={() => onSelect({ type: "agents" })} />
+          <Nav icon="saved" label="Saved" active={selection.type === "saved"} onClick={() => onSelect({ type: "saved" })} />
+          <Nav icon="settings" label="Settings" active={selection.type === "settings" || selection.type === "board-settings"} onClick={() => onSelect({ type: "settings" })} />
         </div>
         <div className="section">
           Channels

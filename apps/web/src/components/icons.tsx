@@ -38,6 +38,7 @@ const PATHS: Record<string, ReactNode> = {
       <circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none" />
     </>
   ),
+  menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   check: <path d="m5 12 4 4L19 6" />,
   branch: (
     <>

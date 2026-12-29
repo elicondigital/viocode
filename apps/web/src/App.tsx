@@ -28,6 +28,8 @@ import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
 import { isOrgAdminRole, parseSettingsHash, settingsHash, type SettingsArea } from "./settings-nav";
 import { projectSearchHint } from "./project-groups";
+import { Icon } from "./components/icons";
+import { useNarrowScreen } from "./use-narrow";
 
 export function App() {
   const [session, setSession] = useState<AuthSessionInfo | null>(null);
@@ -54,6 +56,8 @@ export function App() {
   const [boardCreateTick, setBoardCreateTick] = useState(0);
   const [cardCreateTick, setCardCreateTick] = useState(0);
   const [dmPickerOpen, setDmPickerOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const narrow = useNarrowScreen();
   const projectIdRef = useRef<string | null>(null);
   projectIdRef.current = project?.id ?? null;
 
@@ -190,11 +194,18 @@ export function App() {
         event.preventDefault();
         setSearchOpen(true);
       }
-      if (event.key === "Escape") setSearchOpen(false);
+      if (event.key === "Escape") {
+        setSearchOpen(false);
+        setNavOpen(false);
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  useEffect(() => {
+    if (!narrow) setNavOpen(false);
+  }, [narrow]);
 
   useEffect(() => {
     function applyHash() {
@@ -202,27 +213,35 @@ export function App() {
       if (!parsed) return;
       if (parsed.area === "board") {
         setSelection({ type: "board-settings" });
+        setNavOpen(false);
         return;
       }
       setSettingsArea(parsed.area);
       setFocusRunners(Boolean(parsed.runners));
       setSelection({ type: "settings" });
+      setNavOpen(false);
     }
     applyHash();
     window.addEventListener("hashchange", applyHash);
     return () => window.removeEventListener("hashchange", applyHash);
   }, []);
 
+  function closeNav() {
+    setNavOpen(false);
+  }
+
   function openSettings(area: SettingsArea = "personal", runners = false) {
     setSettingsArea(area);
     setFocusRunners(runners);
     setSelection({ type: "settings" });
     window.location.hash = settingsHash(area, runners);
+    closeNav();
   }
 
   function openBoardSettings() {
     setSelection({ type: "board-settings" });
     window.location.hash = settingsHash("board");
+    closeNav();
   }
 
   async function switchOrganization(organizationId: string) {
@@ -236,6 +255,7 @@ export function App() {
     setDms([]);
     setCardRooms([]);
     setSelection({ type: "board" });
+    closeNav();
     await loadWorkspace();
   }
 
@@ -245,6 +265,7 @@ export function App() {
     localStorage.setItem("viocode.projectId", next.id);
     await refreshRooms(next.id);
     setSelection({ type: "board" });
+    closeNav();
   }
 
   async function createProject(name: string, repoRoot: string, groupId: string | null) {
@@ -254,6 +275,7 @@ export function App() {
     });
     await loadWorkspace(created.id);
     setSelection({ type: "board" });
+    closeNav();
   }
 
   async function createGroup(name: string) {
@@ -320,6 +342,7 @@ export function App() {
     });
     await refreshRooms(project.id);
     setSelection({ type: "room", roomId: room.id, kind });
+    closeNav();
   }
 
   async function openDirectMessage(candidate: DmCandidate) {
@@ -330,6 +353,7 @@ export function App() {
     await refreshDms();
     setDmPickerOpen(false);
     setSelection({ type: "room", roomId: room.id, kind: "dm" });
+    closeNav();
   }
 
   async function deleteRoom(roomId: string) {
@@ -414,19 +438,39 @@ export function App() {
   }
 
   return (
-    <div className="shell">
+    <div className={`shell ${navOpen ? "nav-open" : ""}`}>
       <div className="window">
         <header className="titlebar">
+          <button
+            type="button"
+            className="nav-toggle"
+            aria-label={navOpen ? "Close workspace menu" : "Open workspace menu"}
+            aria-expanded={navOpen}
+            aria-controls="workspace-drawer"
+            onClick={() => setNavOpen((value) => !value)}
+          >
+            <Icon name={navOpen ? "x" : "menu"} />
+          </button>
           <div className="brand">
             <i className="diamond" />
             <b>Viocode</b>
           </div>
+          <button
+            type="button"
+            className="titlebar-runner"
+            onClick={() => openSettings("personal", true)}
+            aria-label={runnerOnline ? "Runner online" : "Runner offline"}
+          >
+            <i className={runnerOnline ? "pulse" : "dot"} style={runnerOnline ? undefined : { background: "#91988f" }} />
+            <span>{runnerOnline ? "Online" : "Offline"}</span>
+          </button>
           <div className="chrome-right">
             <i className="dot" style={{ width: 5, height: 5, background: runnerOnline ? undefined : "#91988f" }} />
             {hostLabel}
           </div>
         </header>
         <div className="app">
+          {navOpen ? <button type="button" className="nav-backdrop" aria-label="Close workspace menu" onClick={closeNav} /> : null}
           <Sidebar
             organization={organization}
             organizations={organizations}
@@ -441,9 +485,13 @@ export function App() {
             authMode={session.authMode}
             agents={agents}
             runner={runner}
+            drawerOpen={navOpen}
             onSelect={(next) => {
               if (next.type === "settings") openSettings("personal", Boolean(next.runners));
-              else setSelection(next);
+              else {
+                setSelection(next);
+                closeNav();
+              }
             }}
             onSelectProject={(projectId) => void selectProject(projectId)}
             onSwitchOrganization={(organizationId) => void switchOrganization(organizationId)}
@@ -453,10 +501,12 @@ export function App() {
             onNewBoard={() => {
               setSelection({ type: "board" });
               setBoardCreateTick((value) => value + 1);
+              closeNav();
             }}
             onNewCard={() => {
               setSelection({ type: "board" });
               setCardCreateTick((value) => value + 1);
+              closeNav();
             }}
             onCreateGroup={createGroup}
             onRenameGroup={renameGroup}
@@ -465,9 +515,18 @@ export function App() {
             onRenameProject={renameProject}
             onDeleteProject={deleteProject}
             canDeleteBoards={isOrgAdminRole(organization?.role)}
-            onLogout={() => void logout()}
-            onLogin={() => setNeedsLogin(true)}
-            onSearch={() => setSearchOpen(true)}
+            onLogout={() => {
+              closeNav();
+              void logout();
+            }}
+            onLogin={() => {
+              closeNav();
+              setNeedsLogin(true);
+            }}
+            onSearch={() => {
+              closeNav();
+              setSearchOpen(true);
+            }}
             agentsRunning={agentsRunning}
             runnerOnline={runnerOnline}
           />
@@ -484,14 +543,20 @@ export function App() {
                 agentsRunning={agentsRunning}
                 user={session.user}
                 hosted={Boolean(session.hosted)}
-                onOpenCard={(card) => setSelection({ type: "card", cardId: card.id })}
+                onOpenCard={(card) => {
+                  setSelection({ type: "card", cardId: card.id });
+                  closeNav();
+                }}
                 onSelectProject={(projectId) => void selectProject(projectId)}
                 onCreateProject={createProject}
                 onProject={(next) => {
                   setProject(next);
                   setProjects((rows) => rows.map((row) => (row.id === next.id ? next : row)));
                 }}
-                onOpenCollective={() => setSelection({ type: "collective" })}
+                onOpenCollective={() => {
+                  setSelection({ type: "collective" });
+                  closeNav();
+                }}
                 onOpenBoardSettings={openBoardSettings}
                 createBoardTick={boardCreateTick}
                 createCardTick={cardCreateTick}
@@ -503,14 +568,24 @@ export function App() {
                 channels={channels}
                 cardRooms={cardRooms}
                 dms={dms}
-                onOpenChannel={(roomId) => setSelection({ type: "room", roomId, kind: "channel" })}
-                onOpenCard={(cardId) => setSelection({ type: "card", cardId })}
-                onOpenDm={(roomId) => setSelection({ type: "room", roomId, kind: "dm" })}
+                onOpenChannel={(roomId) => {
+                  setSelection({ type: "room", roomId, kind: "channel" });
+                  closeNav();
+                }}
+                onOpenCard={(cardId) => {
+                  setSelection({ type: "card", cardId });
+                  closeNav();
+                }}
+                onOpenDm={(roomId) => {
+                  setSelection({ type: "room", roomId, kind: "dm" });
+                  closeNav();
+                }}
                 onCreateRoom={createRoom}
                 onNewDm={() => setDmPickerOpen(true)}
                 onCreatedCard={(cardId) => {
                   if (project) void refreshRooms(project.id);
                   setSelection({ type: "card", cardId });
+                  closeNav();
                 }}
               />
             ) : null}
@@ -610,6 +685,7 @@ export function App() {
                   hit.go();
                   setSearchOpen(false);
                   setSearch("");
+                  closeNav();
                 }}
               >
                 {hit.label} <span className="muted">· {hit.hint}</span>
