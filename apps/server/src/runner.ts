@@ -1,7 +1,9 @@
 import {
   cliCommandForAdapter,
   evaluatePlan,
+  fingerprintDiff,
   isLocalCliAdapter,
+  requiresApproval,
   redactSecretValues,
   secretValuesFromEnv,
   summarizeEvaluation,
@@ -298,11 +300,15 @@ async function runAdapter(
     let status: AgentRunStatus = result.status === "cancelled" ? "cancelled" : result.status;
     let summaryBody: string | null = null;
     const realFiles = dispatched?.changedFiles ?? (cwd ? await options.worktrees.changedFiles(cwd) : []);
-    const plan = realFiles.length > 0
+    const commitsAhead = !dispatched && cwd ? await options.worktrees.commitsAhead(cwd) : 0;
+    const cardWork = Boolean(options.room.cardId) && (realFiles.length > 0 || commitsAhead > 0);
+    const gatedPush =
+      cardWork && (requiresApproval(options.policy, "push") || requiresApproval(options.policy, "open_pull_request"));
+    const plan = realFiles.length > 0 || cardWork
       ? {
           paths: realFiles,
-          action: local?.plan?.action ?? "commit",
-          steps: local?.plan?.steps ?? realFiles.length,
+          action: gatedPush ? "push" : (local?.plan?.action ?? "commit"),
+          steps: local?.plan?.steps ?? Math.max(realFiles.length, 1),
           elapsedMs: local?.plan?.elapsedMs ?? 0,
           tokens: local?.plan?.tokens ?? 0,
         }
@@ -340,11 +346,14 @@ async function runAdapter(
           detail: `${evaluation.action} requires human approval.`,
         });
         if (options.room.cardId) {
+          const cached = dispatched ? options.runners?.cachedDiff(options.room.cardId) : null;
+          const unified = cached?.unified ?? (cwd ? (await options.worktrees.diff(cwd)).unified : "");
           await ensureApprovalRequest({
             store: options.store,
             cardId: options.room.cardId,
             policy: options.policy,
             agentRunId: run.id,
+            diffFingerprint: unified ? fingerprintDiff(unified) : null,
           });
         }
       }

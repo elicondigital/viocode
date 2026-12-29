@@ -53,9 +53,51 @@ export async function changedFiles(worktreePath: string): Promise<string[]> {
   return files;
 }
 
+export async function reviewBase(worktreePath: string): Promise<string | null> {
+  const branchPoint = await worktreeBranchPoint(worktreePath);
+  if (branchPoint) return branchPoint;
+  for (const ref of ["main", "master", "origin/HEAD", "origin/main", "origin/master"]) {
+    try {
+      const { stdout } = await exec("git", ["merge-base", "HEAD", ref], { cwd: worktreePath });
+      if (stdout.trim()) return stdout.trim();
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return null;
+}
+
+async function worktreeBranchPoint(worktreePath: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("git", ["worktree", "list", "--porcelain"], { cwd: worktreePath });
+    const blocks = stdout.split("\n\n");
+    for (const block of blocks) {
+      const branch = /(?:^|\n)branch refs\/heads\/(.+)/.exec(block)?.[1]?.trim();
+      if (!branch || branch.startsWith("viocode/card-")) continue;
+      const merge = await exec("git", ["merge-base", "HEAD", branch], { cwd: worktreePath });
+      if (merge.stdout.trim()) return merge.stdout.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function commitsAhead(worktreePath: string): Promise<number> {
+  const base = await reviewBase(worktreePath);
+  if (!base) return 0;
+  try {
+    const { stdout } = await exec("git", ["rev-list", "--count", `${base}..HEAD`], { cwd: worktreePath });
+    return Number(stdout.trim()) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 export async function unifiedDiff(worktreePath: string): Promise<{ files: ReviewFile[]; unified: string }> {
   await exec("git", ["add", "-N", "."], { cwd: worktreePath }).catch(() => undefined);
-  const { stdout } = await exec("git", ["diff", "HEAD"], { cwd: worktreePath, maxBuffer: 8_000_000 });
+  const base = await reviewBase(worktreePath);
+  const { stdout } = await exec("git", ["diff", base ?? "HEAD"], { cwd: worktreePath, maxBuffer: 8_000_000 });
   let unified = stdout;
   const untracked = await untrackedFiles(worktreePath);
   for (const file of untracked) {

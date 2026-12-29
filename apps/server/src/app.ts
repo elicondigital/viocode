@@ -1284,6 +1284,8 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
         fetchImpl,
         hosted,
         allowEnvFallback: !hosted,
+        runners,
+        organizationId: c.get("tenant").organization.id,
       });
       return c.json(result);
     } catch (error) {

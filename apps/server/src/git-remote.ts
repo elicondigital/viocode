@@ -1,19 +1,18 @@
 import { execFile } from "node:child_process";
+import { tmpdir } from "node:os";
 import { promisify } from "node:util";
-import type { GitProviderId } from "@viocode/core";
+import {
+  classifyPushError,
+  httpsRemoteUrl,
+  parseGitRemote,
+  prepareGitPushEnv,
+  stripRemoteCredentials,
+  type GitProviderId,
+} from "@viocode/core";
 
 const exec = promisify(execFile);
 
-export function stripRemoteCredentials(remote: string): string {
-  try {
-    const url = new URL(remote);
-    url.username = "";
-    url.password = "";
-    return url.toString().replace(/\/$/, "");
-  } catch {
-    return remote;
-  }
-}
+export { stripRemoteCredentials };
 
 export function defaultRemoteUrl(provider: GitProviderId, owner: string, repo: string, baseUrl?: string | null): string {
   if (provider === "github") {
@@ -30,16 +29,9 @@ export function defaultRemoteUrl(provider: GitProviderId, owner: string, repo: s
   return `${root}/scm/${owner.toLowerCase()}/${repo}.git`;
 }
 
-export function gitAuthArgs(provider: GitProviderId, token: string, username?: string | null): string[] {
-  if (provider === "bitbucket-cloud" && username) {
-    const basic = Buffer.from(`${username}:${token}`).toString("base64");
-    return ["-c", `http.extraHeader=AUTHORIZATION: basic ${basic}`];
-  }
-  return ["-c", `http.extraHeader=AUTHORIZATION: bearer ${token}`];
-}
-
-export async function resolvePushRemote(repoRoot: string, fallback: string | null): Promise<string> {
+export async function resolvePushRemote(repoRoot: string | null, fallback: string | null): Promise<string> {
   if (fallback) return stripRemoteCredentials(fallback);
+  if (!repoRoot) throw new Error("No git remote is configured for this project.");
   try {
     const { stdout } = await exec("git", ["remote", "get-url", "origin"], { cwd: repoRoot });
     return stripRemoteCredentials(stdout.trim());
@@ -48,29 +40,76 @@ export async function resolvePushRemote(repoRoot: string, fallback: string | nul
   }
 }
 
+export async function readCheckoutRemote(repoRoot: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("git", ["remote", "get-url", "origin"], { cwd: repoRoot });
+    return stripRemoteCredentials(stdout.trim()) || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function detectDefaultBaseBranch(repoRoot: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: repoRoot });
+    const symbolic = stdout.trim();
+    if (symbolic.startsWith("origin/")) return symbolic.slice("origin/".length);
+  } catch {
+    /* fall through */
+  }
+  try {
+    const { stdout } = await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repoRoot });
+    const head = stdout.trim();
+    if (head && head !== "HEAD" && !head.startsWith("viocode/card-")) return head;
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
+export async function gitCommitIdentity(cwd: string): Promise<{ name: string; email: string }> {
+  const read = async (key: string) => {
+    try {
+      const { stdout } = await exec("git", ["config", "--get", key], { cwd });
+      return stdout.trim();
+    } catch {
+      return "";
+    }
+  };
+  return {
+    name: (await read("user.name")) || "Viocode",
+    email: (await read("user.email")) || "viocode@local",
+  };
+}
+
 export async function pushBranch(options: {
   worktreePath: string;
   remoteUrl: string;
   branchName: string;
-  provider: GitProviderId;
-  token: string;
+  provider?: GitProviderId | null;
+  token?: string | null;
   username?: string | null;
+  bitbucketServerBaseUrl?: string | null;
 }): Promise<void> {
   const remote = stripRemoteCredentials(options.remoteUrl);
-  const args = [
-    ...gitAuthArgs(options.provider, options.token, options.username),
-    "push",
-    remote,
-    `HEAD:refs/heads/${options.branchName}`,
-  ];
+  const prepared = prepareGitPushEnv({
+    toolsRoot: tmpdir(),
+    remoteUrl: remote,
+    token: options.token,
+    username: options.username,
+    provider: options.provider ?? parseGitRemote(remote)?.provider ?? null,
+    bitbucketServerBaseUrl: options.bitbucketServerBaseUrl,
+  });
+  const pushUrl = prepared.token ? httpsRemoteUrl(remote) : remote;
   try {
-    await exec("git", args, {
+    await exec("git", ["push", pushUrl, `HEAD:refs/heads/${options.branchName}`], {
       cwd: options.worktreePath,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: prepared.env,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "git push failed";
-    throw new Error(redactSecrets(message, options.token));
+    const redacted = redactSecrets(message, options.token ?? "");
+    throw new Error(classifyPushError(redacted).message);
   }
 }
 

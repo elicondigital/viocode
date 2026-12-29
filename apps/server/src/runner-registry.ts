@@ -6,6 +6,7 @@ import {
   requestedPermissionForJob,
   RUNNER_ALLOWLIST_PROTOCOL_VERSION,
   RUNNER_PROTOCOL_VERSION,
+  RUNNER_PUSH_PROTOCOL_VERSION,
   type ConnectedRunnerInfo,
   type ReviewFile,
   type RunnerClientMessage,
@@ -32,6 +33,15 @@ export interface RunnerDiffResult {
   worktreePath: string | null;
 }
 
+export interface RunnerPushResult {
+  branchName: string;
+  headSha: string;
+  committed: boolean;
+  usedExistingCredentials: boolean;
+  remoteUrl: string | null;
+  defaultBaseBranch: string | null;
+}
+
 interface PendingJob {
   resolve: (result: RunnerJobResult) => void;
   reject: (error: Error) => void;
@@ -40,6 +50,11 @@ interface PendingJob {
 
 interface PendingDiff {
   resolve: (result: RunnerDiffResult) => void;
+  reject: (error: Error) => void;
+}
+
+interface PendingPush {
+  resolve: (result: RunnerPushResult) => void;
   reject: (error: Error) => void;
 }
 
@@ -75,6 +90,7 @@ export class RunnerRegistry {
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly jobs = new Map<string, PendingJob>();
   private readonly diffs = new Map<string, PendingDiff>();
+  private readonly pushes = new Map<string, PendingPush>();
   private readonly inspects = new Map<string, PendingInspect>();
   private readonly cachedDiffs = new Map<string, RunnerDiffResult>();
   private pingTimer: NodeJS.Timeout | null = null;
@@ -160,6 +176,26 @@ export class RunnerRegistry {
           unified: message.unifiedDiff ?? "",
           changedFiles: message.changedFiles ?? [],
           worktreePath: message.worktreePath ?? null,
+        });
+        return;
+      }
+      if (message.type === "runner:push-result") {
+        const pending = this.pushes.get(message.requestId);
+        if (!pending) return;
+        this.pushes.delete(message.requestId);
+        if (!message.ok) {
+          const error = new Error(message.message ?? "Runner push failed.") as Error & { code?: string };
+          error.code = message.code;
+          pending.reject(error);
+          return;
+        }
+        pending.resolve({
+          branchName: message.branchName ?? "",
+          headSha: message.headSha ?? "",
+          committed: Boolean(message.committed),
+          usedExistingCredentials: Boolean(message.usedExistingCredentials),
+          remoteUrl: message.remoteUrl ?? null,
+          defaultBaseBranch: message.defaultBaseBranch ?? null,
         });
         return;
       }
@@ -418,6 +454,62 @@ export class RunnerRegistry {
 
   cachedDiff(cardId: string): RunnerDiffResult | null {
     return this.cachedDiffs.get(cardId) ?? null;
+  }
+
+  runnerSupportsPush(session: { protocolVersion: number }): boolean {
+    return session.protocolVersion >= RUNNER_PUSH_PROTOCOL_VERSION;
+  }
+
+  async requestPush(options: {
+    runnerId: string;
+    cardId: string;
+    repoPath: string;
+    branchName: string;
+    worktreePath: string;
+    remoteUrl: string;
+    defaultBaseBranch: string;
+    commitMessage: string;
+    diffFingerprint?: string | null;
+    env?: Record<string, string>;
+  }): Promise<RunnerPushResult> {
+    const session = this.sessions.get(options.runnerId);
+    if (!session || session.socket.readyState !== session.socket.OPEN) {
+      throw new Error("The selected runner is no longer connected.");
+    }
+    if (session.protocolVersion < RUNNER_PUSH_PROTOCOL_VERSION) {
+      throw new Error("This runner is outdated and cannot push after approval. Copy the install command in Settings and rerun it on your computer.");
+    }
+    const requestId = `psh_${randomBytes(8).toString("hex")}`;
+    return await new Promise<RunnerPushResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pushes.delete(requestId);
+        reject(new Error("Runner push timed out."));
+      }, 60_000);
+      timer.unref?.();
+      this.pushes.set(requestId, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.send(session.socket, {
+        type: "runner:push",
+        requestId,
+        cardId: options.cardId,
+        repoPath: options.repoPath,
+        branchName: options.branchName,
+        worktreePath: options.worktreePath,
+        remoteUrl: options.remoteUrl,
+        defaultBaseBranch: options.defaultBaseBranch,
+        commitMessage: options.commitMessage,
+        diffFingerprint: options.diffFingerprint ?? null,
+        env: options.env,
+      });
+    });
   }
 
   close(): void {

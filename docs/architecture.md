@@ -91,7 +91,7 @@ Auth uses the same Bearer token or session rules as the rest of the API. `VIOCOD
 After connect, the runner sends:
 
 ```json
-{ "type": "runner:hello", "runnerId": "rnr_...", "name": "laptop", "hostname": "laptop", "clis": { "claude": true, "codex": false, "opencode": true, "git": true }, "repos": ["/home/you/Projects/app"], "protocolVersion": 3, "allowedFolders": ["/home/you/Projects"], "permissionLevel": "workspace" }
+{ "type": "runner:hello", "runnerId": "rnr_...", "name": "laptop", "hostname": "laptop", "clis": { "claude": true, "codex": false, "opencode": true, "git": true }, "repos": ["/home/you/Projects/app"], "protocolVersion": 4, "allowedFolders": ["/home/you/Projects"], "permissionLevel": "workspace" }
 ```
 
 The runner heartbeats, answers `runner:ping`, and reconnects with exponential backoff. The control plane tracks sessions in `RunnerRegistry` and lists them at `GET /api/runners`.
@@ -105,6 +105,8 @@ Job frames:
 | runner to server | `runner:complete` | Final output, `git status`, `git diff`, and path guardrail evaluation |
 | runner to server | `runner:error` | Job failed before completion |
 | server to runner | `runner:diff` | Fetch a fresh worktree diff for the review panel |
+| server to runner | `runner:push` | After a person approves, commit leftover worktree changes and push the card branch |
+| runner to server | `runner:push-result` | Push result, head SHA, and a redacted error when the push is refused |
 
 On execute, the runner creates or reuses `.viocode/worktrees/<card id>` on branch `viocode/card-<id>` when a folder is configured.
 
@@ -154,11 +156,11 @@ The loader reads `guardrails.yaml` from the repo root and falls back to `guardra
 
 `review_comments` stores inline comments anchored to file and line. `POST /api/cards/:id/comments` saves the comment and posts a linked message into the card room.
 
-GitHub, Bitbucket Cloud, and Bitbucket Server remain behind `GitProvider`. Each project can store provider, base URL, owner or workspace, repo slug, default base branch, and an encrypted token. If the executing agent profile has `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, that token is used for the push and pull request. Tokens are never written into git remote URLs on disk.
+GitHub, Bitbucket Cloud, and Bitbucket Server remain behind `GitProvider`. Each project can store provider, base URL, owner or workspace, repo slug, default base branch, and an encrypted token. If those Git settings are empty, Viocode reads owner and repo from the checkout remote. If the executing agent profile has `GITHUB_TOKEN` or `BITBUCKET_TOKEN`, that token is used for the push and pull request. Tokens are never written into git remote URLs on disk.
 
-When `guardrails.yaml` requires approval for `push` or `open_pull_request`, the runner creates an `approval_requests` row. The Review panel shows Approve Push and Open PR, or Reject. Approval pushes the worktree branch with an HTTP extra header, opens or updates the pull request, stores `prUrl`, `prNumber`, and `prStatus` on the card, and posts a system message. Sync PR Comments and Status imports remote review comments and check state.
+When `guardrails.yaml` requires approval for `push` or `open_pull_request`, card work creates an `approval_requests` row bound to the card branch and the reviewed diff. The Review panel shows the runner or local worktree diff, plus Approve Push and Open PR, or Reject. After approval, leftover worktree changes are committed on the card branch. If a runner holds the worktree, that runner pushes. Hosted mode uses the approving user's own runner. Local in-process worktrees still push from the control plane. The push uses the agent `GITHUB_TOKEN` or Bitbucket token, else the board token, through the host-scoped credential helper. If no token is configured, the push falls back to the machine's existing git credentials and the room explains that a token is required to open the pull request. Tokens are never written to remotes, files, or logs. A later approval after more work updates the existing pull request. Sync PR Comments and Status imports remote review comments and check state.
 
-CLI permission flags deny `git push` and `gh pr create` where the CLI can express that rule. That is not a complete sandbox. A card job that can run ordinary commands may still find another way to publish a branch if the token and network are available. The enforceable approval gate remains the Viocode Review panel: the control plane pushes and opens the pull request only after a person approves.
+CLI permission flags deny `git push` and `gh pr create` where the CLI can express that rule. That is not a complete sandbox. A card job that can run ordinary commands may still find another way to publish a branch if the token and network are available. The enforceable approval gate remains the Viocode Review panel: Viocode pushes and opens the pull request only after a person approves. Agents should tell the user to approve the push on the card.
 
 ## 8. Data
 

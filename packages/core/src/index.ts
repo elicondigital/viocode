@@ -5,6 +5,7 @@ export * from "./cli-job.js";
 export * from "./cli-tools.js";
 export * from "./diff.js";
 export * from "./git-provider.js";
+export * from "./git-push.js";
 export * from "./guardrails.js";
 export * from "./ids.js";
 export * from "./issue-tracker.js";

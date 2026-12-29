@@ -276,7 +276,7 @@ export function permissionPromptSection(options: {
     "- Bitbucket reads, when a Bitbucket token is present: viocode-bitbucket env ; viocode-bitbucket whoami ; viocode-bitbucket repos ; viocode-bitbucket repo workspace/slug",
     "- gh reads GITHUB_TOKEN from the environment. Prefer viocode-github. If you use gh, run gh auth status, gh repo view, or gh repo list with no token argument.",
     "- Git over HTTPS uses a host-scoped credential helper for github.com and the Bitbucket host. Do not write tokens into remotes, credential stores, or files.",
-    "- Do not run git push, gh pr create, or otherwise open a pull request. Viocode holds those actions for a person when guardrails.yaml requires approval.",
+    "- Do not run git push, gh pr create, or otherwise open a pull request. When the work is ready, tell the user to review the diff on the card and approve the push there. Viocode pushes the card branch and opens the pull request only after that approval.",
   ];
   if (options.level === "read") {
     lines.push("- This is a chat job. Do not edit files, install packages, or run ordinary development commands.");
@@ -284,9 +284,9 @@ export function permissionPromptSection(options: {
       lines.push("- The working directory is a scratch folder for this chat, not a project worktree.");
     }
   } else if (options.level === "full") {
-    lines.push("- This is card work at the opt-in full level. Broader CLI access is enabled. Still do not push or open a pull request.");
+    lines.push("- This is card work at the opt-in full level. Broader CLI access is enabled. Still do not push or open a pull request. Ask the user to approve the push on the card.");
   } else {
-    lines.push("- This is card work. Edit files in the job worktree and run ordinary development commands such as tests and typecheck.");
+    lines.push("- This is card work. Edit files in the job worktree and run ordinary development commands such as tests and typecheck. Ask the user to approve the push on the card when the diff is ready.");
   }
   return lines.join("\n");
 }

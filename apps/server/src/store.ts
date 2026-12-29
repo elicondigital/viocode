@@ -2327,9 +2327,21 @@ export class Store {
     action?: string;
     requestedBy?: string | null;
     detail?: string;
+    branchName?: string | null;
+    diffFingerprint?: string | null;
   }): Promise<ApprovalRequest> {
     const pending = await this.getPendingApproval(input.cardId);
-    if (pending) return pending;
+    if (pending) {
+      if (input.branchName || input.diffFingerprint || input.detail) {
+        return this.bindPendingApproval(pending.id, {
+          branchName: input.branchName ?? pending.branchName,
+          diffFingerprint: input.diffFingerprint ?? pending.diffFingerprint,
+          detail: input.detail ?? pending.detail,
+          agentRunId: input.agentRunId ?? pending.agentRunId,
+        });
+      }
+      return pending;
+    }
     const { approvalRequests } = this.t();
     const now = new Date();
     const id = createId("apr");
@@ -2347,6 +2359,8 @@ export class Store {
         decidedBy: null,
         decidedAt: null,
         detail: input.detail ?? "Push and pull request are waiting for a person.",
+        branchName: input.branchName ?? null,
+        diffFingerprint: input.diffFingerprint ?? null,
         createdAt: now,
         updatedAt: now,
       }),
@@ -2383,6 +2397,32 @@ export class Store {
     );
     const latest = rows[rows.length - 1];
     return latest ? this.toApproval(latest) : null;
+  }
+
+  async bindPendingApproval(
+    id: string,
+    input: { branchName?: string | null; diffFingerprint?: string | null; detail?: string; agentRunId?: string | null },
+  ): Promise<ApprovalRequest> {
+    const existing = await this.getApproval(id);
+    if (!existing) throw new StoreError(404, "not_found", "Approval request not found.");
+    if (existing.status !== "pending") throw new StoreError(409, "conflict", "This approval request is already decided.");
+    const { approvalRequests } = this.t();
+    await run(
+      this.dialect,
+      this.db
+        .update(approvalRequests)
+        .set({
+          branchName: input.branchName ?? existing.branchName,
+          diffFingerprint: input.diffFingerprint ?? existing.diffFingerprint,
+          detail: input.detail ?? existing.detail,
+          agentRunId: input.agentRunId ?? existing.agentRunId,
+          updatedAt: new Date(),
+        })
+        .where(eq(approvalRequests.id, id)),
+    );
+    const updated = await this.getApproval(id);
+    if (!updated) throw new Error("Approval update failed");
+    return updated;
   }
 
   async decideApproval(id: string, status: ApprovalStatus, decidedBy: string, detail?: string): Promise<ApprovalRequest> {
@@ -3221,6 +3261,8 @@ export class Store {
       decidedBy: row.decidedBy,
       decidedAt: isoOrNull(row.decidedAt),
       detail: row.detail,
+      branchName: row.branchName ?? null,
+      diffFingerprint: row.diffFingerprint ?? null,
       createdAt: iso(row.createdAt),
       updatedAt: iso(row.updatedAt),
     };

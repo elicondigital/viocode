@@ -445,6 +445,8 @@ export const approvalRequests = pgTable(
     decidedBy: text("decided_by"),
     decidedAt: timestamp("decided_at", { withTimezone: true, mode: "date" }),
     detail: text("detail").notNull().default(""),
+    branchName: text("branch_name"),
+    diffFingerprint: text("diff_fingerprint"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull(),
   },
