@@ -97,9 +97,12 @@ describe("runner install scripts", () => {
     const repo = path.join(home, "project");
     await mkdir(repo, { recursive: true });
     await writeFile(path.join(repo, "README.md"), "keep me\n");
+    const customBin = path.join(home, "custom-tools");
+    await mkdir(customBin, { recursive: true });
     const env = {
       ...process.env,
       HOME: home,
+      PATH: `${customBin}${path.delimiter}${process.env.PATH ?? ""}`,
       XDG_DATA_HOME: path.join(home, ".local/share"),
       XDG_CONFIG_HOME: path.join(home, ".config"),
       XDG_STATE_HOME: path.join(home, ".local/state"),
@@ -112,7 +115,7 @@ describe("runner install scripts", () => {
       "--token",
       "first-token",
       "--repo",
-      repo,
+      "~/project",
       "--name",
       "test-laptop",
     ], env);
@@ -132,11 +135,17 @@ describe("runner install scripts", () => {
     const runSh = path.join(home, ".local/share/viocode-runner/run.sh");
     expect((await stat(runner)).isFile()).toBe(true);
     const wrapper = await readFile(runSh, "utf8");
-    expect(wrapper).toContain(".local/bin");
+    expect(wrapper).toContain(customBin);
+    expect(wrapper.indexOf(customBin)).toBeLessThan(wrapper.indexOf(".local/bin"));
+    expect(wrapper).toContain(".opencode/bin");
+    expect(wrapper).toContain(".bun/bin");
+    expect(wrapper).toContain("Library/pnpm");
     expect(wrapper).toContain("/opt/homebrew/bin");
     expect(wrapper).toContain("/usr/local/bin");
     expect(wrapper).not.toContain("first-token");
     expect(wrapper).toContain("sleep 300");
+    expect(install.stdout).toContain(`sh ${path.join(home, ".local/share/viocode-runner/uninstall.sh")}`);
+    expect((await stat(path.join(home, ".local/share/viocode-runner/uninstall.sh"))).isFile()).toBe(true);
 
     if (process.platform === "linux") {
       const unit = await readFile(path.join(home, ".config/systemd/user/viocode-runner.service"), "utf8");
@@ -159,15 +168,70 @@ describe("runner install scripts", () => {
     expect(reinstall.status, reinstall.stderr).toBe(0);
     expect(await readFile(tokenFile, "utf8")).toBe("second-token");
 
-    const uninstall = await runScript(path.join(repoRoot, "packages/runner/install/uninstall.sh"), [], env);
+    const worktree = path.join(repo, ".viocode", "worktrees", "card-1");
+    await mkdir(worktree, { recursive: true });
+    await writeFile(path.join(worktree, "keep.txt"), "uncommitted\n");
+
+    const localUninstall = path.join(home, ".local/share/viocode-runner/uninstall.sh");
+    const uninstall = await runScript(localUninstall, [], env);
     expect(uninstall.status, uninstall.stderr).toBe(0);
     await expect(stat(path.join(home, ".local/share/viocode-runner"))).rejects.toThrow();
     await expect(stat(path.join(home, ".config/viocode-runner"))).rejects.toThrow();
     expect(await readFile(path.join(repo, "README.md"), "utf8")).toBe("keep me\n");
+    expect(await readFile(path.join(worktree, "keep.txt"), "utf8")).toBe("uncommitted\n");
 
     const uninstallAgain = await runScript(path.join(repoRoot, "packages/runner/install/uninstall.sh"), [], env);
     expect(uninstallAgain.status, uninstallAgain.stderr).toBe(0);
     expect(await readFile(path.join(repo, "README.md"), "utf8")).toBe("keep me\n");
+    expect(await readFile(path.join(worktree, "keep.txt"), "utf8")).toBe("uncommitted\n");
+  });
+
+  it("retries launchctl bootstrap after a bootout race", async () => {
+    const server = await serveRunnerFiles();
+    const home = await makeHome();
+    const fakeBin = path.join(home, "fake-bin");
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(
+      path.join(fakeBin, "launchctl"),
+      `#!/bin/sh
+echo "$@" >> "$HOME/launchctl.log"
+if [ "$1" = "print" ]; then
+  exit 1
+fi
+if [ "$1" = "bootstrap" ]; then
+  count=$(cat "$HOME/bootstrap.count" 2>/dev/null || echo 0)
+  count=$((count + 1))
+  echo "$count" > "$HOME/bootstrap.count"
+  if [ "$count" -lt 2 ]; then
+    echo "Bootstrap failed: 5: Input/output error" >&2
+    exit 5
+  fi
+fi
+exit 0
+`,
+    );
+    await chmod(path.join(fakeBin, "launchctl"), 0o755);
+    const env = {
+      ...process.env,
+      HOME: home,
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
+      XDG_DATA_HOME: path.join(home, ".local/share"),
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      VIOCODE_RUNNER_OS: "Darwin",
+    };
+    const install = await runScript(
+      path.join(repoRoot, "packages/runner/install/install.sh"),
+      ["--server", server.url, "--token", "mac-token"],
+      env,
+    );
+    expect(install.status, install.stderr + install.stdout).toBe(0);
+    const log = await readFile(path.join(home, "launchctl.log"), "utf8");
+    const enableAt = log.indexOf("enable ");
+    const bootstrapAt = log.indexOf("bootstrap ");
+    expect(enableAt).toBeGreaterThanOrEqual(0);
+    expect(bootstrapAt).toBeGreaterThan(enableAt);
+    expect(await readFile(path.join(home, "bootstrap.count"), "utf8")).toBe("2\n");
+    expect(await readFile(path.join(home, "Library/LaunchAgents/io.viocode.runner.plist"), "utf8")).toContain("io.viocode.runner");
   });
 
   it("fails clearly when Node is missing", async () => {

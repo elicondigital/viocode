@@ -97,7 +97,7 @@ curl -fsSL http://127.0.0.1:8787/runner/install.sh | sh -s -- --server http://12
 
 That command downloads a self-contained runner bundle from the control plane, stores the token in `~/.config/viocode-runner/token` with owner-only permissions, and starts a per-user service. macOS uses launchd (`~/Library/LaunchAgents/io.viocode.runner.plist`). Linux uses a systemd user service (`~/.config/systemd/user/viocode-runner.service`). The service starts on login and restarts after crashes. Node.js 22 or newer is required. A git checkout and sudo are not required. Re-running the install command updates the existing install.
 
-The background service adds common tool directories to `PATH`, including `~/.local/bin`, Homebrew, and other user bin folders, so `claude`, `codex`, `opencode`, and `git` can be found even when the service starts with a minimal environment.
+The installer keeps the `PATH` of the shell that ran it, adds the directory of the Node used at install, and then appends common fallbacks such as `~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`, `~/Library/pnpm`, and Homebrew. The runner also appends those fallbacks at startup, so a user's own `PATH` order still wins.
 
 Logs:
 
@@ -108,6 +108,12 @@ Uninstall with the command in Settings, even when no fresh token is on screen:
 
 ```bash
 curl -fsSL http://127.0.0.1:8787/runner/uninstall.sh | sh
+```
+
+If the control plane is offline, use the local copy left by the installer:
+
+```bash
+sh ~/.local/share/viocode-runner/uninstall.sh
 ```
 
 Uninstall stops the service and removes the installed runner, service definition, stored config and token, and logs. It does not delete repositories or worktrees. Running it twice is harmless.

@@ -28,8 +28,97 @@ xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
 
+sh_dq_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\$/\\$/g' -e 's/`/\\`/g'
+}
+
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "$1 is required to install viocode-runner."
+}
+
+expand_user_path() {
+  case "$1" in
+    "~") printf '%s\n' "$HOME" ;;
+    "~/"*) printf '%s\n' "$HOME/${1#"~/"}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+realpath_of() {
+  node -p "require('fs').realpathSync(process.argv[1])" "$1" 2>/dev/null || true
+}
+
+stable_node_path() {
+  exec_path="$1"
+  exec_real="$(realpath_of "$exec_path")"
+  for candidate in \
+    "$(command -v node 2>/dev/null || true)" \
+    /opt/homebrew/bin/node \
+    /opt/homebrew/opt/node/bin/node \
+    /usr/local/bin/node \
+    /usr/local/opt/node/bin/node
+  do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    cand_real="$(realpath_of "$candidate")"
+    if [ -n "$exec_real" ] && [ "$cand_real" = "$exec_real" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  printf '%s\n' "$exec_path"
+}
+
+append_path() {
+  dir="$1"
+  [ -n "$dir" ] || return 0
+  case ":${SERVICE_PATH}:" in
+    *":$dir:"*) return 0 ;;
+  esac
+  if [ -n "$SERVICE_PATH" ]; then
+    SERVICE_PATH="$SERVICE_PATH:$dir"
+  else
+    SERVICE_PATH="$dir"
+  fi
+}
+
+build_service_path() {
+  SERVICE_PATH=""
+  saved_path="${PATH:-}"
+  # Keep the installing shell's PATH order first.
+  while [ -n "$saved_path" ]; do
+    dir="${saved_path%%:*}"
+    append_path "$dir"
+    case "$saved_path" in
+      *:*) saved_path="${saved_path#*:}" ;;
+      *) saved_path="" ;;
+    esac
+  done
+  append_path "$(dirname "$NODE_BIN")"
+  if command -v npm >/dev/null 2>&1; then
+    npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+    if [ -n "$npm_prefix" ]; then
+      append_path "$npm_prefix/bin"
+    fi
+  fi
+  append_path "$HOME/.local/bin"
+  append_path "$HOME/bin"
+  append_path "$HOME/.opencode/bin"
+  append_path "$HOME/.bun/bin"
+  append_path "$HOME/.cargo/bin"
+  append_path "$HOME/.npm-global/bin"
+  append_path "$HOME/.volta/bin"
+  append_path "$HOME/.asdf/shims"
+  append_path "$HOME/n/bin"
+  append_path "$HOME/.local/share/pnpm"
+  append_path "$HOME/Library/pnpm"
+  append_path /opt/homebrew/bin
+  append_path /opt/homebrew/sbin
+  append_path /home/linuxbrew/.linuxbrew/bin
+  append_path /usr/local/bin
+  append_path /usr/bin
+  append_path /bin
+  append_path /usr/sbin
+  append_path /sbin
 }
 
 SERVER="${DEFAULT_SERVER}"
@@ -77,7 +166,7 @@ case "$SERVER" in
   *) die "Server URL must start with http://, https://, ws://, or wss://." ;;
 esac
 
-OS="$(uname -s)"
+OS="${VIOCODE_RUNNER_OS:-$(uname -s)}"
 case "$OS" in
   Darwin|Linux) ;;
   *) die "viocode-runner install supports macOS and Linux." ;;
@@ -94,10 +183,12 @@ NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]" 2>/dev/null || true)
 if [ "$NODE_MAJOR" -lt 22 ]; then
   die "Node.js 22 or newer is required (found $(node -v)). Install a current Node release and retry."
 fi
-NODE_BIN="$(node -p "process.execPath")"
+NODE_BIN="$(stable_node_path "$(node -p "process.execPath")")"
 [ -x "$NODE_BIN" ] || die "Could not resolve the Node.js executable."
+build_service_path
 
 if [ -n "$REPO" ]; then
+  REPO="$(expand_user_path "$REPO")"
   case "$REPO" in
     /*) ;;
     *) REPO="$(pwd)/$REPO" ;;
@@ -119,9 +210,21 @@ else
   UNIT_FILE="$UNIT_DIR/viocode-runner.service"
 fi
 
-TOOL_PATH="$HOME/.local/bin:$HOME/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/n/bin"
-TOOL_PATH="$TOOL_PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin"
-TOOL_PATH="$TOOL_PATH:/usr/bin:/bin:/usr/sbin:/sbin"
+ESCAPED_PATH="$(sh_dq_escape "$SERVICE_PATH")"
+ESCAPED_NODE="$(sh_dq_escape "$NODE_BIN")"
+ESCAPED_INSTALL="$(sh_dq_escape "$INSTALL_DIR")"
+ESCAPED_CONFIG="$(sh_dq_escape "$CONFIG_DIR")"
+
+wait_for_launchd_unload() {
+  i=0
+  while [ "$i" -lt 25 ]; do
+    if ! launchctl print "gui/$(id -u)/io.viocode.runner" >/dev/null 2>&1; then
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 0.2
+  done
+}
 
 stop_existing() {
   if [ "${VIOCODE_RUNNER_SKIP_SERVICE:-}" = "1" ]; then
@@ -131,6 +234,7 @@ stop_existing() {
     if command -v launchctl >/dev/null 2>&1; then
       launchctl bootout "gui/$(id -u)/io.viocode.runner" >/dev/null 2>&1 || true
       launchctl unload "$PLIST" >/dev/null 2>&1 || true
+      wait_for_launchd_unload
     fi
   else
     if command -v systemctl >/dev/null 2>&1; then
@@ -146,9 +250,17 @@ start_service() {
   fi
   if [ "$OS" = "Darwin" ]; then
     command -v launchctl >/dev/null 2>&1 || die "launchctl is required to start the runner on macOS."
-    launchctl bootstrap "gui/$(id -u)" "$PLIST"
     launchctl enable "gui/$(id -u)/io.viocode.runner" >/dev/null 2>&1 || true
-    launchctl kickstart -k "gui/$(id -u)/io.viocode.runner" >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 10 ]; do
+      if launchctl bootstrap "gui/$(id -u)" "$PLIST"; then
+        launchctl kickstart -k "gui/$(id -u)/io.viocode.runner" >/dev/null 2>&1 || true
+        return 0
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+    die "Could not start the launchd service for viocode-runner. Try: launchctl bootstrap gui/\$(id -u) $PLIST"
   else
     command -v systemctl >/dev/null 2>&1 || die "systemctl is required to start the runner as a user service on Linux."
     systemctl --user daemon-reload
@@ -163,18 +275,23 @@ cleanup() {
 trap cleanup EXIT
 
 BUNDLE_URL="${SERVER%/}/runner/bundle.tgz"
+UNINSTALL_URL="${SERVER%/}/runner/uninstall.sh"
 printf '%s\n' "Downloading viocode-runner from $BUNDLE_URL"
 curl -fsSL "$BUNDLE_URL" -o "$TMPDIR_INSTALL/bundle.tgz" || die "Could not download the runner bundle from $BUNDLE_URL"
+curl -fsSL "$UNINSTALL_URL" -o "$TMPDIR_INSTALL/uninstall.sh" || die "Could not download the runner uninstaller from $UNINSTALL_URL"
 tar -tzf "$TMPDIR_INSTALL/bundle.tgz" >/dev/null 2>&1 || die "The runner bundle from $BUNDLE_URL is not a valid archive."
 tar -xzf "$TMPDIR_INSTALL/bundle.tgz" -C "$TMPDIR_INSTALL"
 [ -f "$TMPDIR_INSTALL/viocode-runner.mjs" ] || die "The runner bundle did not contain viocode-runner.mjs."
+[ -s "$TMPDIR_INSTALL/uninstall.sh" ] || die "The runner uninstaller download was empty."
 
 stop_existing
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$LOG_DIR"
 chmod 700 "$CONFIG_DIR"
 cp "$TMPDIR_INSTALL/viocode-runner.mjs" "$INSTALL_DIR/viocode-runner.mjs"
+cp "$TMPDIR_INSTALL/uninstall.sh" "$INSTALL_DIR/uninstall.sh"
 chmod 644 "$INSTALL_DIR/viocode-runner.mjs"
+chmod 700 "$INSTALL_DIR/uninstall.sh"
 
 # Config is owner-only. The token is stored separately from the service definition.
 {
@@ -200,10 +317,10 @@ fi
 cat > "$INSTALL_DIR/run.sh" <<EOF
 #!/bin/sh
 set -eu
-export PATH="$TOOL_PATH\${PATH:+:\$PATH}"
-NODE_BIN="$NODE_BIN"
-RUNNER="$INSTALL_DIR/viocode-runner.mjs"
-CONFIG_DIR="$CONFIG_DIR"
+export PATH="$ESCAPED_PATH"
+NODE_BIN="$ESCAPED_NODE"
+RUNNER="$ESCAPED_INSTALL/viocode-runner.mjs"
+CONFIG_DIR="$ESCAPED_CONFIG"
 AUTH_REJECTED_EXIT=$AUTH_REJECTED_EXIT
 child=""
 
@@ -267,7 +384,7 @@ if [ "$OS" = "Darwin" ]; then
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>$(xml_escape "$TOOL_PATH")</string>
+    <string>$(xml_escape "$SERVICE_PATH")</string>
     <key>HOME</key>
     <string>$(xml_escape "$HOME")</string>
   </dict>
@@ -288,7 +405,7 @@ ExecStart=/bin/sh "$INSTALL_DIR/run.sh"
 Restart=always
 RestartSec=10
 Environment=HOME=$HOME
-Environment=PATH=$TOOL_PATH
+Environment="PATH=$ESCAPED_PATH"
 StandardOutput=append:$LOG_DIR/runner.log
 StandardError=append:$LOG_DIR/runner.log
 
@@ -304,3 +421,5 @@ printf '%s\n' "viocode-runner is installed in $INSTALL_DIR"
 printf '%s\n' "Config: $CONFIG_DIR"
 printf '%s\n' "Logs: $LOG_DIR/runner.log"
 printf '%s\n' "The service starts on login and restarts after crashes."
+printf '%s\n' "To uninstall later, even if the control plane is offline:"
+printf '%s\n' "  sh $INSTALL_DIR/uninstall.sh"

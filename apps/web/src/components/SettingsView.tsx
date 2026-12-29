@@ -314,7 +314,7 @@ export function SettingsView({
           <div className="mt-3 rounded border border-line bg-ink p-3">
             <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Uninstall command</div>
             <p className="mt-1 text-xs text-muted">
-              Stops the service and removes the installed runner, service definition, stored token, and logs. Repositories and worktrees are left in place. Logs live in ~/Library/Logs/viocode-runner on macOS and ~/.local/state/viocode-runner on Linux.
+              Stops the service and removes the installed runner, service definition, stored token, and logs. Repositories and worktrees are left in place. If the control plane is offline, run `sh ~/.local/share/viocode-runner/uninstall.sh`. Logs live in ~/Library/Logs/viocode-runner on macOS and ~/.local/state/viocode-runner on Linux.
             </p>
             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{uninstallCommand}</pre>
             <button
