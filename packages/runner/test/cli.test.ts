@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseArgs } from "../src/cli.js";
+import { isDirectRun, parseArgs } from "../src/cli.js";
 import { RUNNER_AUTH_REJECTED_MESSAGE, startRunnerConnection } from "../src/connect.js";
 import { formatDetection } from "../src/detect.js";
 import { runnerSocketUrl } from "../src/url.js";
@@ -25,7 +25,22 @@ describe("runner CLI helpers", () => {
       token: "abc",
       repo: "/tmp/repo",
       name: "laptop",
+      configDir: undefined,
     });
+  });
+
+  it("parses --config-dir", () => {
+    expect(parseArgs(["connect", "--config-dir", "/tmp/viocode-runner"])).toEqual({
+      command: "connect",
+      help: false,
+      configDir: "/tmp/viocode-runner",
+    });
+  });
+
+  it("treats the bundled runner filename as a direct CLI entry", () => {
+    expect(isDirectRun("file:///tmp/viocode-runner.mjs", "/tmp/viocode-runner.mjs")).toBe(true);
+    expect(isDirectRun("file:///repo/packages/runner/src/cli.ts", "/repo/packages/runner/src/cli.ts")).toBe(true);
+    expect(isDirectRun("file:///repo/packages/runner/src/cli.ts", "/usr/bin/vitest")).toBe(false);
   });
 
   it("converts http and ws server URLs to the runner socket", () => {

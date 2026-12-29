@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "dev": "npm run build -w @viocode/core && npm run build -w @viocode/db && node scripts/dev.mjs",
-    "build": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run build -w @viocode/server && npm run build -w @viocode/web && npm run build -w @viocode/runner",
+    "build": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run build -w @viocode/server && npm run build -w @viocode/web && npm run build -w @viocode/runner && node scripts/bundle-runner.mjs",
     "typecheck": "npm run build -w @viocode/core && npm run build -w @viocode/db && npm run typecheck -w @viocode/server && npm run typecheck -w @viocode/web && npm run typecheck -w @viocode/runner",
     "test": "vitest run",
     "test:e2e": "playwright test",
@@ -26,6 +26,7 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
     "playwright": "^1.66.1",
     "tsx": "^4.20.0",
     "typescript": "^5.8.0",

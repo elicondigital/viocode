@@ -1,4 +1,4 @@
-.PHONY: up down logs migrate dev runner test typecheck build
+.PHONY: up down logs migrate dev runner test typecheck build bundle-runner
 
 up:
 	docker compose up --build -d
@@ -28,3 +28,6 @@ typecheck:
 
 build:
 	npm run build
+
+bundle-runner:
+	node scripts/bundle-runner.mjs

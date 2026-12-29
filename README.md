@@ -89,14 +89,39 @@ To populate a local development workspace for screenshots, start the app and run
 
 ### Local runner
 
+Install a permanent background runner from Settings. Copy the install command, which looks like:
+
+```bash
+curl -fsSL http://127.0.0.1:8787/runner/install.sh | sh -s -- --server http://127.0.0.1:8787 --token <token> --repo /path/to/repo
+```
+
+That command downloads a self-contained runner bundle from the control plane, stores the token in `~/.config/viocode-runner/token` with owner-only permissions, and starts a per-user service. macOS uses launchd (`~/Library/LaunchAgents/io.viocode.runner.plist`). Linux uses a systemd user service (`~/.config/systemd/user/viocode-runner.service`). The service starts on login and restarts after crashes. Node.js 22 or newer is required. A git checkout and sudo are not required. Re-running the install command updates the existing install.
+
+The background service adds common tool directories to `PATH`, including `~/.local/bin`, Homebrew, and other user bin folders, so `claude`, `codex`, `opencode`, and `git` can be found even when the service starts with a minimal environment.
+
+Logs:
+
+- macOS: `~/Library/Logs/viocode-runner/runner.log`
+- Linux: `~/.local/state/viocode-runner/runner.log`
+
+Uninstall with the command in Settings, even when no fresh token is on screen:
+
+```bash
+curl -fsSL http://127.0.0.1:8787/runner/uninstall.sh | sh
+```
+
+Uninstall stops the service and removes the installed runner, service definition, stored config and token, and logs. It does not delete repositories or worktrees. Running it twice is harmless.
+
+To run the runner in the foreground from a checkout:
+
 ```bash
 npm run runner -- detect
 npm run runner -- connect --server http://127.0.0.1:8787 --repo /path/to/repo
 ```
 
-`make runner ARGS="detect"` does the same. Settings shows a copyable connect command, including a Bearer token when you want one. In `VIOCODE_AUTH_MODE=required`, pass `--token` from Settings or `/api/auth/tokens`.
+`make runner ARGS="detect"` does the same. In `VIOCODE_AUTH_MODE=required`, pass `--token` from Settings or `/api/auth/tokens`.
 
-The runner registers with `runner:hello`, heartbeats, reconnects with exponential backoff, creates or reuses `viocode/card-<id>` worktrees, streams CLI output, and returns `git status` plus `git diff`.
+The runner registers with `runner:hello`, heartbeats, reconnects with exponential backoff, creates or reuses `viocode/card-<id>` worktrees, streams CLI output, and returns `git status` plus `git diff`. A rejected token stops reconnecting so the service does not spin in a tight loop.
 
 ### Checks
 
@@ -115,7 +140,7 @@ npm start
 make up
 ```
 
-This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787. Connect a runner from the host with the command in Settings.
+This starts PostgreSQL, Qdrant, and the Viocode server. Schema migrations run automatically on server startup. Docker sets `VIOCODE_AUTH_MODE=required`, so register the first account at http://localhost:8787. Install a runner on the host with the install command in Settings. The control plane serves the installer and runner bundle, including when auth is required. Those download endpoints expose no secrets or tenant data.
 
 ```bash
 make logs

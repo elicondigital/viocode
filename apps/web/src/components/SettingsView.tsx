@@ -11,6 +11,11 @@ const PROVIDERS: Array<{ kind: ProviderConfig["kind"]; label: string; secret: bo
   { kind: "api-openrouter", label: "OpenRouter / OpenAI compatible", secret: true },
 ];
 
+function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export function SettingsView({
   project,
   onProject,
@@ -25,7 +30,7 @@ export function SettingsView({
   const [detected, setDetected] = useState<DetectedCli[]>([]);
   const [runners, setRunners] = useState<ConnectedRunnerInfo[]>([]);
   const [runnerToken, setRunnerToken] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"install" | "uninstall" | "foreground" | null>(null);
   const [controlPlaneUrl, setControlPlaneUrl] = useState(
     localStorage.getItem("viocode.controlPlaneUrl") ?? pageControlPlaneUrl(),
   );
@@ -135,6 +140,15 @@ export function SettingsView({
   }
 
   const runnerServer = runnerConnectServer(controlPlaneUrl);
+  const installCommand = [
+    `curl -fsSL ${shellQuote(`${runnerServer}/runner/install.sh`)} | sh -s --`,
+    `--server ${shellQuote(runnerServer)}`,
+    runnerToken ? `--token ${shellQuote(runnerToken)}` : null,
+    repoPath.trim() ? `--repo ${shellQuote(repoPath.trim())}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const uninstallCommand = `curl -fsSL ${shellQuote(`${runnerServer}/runner/uninstall.sh`)} | sh`;
   const runnerCommand = [
     "npm run runner -- connect",
     `--server ${runnerServer}`,
@@ -144,10 +158,10 @@ export function SettingsView({
     .filter(Boolean)
     .join(" ");
 
-  async function copyRunnerCommand() {
-    await navigator.clipboard.writeText(runnerCommand);
-    setCopied(true);
-    setNotice("Runner connect command copied.");
+  async function copyCommand(kind: "install" | "uninstall" | "foreground", command: string, notice: string) {
+    await navigator.clipboard.writeText(command);
+    setCopied(kind);
+    setNotice(notice);
   }
 
   async function refreshRunners() {
@@ -242,7 +256,7 @@ export function SettingsView({
             </button>
           </div>
           <p className="mt-1 text-xs text-muted">
-            Start `viocode-runner` on the machine that has your Claude Code, Codex, or OpenCode subscription. The runner opens an outbound WebSocket, so you do not need port forwarding. Subscription tokens stay on that machine.
+            Install `viocode-runner` on the machine that has your Claude Code, Codex, or OpenCode subscription. The installer needs Node.js 22 or newer, starts a per-user background service, and does not need a git checkout or sudo. The runner opens an outbound WebSocket, so you do not need port forwarding. Subscription tokens stay on that machine.
           </p>
           {runners.length === 0 ? (
             <p className="mt-3 text-sm text-muted">No runner is connected. Local `npm run dev` still executes CLIs in process when they are on PATH.</p>
@@ -268,10 +282,43 @@ export function SettingsView({
             </ul>
           )}
           <div className="mt-3 rounded border border-line bg-ink p-3">
-            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Connect command</div>
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Install command</div>
+            <p className="mt-1 text-xs text-muted">
+              Run this on your Mac or Linux machine. It installs the runner, stores the token with owner-only permissions, and starts it in the background. Re-running the command updates the existing install.
+            </p>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{installCommand}</pre>
+            <button
+              type="button"
+              onClick={() => void copyCommand("install", installCommand, "Runner install command copied.").catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not copy command"))}
+              className="mt-2 rounded border border-signal px-3 py-2 text-sm text-signal"
+            >
+              {copied === "install" ? "Copied" : "Copy install command"}
+            </button>
+          </div>
+          <div className="mt-3 rounded border border-line bg-ink p-3">
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Uninstall command</div>
+            <p className="mt-1 text-xs text-muted">
+              Stops the service and removes the installed runner, service definition, stored token, and logs. Repositories and worktrees are left in place. Logs live in ~/Library/Logs/viocode-runner on macOS and ~/.local/state/viocode-runner on Linux.
+            </p>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{uninstallCommand}</pre>
+            <button
+              type="button"
+              onClick={() => void copyCommand("uninstall", uninstallCommand, "Runner uninstall command copied.").catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not copy command"))}
+              className="mt-2 rounded border border-signal px-3 py-2 text-sm text-signal"
+            >
+              {copied === "uninstall" ? "Copied" : "Copy uninstall command"}
+            </button>
+          </div>
+          <div className="mt-3 rounded border border-line bg-ink p-3">
+            <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted">Foreground connect command</div>
+            <p className="mt-1 text-xs text-muted">Use this from a Viocode checkout when you want the runner in the current terminal instead of the background service.</p>
             <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-paper">{runnerCommand}</pre>
-            <button type="button" onClick={() => void copyRunnerCommand().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not copy command"))} className="mt-2 rounded border border-signal px-3 py-2 text-sm text-signal">
-              {copied ? "Copied" : "Copy command"}
+            <button
+              type="button"
+              onClick={() => void copyCommand("foreground", runnerCommand, "Runner connect command copied.").catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not copy command"))}
+              className="mt-2 rounded border border-signal px-3 py-2 text-sm text-signal"
+            >
+              {copied === "foreground" ? "Copied" : "Copy command"}
             </button>
           </div>
         </section>

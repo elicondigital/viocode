@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Server } from "node:http";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -77,6 +77,7 @@ import { startAgentRuns } from "./runner.js";
 import { RunnerRegistry } from "./runner-registry.js";
 import { seedIfEmpty } from "./seed.js";
 import { Store, StoreError } from "./store.js";
+import { ensureRunnerBundle, readRunnerInstallFile, renderInstallScript, requestOrigin } from "./runner-dist.js";
 import { readWebFile, resolveWebFile } from "./static.js";
 import { currentOrganizationId, orgScopedPath, resolveTenant, tenantStorage, type TenantContext } from "./tenant.js";
 import { avatarFileResponse, isAllowedAvatarUrl, publicAvatarPath, storeAvatarFile } from "./avatars.js";
@@ -1202,8 +1203,46 @@ export function createApp(options: AppOptions = {}): ViocodeApp {
     });
   });
 
+  app.get("/runner/install.sh", (c) => {
+    const source = readRunnerInstallFile(repoRoot, "install.sh");
+    if (!source) return c.json({ error: { code: "not_found", message: "Runner installer is not available." } }, 404);
+    const origin = requestOrigin(c.req.url, {
+      proto: c.req.header("x-forwarded-proto"),
+      host: c.req.header("host"),
+      forwardedHost: c.req.header("x-forwarded-host"),
+    });
+    return c.body(renderInstallScript(source, origin), 200, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-cache",
+    });
+  });
+
+  app.get("/runner/uninstall.sh", (c) => {
+    const source = readRunnerInstallFile(repoRoot, "uninstall.sh");
+    if (!source) return c.json({ error: { code: "not_found", message: "Runner uninstaller is not available." } }, 404);
+    return c.body(source, 200, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-cache",
+    });
+  });
+
+  app.get("/runner/bundle.tgz", (c) => {
+    const archive = ensureRunnerBundle(repoRoot);
+    if (!archive) {
+      return c.json(
+        { error: { code: "unavailable", message: "Runner bundle is not available. Rebuild the control plane." } },
+        503,
+      );
+    }
+    const body = readFileSync(archive);
+    return c.body(body, 200, {
+      "content-type": "application/gzip",
+      "cache-control": "no-cache",
+    });
+  });
+
   app.notFound(async (c) => {
-    if (c.req.path.startsWith("/api") || !webRoot) {
+    if (c.req.path.startsWith("/api") || c.req.path.startsWith("/runner") || !webRoot) {
       return c.json({ error: { code: "not_found", message: "Not found" } }, 404);
     }
     const file = resolveWebFile(webRoot, c.req.path);
