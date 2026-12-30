@@ -15,6 +15,7 @@ export interface CliPermissionOptions {
   hasGitToken?: boolean;
   capabilities?: CliCapabilities;
   extraBlockedCommands?: string[];
+  pathEnv?: string;
 }
 
 const LEVEL_RANK: Record<PermissionLevel, number> = {
@@ -391,7 +392,11 @@ export function claudeAllowedTools(level: PermissionLevel, capabilities?: CliCap
   return [...WORKSPACE_FILE_TOOLS, "WebSearch", "WebFetch", ...WORKSPACE_BASH].join(",");
 }
 
-export function claudeDisallowedTools(level: PermissionLevel = "full", extraBlockedCommands: readonly string[] = []): string {
+export function claudeDisallowedTools(
+  level: PermissionLevel = "full",
+  extraBlockedCommands: readonly string[] = [],
+  pathEnv = "",
+): string {
   const denies = [
     "Bash(git push *)",
     "Bash(git push)",
@@ -399,7 +404,7 @@ export function claudeDisallowedTools(level: PermissionLevel = "full", extraBloc
     "Bash(gh pr merge *)",
     "Bash(gh pr create)",
     ...SENSITIVE_PATH_DENIES,
-    ...claudeBlockedCommandDenies(extraBlockedCommands),
+    ...claudeBlockedCommandDenies(extraBlockedCommands, pathEnv),
   ];
   if (level === "read") denies.push(...CHAT_WRITE_DENIES);
   return denies.join(",");
@@ -441,7 +446,7 @@ export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): 
     args.push("--allowedTools", claudeAllowedTools(options.level, caps));
   }
   if (caps.disallowedTools) {
-    args.push("--disallowedTools", claudeDisallowedTools(options.level, options.extraBlockedCommands));
+    args.push("--disallowedTools", claudeDisallowedTools(options.level, options.extraBlockedCommands, options.pathEnv));
   }
   if (caps.settings) {
     args.push("--settings", claudeSettingsJson(options.level));
@@ -475,7 +480,11 @@ export function buildCodexArgs(prompt: string, options: CliPermissionOptions): s
   return args;
 }
 
-export function opencodePermissionJson(level: PermissionLevel, extraBlockedCommands: readonly string[] = []): string {
+export function opencodePermissionJson(
+  level: PermissionLevel,
+  extraBlockedCommands: readonly string[] = [],
+  pathEnv = "",
+): string {
   if (level === "read") {
     return JSON.stringify({
       "*": "deny",
@@ -511,6 +520,7 @@ export function opencodePermissionJson(level: PermissionLevel, extraBlockedComma
           "cd *": "allow",
         },
         extraBlockedCommands,
+        pathEnv,
       ),
     });
   }
@@ -527,6 +537,7 @@ export function opencodePermissionJson(level: PermissionLevel, extraBlockedComma
           "gh pr merge *": "deny",
         },
         extraBlockedCommands,
+        pathEnv,
       ),
     });
   }
@@ -546,7 +557,7 @@ export function opencodePermissionJson(level: PermissionLevel, extraBlockedComma
     edit: "allow",
     webfetch: "allow",
     websearch: "allow",
-    bash: applyOpenCodeBlockedCommands(bash, extraBlockedCommands),
+    bash: applyOpenCodeBlockedCommands(bash, extraBlockedCommands, pathEnv),
   });
 }
 

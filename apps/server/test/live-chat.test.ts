@@ -99,7 +99,7 @@ describe("live chat reliability", () => {
   it("queues a second run for the same agent and uses updated history", async () => {
     const seen: AgentRunInput[] = [];
     const registry = createRegistry();
-    registry.set("mock", delayedMock(80, seen));
+    registry.set("mock", delayedMock(250, seen));
     const created = createApp({
       repoRoot,
       syncAgents: false,
@@ -139,13 +139,18 @@ describe("live chat reliability", () => {
       body: JSON.stringify({ body: "@mock second task" }),
     });
     await Promise.all([first, second]);
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    const active = await json<Array<{ status: string; handle: string }>>(
-      await created.app.request(`/api/rooms/${room.id}/agent-runs`),
-    );
+    const queuedStarted = Date.now();
+    let active: Array<{ status: string; handle: string }> = [];
+    while (Date.now() - queuedStarted < 2000) {
+      active = await json<Array<{ status: string; handle: string }>>(
+        await created.app.request(`/api/rooms/${room.id}/agent-runs`),
+      );
+      if (active.some((run) => run.status === "queued" && run.handle === "mock")) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     expect(active.some((run) => run.status === "queued" && run.handle === "mock")).toBe(true);
     const started = Date.now();
-    while (Date.now() - started < 2000) {
+    while (Date.now() - started < 4000) {
       const messages = await json<Array<{ authorType: string; body: string }>>(
         await created.app.request(`/api/rooms/${room.id}/messages`),
       );

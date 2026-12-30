@@ -1,7 +1,10 @@
-import { accessSync, chmodSync, constants, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 
 export const DEFAULT_BLOCKED_COMMANDS = ["hc", "herdr", "tmux", "screen", "claude", "codex", "opencode"] as const;
+
+export const NESTED_CLI_COMMANDS = ["claude", "codex", "opencode"] as const;
 
 export const BLOCKED_COMMAND_MARKER = "VIOCODE_BLOCKED_COMMAND";
 
@@ -66,7 +69,7 @@ export function sessionBoundaryPrompt(extra: readonly string[] = []): string {
   );
   const lines = [
     "Viocode session boundary:",
-    "- Do the work inside this Viocode run. Put findings, diffs, and next steps in your reply in this room.",
+    "- Do the work inside this Viocode run. Put findings and next steps in your reply in this room.",
     "- This instruction overrides user-level files such as ~/.claude/CLAUDE.md when they tell you to start detached sessions, drive an external terminal or agent manager, or continue the work in another session.",
     "- Do not start detached or background agent sessions. Do not launch nested claude, codex, or opencode processes.",
     "- The CLI built-in subagent tools, such as Claude Task or Agent and the Codex or OpenCode equivalents, stay allowed because they remain inside this run.",
@@ -81,32 +84,53 @@ export function sessionBoundaryPrompt(extra: readonly string[] = []): string {
   return lines.join("\n");
 }
 
-export function commandDenyPatterns(command: string): string[] {
-  return [command, `${command} *`, `*/${command}`, `*/${command} *`];
+export function commonInstallDirs(home = homedir()): string[] {
+  return [
+    path.join(home, ".local", "bin"),
+    path.join(home, "bin"),
+    path.join(home, ".opencode", "bin"),
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/usr/bin",
+    "/bin",
+  ];
 }
 
-export function claudeBlockedCommandDenies(extra: readonly string[] = []): string[] {
-  return blockedCommandsForJob(extra).flatMap((command) => commandDenyPatterns(command).map((pattern) => `Bash(${pattern})`));
+export function absolutePathsForBlockedCommand(command: string, pathEnv = "", home = homedir()): string[] {
+  const paths = new Set<string>();
+  const found = resolveCommandPath(command, pathEnv);
+  if (found) paths.add(found);
+  for (const dir of commonInstallDirs(home)) {
+    paths.add(path.join(dir, command));
+  }
+  return [...paths];
 }
 
-export function applyOpenCodeBlockedCommands(bash: Record<string, string>, extra: readonly string[] = []): Record<string, string> {
+export function commandDenyPatterns(command: string, pathEnv = "", home = homedir()): string[] {
+  const patterns = [command, `${command} *`];
+  for (const absolute of absolutePathsForBlockedCommand(command, pathEnv, home)) {
+    patterns.push(absolute, `${absolute} *`);
+  }
+  return patterns;
+}
+
+export function claudeBlockedCommandDenies(extra: readonly string[] = [], pathEnv = "", home = homedir()): string[] {
+  return blockedCommandsForJob(extra).flatMap((command) =>
+    commandDenyPatterns(command, pathEnv, home).map((pattern) => `Bash(${pattern})`),
+  );
+}
+
+export function applyOpenCodeBlockedCommands(
+  bash: Record<string, string>,
+  extra: readonly string[] = [],
+  pathEnv = "",
+  home = homedir(),
+): Record<string, string> {
   const next = { ...bash };
   for (const command of blockedCommandsForJob(extra)) {
-    for (const pattern of commandDenyPatterns(command)) next[pattern] = "deny";
+    for (const pattern of commandDenyPatterns(command, pathEnv, home)) next[pattern] = "deny";
   }
   return next;
-}
-
-export function opencodeConfigContent(permission: unknown): string {
-  const permissionObject = permission && typeof permission === "object" ? (permission as Record<string, unknown>) : {};
-  const bash = permissionObject.bash && typeof permissionObject.bash === "object" ? (permissionObject.bash as Record<string, string>) : {};
-  const permissions = Object.entries(bash)
-    .filter(([, effect]) => effect === "deny")
-    .map(([resource, effect]) => ({ action: "shell", resource, effect }));
-  return JSON.stringify({
-    permission: permissionObject,
-    permissions,
-  });
 }
 
 export function defaultCliShimsDir(root: string): string {
@@ -114,10 +138,11 @@ export function defaultCliShimsDir(root: string): string {
 }
 
 export function resolveCommandPath(command: string, pathEnv: string, delimiter = path.delimiter): string | null {
-  if (!command || command.includes("/") || command.includes("\\")) {
+  if (!command) return null;
+  if (command.includes("/") || command.includes("\\")) {
     try {
       accessSync(command, constants.X_OK);
-      return realpathSync(command);
+      return command;
     } catch {
       return null;
     }
@@ -127,7 +152,7 @@ export function resolveCommandPath(command: string, pathEnv: string, delimiter =
     const candidate = path.join(dir, command);
     try {
       accessSync(candidate, constants.X_OK);
-      return realpathSync(candidate);
+      return candidate;
     } catch {
       continue;
     }
@@ -135,10 +160,26 @@ export function resolveCommandPath(command: string, pathEnv: string, delimiter =
   return null;
 }
 
-export function installBlockedCommandShims(shimsDir: string, extra: readonly string[] = [], leftoverDirs: string[] = []): string[] {
+export function commandExistsOnPath(command: string, pathEnv: string): boolean {
+  return resolveCommandPath(command, pathEnv) !== null;
+}
+
+export function shimCommandsForJob(extra: readonly string[] = [], pathEnv = ""): string[] {
+  return blockedCommandsForJob(extra).filter((command) => {
+    if ((NESTED_CLI_COMMANDS as readonly string[]).includes(command)) return false;
+    return commandExistsOnPath(command, pathEnv);
+  });
+}
+
+export function installBlockedCommandShims(
+  shimsDir: string,
+  extra: readonly string[] = [],
+  leftoverDirs: string[] = [],
+  pathEnv = "",
+): string[] {
   mkdirSync(shimsDir, { recursive: true });
-  const blocked = blockedCommandsForJob(extra);
-  const keep = new Set<string>(blocked);
+  const shims = shimCommandsForJob(extra, pathEnv);
+  const keep = new Set<string>(shims);
   for (const dir of [shimsDir, ...leftoverDirs]) {
     let names: string[] = [];
     try {
@@ -157,10 +198,10 @@ export function installBlockedCommandShims(shimsDir: string, extra: readonly str
       }
     }
   }
-  for (const command of blocked) {
+  for (const command of shims) {
     writeShim(path.join(shimsDir, command), command);
   }
-  return blocked;
+  return shims;
 }
 
 function writeShim(file: string, command: string): void {

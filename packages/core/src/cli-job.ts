@@ -15,7 +15,7 @@ import {
 } from "./permissions.js";
 import { defaultCliToolsDir, installCliTools } from "./cli-tools.js";
 import { applyHostScopedGitCredentials, disableAgentGitPush } from "./git-push.js";
-import { defaultCliShimsDir, installBlockedCommandShims, opencodeConfigContent, resolveCommandPath } from "./session-guard.js";
+import { defaultCliShimsDir, installBlockedCommandShims, resolveCommandPath } from "./session-guard.js";
 
 export interface PreparedCliJob {
   args: string[];
@@ -57,12 +57,15 @@ export function prepareCliJob(options: {
   );
   const capabilities = options.capabilities ?? detectCliCapabilities(options.command, options.baseEnv?.PATH ?? process.env.PATH ?? "");
   const extraBlockedCommands = options.extraBlockedCommands ?? [];
+  const base = { ...(options.baseEnv ?? process.env) };
+  const pathEnv = base.PATH ?? "";
   const permission: CliPermissionOptions = {
     level,
     cwdIsScratch,
     hasGitToken: hasGitHostToken(sanitized),
     capabilities,
     extraBlockedCommands,
+    pathEnv,
   };
   const prompt = `${permissionPromptSection({
     level,
@@ -70,10 +73,9 @@ export function prepareCliJob(options: {
     cwdIsScratch,
     extraBlockedCommands,
   })}\n\n${options.prompt}`;
-  const base = { ...(options.baseEnv ?? process.env) };
-  const spawnCommand = resolveCommandPath(options.command, base.PATH ?? "") ?? options.command;
+  const spawnCommand = resolveCommandPath(options.command, pathEnv) ?? options.command;
   const shimsDir = defaultCliShimsDir(options.toolsRoot);
-  installBlockedCommandShims(shimsDir, extraBlockedCommands, [toolsDir]);
+  installBlockedCommandShims(shimsDir, extraBlockedCommands, [toolsDir], pathEnv);
   const env: NodeJS.ProcessEnv = { ...base, ...sanitized };
   const delimiter = path.delimiter;
   env.PATH = `${shimsDir}${delimiter}${toolsDir}${delimiter}${base.PATH ?? ""}`;
@@ -85,9 +87,7 @@ export function prepareCliJob(options: {
   applyHostScopedGitCredentials(env, toolsDir);
   disableAgentGitPush(env);
   if (options.command === "opencode") {
-    const permissionJson = opencodePermissionJson(level, extraBlockedCommands);
-    env.OPENCODE_PERMISSION = permissionJson;
-    env.OPENCODE_CONFIG_CONTENT = opencodeConfigContent(JSON.parse(permissionJson));
+    env.OPENCODE_PERMISSION = opencodePermissionJson(level, extraBlockedCommands, pathEnv);
   }
   const secrets = secretValuesFromEnv({
     ...sanitized,
