@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { WebSocket } from "ws";
 import { RUNNER_PROTOCOL_VERSION, type RunnerClientMessage, type RunnerServerMessage } from "@viocode/core";
-import { allowedFoldersFromConfig, autoUpdateFromConfig, loadRunnerConfig, permissionLevelFromConfig } from "./config.js";
+import { allowedFoldersFromConfig, autoUpdateFromConfig, extraBlockedCommandsFromConfig, loadRunnerConfig, permissionLevelFromConfig } from "./config.js";
 import {
   clearUpdatePending,
   currentRunnerVersion,
@@ -15,7 +15,7 @@ import { detectClis } from "./detect.js";
 import { discoverGitRepos } from "./discover.js";
 import { executeDiff, executeInspect, executeJob } from "./execute.js";
 import { executePush } from "./push.js";
-import { createRunnerRuntime, reloadAllowedFolders, reloadPermissionMax, type RunnerRuntime } from "./runtime.js";
+import { createRunnerRuntime, reloadAllowedFolders, reloadExtraBlockedCommands, reloadPermissionMax, type RunnerRuntime } from "./runtime.js";
 import { runnerSocketUrl } from "./url.js";
 
 export interface ConnectOptions {
@@ -60,6 +60,7 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     allowedFolders,
     dataDir: options.dataDir,
     permissionMax: permissionLevelFromConfig(storedAtStart),
+    extraBlockedCommands: extraBlockedCommandsFromConfig(storedAtStart),
   });
   const name = options.name?.trim() || hostname();
   const heartbeatMs = options.heartbeatMs ?? 15_000;
@@ -82,7 +83,8 @@ export function startRunnerConnection(options: ConnectOptions): RunnerConnection
     const stored = loadRunnerConfig(options.configDir);
     const foldersChanged = reloadAllowedFolders(runtime, allowedFoldersFromConfig(stored, allowedFolders));
     const permissionChanged = reloadPermissionMax(runtime, permissionLevelFromConfig(stored));
-    return foldersChanged || permissionChanged;
+    const blockedChanged = reloadExtraBlockedCommands(runtime, extraBlockedCommandsFromConfig(stored));
+    return foldersChanged || permissionChanged || blockedChanged;
   };
 
   const announce = () => {

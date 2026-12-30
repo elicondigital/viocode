@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isPermissionLevel, PERMISSION_LEVELS, describePermissionLevel, RUNNER_VERSION } from "@viocode/core";
+import { DEFAULT_BLOCKED_COMMANDS, isPermissionLevel, PERMISSION_LEVELS, describePermissionLevel, RUNNER_VERSION } from "@viocode/core";
 import {
   addAllowedFolder,
+  addBlockedCommand,
   allowedFoldersFromConfig,
   autoUpdateFromConfig,
   defaultRunnerConfigDir,
+  extraBlockedCommandsFromConfig,
   loadRunnerConfig,
   permissionLevelFromConfig,
+  removeBlockedCommand,
   saveAutoUpdate,
   savePermissionLevel,
 } from "./config.js";
@@ -38,6 +41,8 @@ interface ParsedArgs {
   level?: string;
   disable?: boolean;
   enable?: boolean;
+  blockAction?: string;
+  blockCommand?: string;
   help: boolean;
 }
 
@@ -68,6 +73,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
       parsed.level = flag;
       continue;
     }
+    if (parsed.command === "block" && !flag.startsWith("-")) {
+      if (!parsed.blockAction && (flag === "add" || flag === "remove")) {
+        parsed.blockAction = flag;
+        continue;
+      }
+      parsed.blockCommand = flag;
+      continue;
+    }
     const value = args.shift();
     if (flag === "--server") parsed.server = value;
     else if (flag === "--token") parsed.token = value;
@@ -90,6 +103,9 @@ Usage:
   viocode-runner connect --config-dir <dir>
   viocode-runner allow [<folder>] [--config-dir <dir>]
   viocode-runner permissions [<read|workspace|full>] [--config-dir <dir>]
+  viocode-runner block [--config-dir <dir>]
+  viocode-runner block add <command> [--config-dir <dir>]
+  viocode-runner block remove <command> [--config-dir <dir>]
   viocode-runner update [--disable|--enable] [--config-dir <dir>]
   viocode-runner version
 
@@ -98,6 +114,8 @@ Local Claude Code, Codex, and OpenCode subscriptions stay on this machine.
 Allowed folders default to ~/Projects. The server cannot make the runner work outside those folders.
 The default permission maximum is full. The stricter workspace level stays available locally.
 The server may request less and cannot grant more.
+Agent jobs keep work inside Viocode. Default blocked commands are hc, herdr, tmux, screen, and nested claude, codex, or opencode launches.
+Add another blocked command with viocode-runner block add <command>.
 `);
 }
 
@@ -208,6 +226,35 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     console.log(describePermissionLevel(next));
     console.log("The running runner picks up the new maximum automatically.");
     return 0;
+  }
+  if (parsed.command === "block") {
+    const configDir = parsed.configDir ?? defaultRunnerConfigDir(process.env.HOME ?? "");
+    const stored = loadRunnerConfig(configDir);
+    if (!parsed.blockAction) {
+      const extras = extraBlockedCommandsFromConfig(stored);
+      console.log(`Default blocked commands: ${DEFAULT_BLOCKED_COMMANDS.join(", ")}`);
+      console.log(extras.length > 0 ? `Extra blocked commands: ${extras.join(", ")}` : "Extra blocked commands: (none)");
+      console.log("Add one with: viocode-runner block add <command>");
+      console.log("The running runner picks up blocked-command changes automatically.");
+      return 0;
+    }
+    if (!parsed.blockCommand) {
+      console.error("Pass a command name, for example: viocode-runner block add zellij");
+      return 1;
+    }
+    try {
+      const extras =
+        parsed.blockAction === "remove"
+          ? removeBlockedCommand(configDir, parsed.blockCommand)
+          : addBlockedCommand(configDir, parsed.blockCommand);
+      console.log(`Default blocked commands: ${DEFAULT_BLOCKED_COMMANDS.join(", ")}`);
+      console.log(extras.length > 0 ? `Extra blocked commands: ${extras.join(", ")}` : "Extra blocked commands: (none)");
+      console.log("The running runner picks up blocked-command changes automatically.");
+      return 0;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Could not update blocked commands.");
+      return 1;
+    }
   }
   if (parsed.command === "connect") {
     const stored = parsed.configDir ? loadRunnerConfig(parsed.configDir) : {};

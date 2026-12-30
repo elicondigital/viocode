@@ -249,7 +249,8 @@ describe("pre-approved GitHub helper", () => {
       capabilities: caps,
     });
     expect(prepared.level).toBe("read");
-    expect(prepared.env.PATH?.startsWith(prepared.toolsDir)).toBe(true);
+    expect(prepared.env.PATH?.startsWith(prepared.shimsDir)).toBe(true);
+    expect(prepared.env.PATH).toContain(prepared.toolsDir);
     expect(prepared.env.PATH).not.toContain("/tmp/evil");
     expect(prepared.env.NODE_OPTIONS).toBeUndefined();
     expect(prepared.env.GIT_ASKPASS).toBeUndefined();
@@ -260,6 +261,7 @@ describe("pre-approved GitHub helper", () => {
     expect(prepared.env.GIT_CONFIG_VALUE_1 === "disabled://viocode-approval-required" || Object.values(prepared.env).includes("disabled://viocode-approval-required")).toBe(true);
     expect(prepared.secrets).toEqual(["ghp_job_secret_value"]);
     expect(prepared.prompt).toContain("GITHUB_TOKEN");
+    expect(prepared.prompt).toContain("Do the work inside this Viocode run");
     expect(prepared.prompt).not.toContain("ghp_job_secret_value");
     expect(prepared.args.join(" ")).not.toContain("ghp_job_secret_value");
   });

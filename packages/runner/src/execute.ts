@@ -189,9 +189,10 @@ async function runCommand(
     scratchRoot: runtime.scratchRoot,
     toolsRoot: runtime.dataDir,
     capabilities,
+    extraBlockedCommands: runtime.extraBlockedCommands,
   };
   const prepared = prepareCliJob(jobOptions);
-  const first = await spawnCli(spec.command, prepared.args, cwd, prepared.env, prepared.secrets, job.jobId, send);
+  const first = await spawnCli(spec.command, prepared.spawnCommand, prepared.args, cwd, prepared.env, prepared.secrets, job.jobId, send);
   if (
     spec.command === "claude" &&
     claudeUsedAutoMode(prepared.args) &&
@@ -201,7 +202,7 @@ async function runCommand(
       ...jobOptions,
       capabilities: { ...capabilities, permissionModeAuto: false },
     });
-    return spawnCli(spec.command, fallback.args, cwd, fallback.env, fallback.secrets, job.jobId, send);
+    return spawnCli(spec.command, fallback.spawnCommand, fallback.args, cwd, fallback.env, fallback.secrets, job.jobId, send);
   }
   return first;
 }
@@ -232,6 +233,7 @@ async function runMock(
 
 function spawnCli(
   command: string,
+  spawnCommand: string,
   args: string[],
   cwd: string | null,
   env: NodeJS.ProcessEnv,
@@ -244,7 +246,7 @@ function spawnCli(
       reject(new Error("The runner refused to start a job without a working directory."));
       return;
     }
-    const child = spawn(command, args, {
+    const child = spawn(spawnCommand, args, {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],

@@ -15,6 +15,7 @@ import {
 } from "./permissions.js";
 import { defaultCliToolsDir, installCliTools } from "./cli-tools.js";
 import { applyHostScopedGitCredentials, disableAgentGitPush } from "./git-push.js";
+import { defaultCliShimsDir, installBlockedCommandShims, opencodeConfigContent, resolveCommandPath } from "./session-guard.js";
 
 export interface PreparedCliJob {
   args: string[];
@@ -23,6 +24,8 @@ export interface PreparedCliJob {
   secrets: string[];
   level: PermissionLevel;
   toolsDir: string;
+  shimsDir: string;
+  spawnCommand: string;
 }
 
 export function prepareCliJob(options: {
@@ -38,6 +41,7 @@ export function prepareCliJob(options: {
   toolsRoot: string;
   baseEnv?: NodeJS.ProcessEnv;
   capabilities?: CliCapabilities;
+  extraBlockedCommands?: string[];
 }): PreparedCliJob {
   const localMax = parsePermissionLevel(options.localMax);
   const level = effectivePermissionLevel({
@@ -52,21 +56,27 @@ export function prepareCliJob(options: {
     options.cwd && options.scratchRoot && path.resolve(options.cwd).startsWith(path.resolve(options.scratchRoot)),
   );
   const capabilities = options.capabilities ?? detectCliCapabilities(options.command, options.baseEnv?.PATH ?? process.env.PATH ?? "");
+  const extraBlockedCommands = options.extraBlockedCommands ?? [];
   const permission: CliPermissionOptions = {
     level,
     cwdIsScratch,
     hasGitToken: hasGitHostToken(sanitized),
     capabilities,
+    extraBlockedCommands,
   };
   const prompt = `${permissionPromptSection({
     level,
     envNames: envNamesForPrompt(sanitized),
     cwdIsScratch,
+    extraBlockedCommands,
   })}\n\n${options.prompt}`;
   const base = { ...(options.baseEnv ?? process.env) };
+  const spawnCommand = resolveCommandPath(options.command, base.PATH ?? "") ?? options.command;
+  const shimsDir = defaultCliShimsDir(options.toolsRoot);
+  installBlockedCommandShims(shimsDir, extraBlockedCommands, [toolsDir]);
   const env: NodeJS.ProcessEnv = { ...base, ...sanitized };
   const delimiter = path.delimiter;
-  env.PATH = `${toolsDir}${delimiter}${base.PATH ?? ""}`;
+  env.PATH = `${shimsDir}${delimiter}${toolsDir}${delimiter}${base.PATH ?? ""}`;
   if (sanitized.GITHUB_TOKEN && !sanitized.GH_TOKEN) env.GH_TOKEN = sanitized.GITHUB_TOKEN;
   if (sanitized.GH_TOKEN && !sanitized.GITHUB_TOKEN) env.GITHUB_TOKEN = sanitized.GH_TOKEN;
   delete env.GIT_ASKPASS;
@@ -75,7 +85,9 @@ export function prepareCliJob(options: {
   applyHostScopedGitCredentials(env, toolsDir);
   disableAgentGitPush(env);
   if (options.command === "opencode") {
-    env.OPENCODE_PERMISSION = opencodePermissionJson(level);
+    const permissionJson = opencodePermissionJson(level, extraBlockedCommands);
+    env.OPENCODE_PERMISSION = permissionJson;
+    env.OPENCODE_CONFIG_CONTENT = opencodeConfigContent(JSON.parse(permissionJson));
   }
   const secrets = secretValuesFromEnv({
     ...sanitized,
@@ -89,5 +101,7 @@ export function prepareCliJob(options: {
     secrets,
     level,
     toolsDir,
+    shimsDir,
+    spawnCommand,
   };
 }

@@ -54,6 +54,22 @@ describe("runner CLI helpers", () => {
     });
   });
 
+  it("parses the block command", () => {
+    expect(parseArgs(["block"])).toEqual({
+      command: "block",
+      help: false,
+      allow: [],
+    });
+    expect(parseArgs(["block", "add", "zellij", "--config-dir", "/tmp/viocode-runner"])).toEqual({
+      command: "block",
+      help: false,
+      blockAction: "add",
+      blockCommand: "zellij",
+      configDir: "/tmp/viocode-runner",
+      allow: [],
+    });
+  });
+
   it("parses the update command", () => {
     expect(parseArgs(["update", "--disable", "--config-dir", "/tmp/viocode-runner"])).toEqual({
       command: "update",
