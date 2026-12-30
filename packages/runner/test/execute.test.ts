@@ -212,7 +212,8 @@ describe("runner execute path safety", () => {
       if (complete?.type === "runner:complete") {
         expect(complete.output).toContain("dontAsk");
         expect(complete.output).toContain("viocode-github");
-        expect(complete.output).toContain(`path0:${path.join(runtime.dataDir, "cli-tools")}`);
+        expect(complete.output).toContain("Bash(hc *)");
+        expect(complete.output).toContain(`path0:${path.join(runtime.dataDir, "cli-shims")}`);
         expect(complete.output).toContain("node_options:");
         expect(complete.output).not.toContain("--require ./evil.js");
         expect(complete.output).toContain("token:***");

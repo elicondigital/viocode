@@ -322,6 +322,7 @@ EXISTING_ALLOW=""
 EXISTING_PERMISSIONS="full"
 EXISTING_PERMISSIONS_CHOSEN="0"
 EXISTING_AUTO_UPDATE="true"
+EXISTING_BLOCKED="[]"
 if [ -f "$CONFIG_DIR/config.json" ]; then
   EXISTING_ALLOW="$(node -e '
     const fs = require("fs");
@@ -363,6 +364,18 @@ if [ -f "$CONFIG_DIR/config.json" ]; then
       process.stdout.write(parsed.autoUpdate === false ? "false" : "true");
     } catch {
       process.stdout.write("true");
+    }
+  ' "$CONFIG_DIR/config.json")"
+  EXISTING_BLOCKED="$(node -e '
+    const fs = require("fs");
+    try {
+      const parsed = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const blocked = Array.isArray(parsed.blockedCommands)
+        ? parsed.blockedCommands.filter((item) => typeof item === "string" && item.trim())
+        : [];
+      process.stdout.write(JSON.stringify(blocked));
+    } catch {
+      process.stdout.write("[]");
     }
   ' "$CONFIG_DIR/config.json")"
 fi
@@ -449,7 +462,11 @@ fi
     printf '%s' "$(node -p "JSON.stringify(process.argv[1])" "$item")"
   done
   IFS="$OLDIFS"
-  printf ']\n}\n'
+  printf ']'
+  if [ "$EXISTING_BLOCKED" != "[]" ]; then
+    printf ',\n  "blockedCommands": %s' "$EXISTING_BLOCKED"
+  fi
+  printf '\n}\n'
 } > "$CONFIG_DIR/config.json"
 chmod 600 "$CONFIG_DIR/config.json"
 

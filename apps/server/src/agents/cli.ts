@@ -9,6 +9,7 @@ import {
   createClaudeStreamParser,
   createSecretRedactor,
   detectCliCapabilities,
+  parseExtraBlockedCommands,
   resolveStoredPermissionLevel,
   prepareCliJob,
   redactSecretValues,
@@ -44,16 +45,23 @@ export async function commandOnPath(command: string, pathEnv = process.env.PATH 
   return false;
 }
 
-function localPermissionMax(): string {
+function localRunnerConfig(): { permissions?: unknown; permissionsChosen?: unknown; blockedCommands?: unknown } {
   const home = process.env.HOME ?? homedir();
   const configHome = process.env.XDG_CONFIG_HOME?.trim() || (home ? join(home, ".config") : "");
   try {
     const raw = readFileSync(join(configHome, "viocode-runner", "config.json"), "utf8");
-    const parsed = JSON.parse(raw) as { permissions?: unknown; permissionsChosen?: unknown };
-    return resolveStoredPermissionLevel(parsed);
+    return JSON.parse(raw) as { permissions?: unknown; permissionsChosen?: unknown; blockedCommands?: unknown };
   } catch {
-    return resolveStoredPermissionLevel(undefined);
+    return {};
   }
+}
+
+function localPermissionMax(): string {
+  return resolveStoredPermissionLevel(localRunnerConfig());
+}
+
+function localExtraBlockedCommands(): string[] {
+  return parseExtraBlockedCommands(localRunnerConfig().blockedCommands);
 }
 
 export function createCliAdapter(
@@ -94,8 +102,9 @@ export function createCliAdapter(
             cwd: input.cwd,
             toolsRoot: join(tmpdir(), "viocode-cli-tools"),
             capabilities: { ...capabilities, permissionModeAuto },
+            extraBlockedCommands: localExtraBlockedCommands(),
           });
-          const child = spawn(spec.command, prepared.args, {
+          const child = spawn(prepared.spawnCommand, prepared.args, {
             cwd: input.cwd,
             env: prepared.env,
             stdio: ["ignore", "pipe", "pipe"],

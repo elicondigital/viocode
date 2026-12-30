@@ -61,4 +61,20 @@ describe("runner config files", () => {
     await writeFile(path.join(dir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:8787", permissions: "workspace" }));
     expect(permissionLevelFromConfig(loadRunnerConfig(dir))).toBe("full");
   });
+
+  it("loads, saves, and preserves extra blocked commands", async () => {
+    const { addBlockedCommand, extraBlockedCommandsFromConfig, removeBlockedCommand, savePermissionLevel } = await import("../src/config.js");
+    const dir = await mkdtemp(path.join(tmpdir(), "viocode-runner-blocked-"));
+    tempDirs.push(dir);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "config.json"), JSON.stringify({ server: "http://127.0.0.1:8787", allow: ["/tmp/Projects"] }));
+    expect(addBlockedCommand(dir, "zellij")).toEqual(["zellij"]);
+    expect(extraBlockedCommandsFromConfig(loadRunnerConfig(dir))).toEqual(["zellij"]);
+    savePermissionLevel(dir, "full");
+    expect(loadRunnerConfig(dir).blockedCommands).toEqual(["zellij"]);
+    expect(removeBlockedCommand(dir, "zellij")).toEqual([]);
+    expect(loadRunnerConfig(dir).blockedCommands).toBeUndefined();
+    expect(() => addBlockedCommand(dir, "npm")).toThrow(/cannot be blocked/);
+    expect(() => removeBlockedCommand(dir, "hc")).toThrow(/blocked by default/);
+  });
 });

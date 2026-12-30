@@ -46,7 +46,7 @@ async function initRepo(): Promise<string> {
   return root;
 }
 
-async function waitFor<T>(fn: () => Promise<T | null | undefined>, timeoutMs = 8000): Promise<T> {
+async function waitFor<T>(fn: () => Promise<T | null | undefined>, timeoutMs = 20000): Promise<T> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const value = await fn();

@@ -1,5 +1,6 @@
 import type { CliCapabilities } from "./cli-caps.js";
 import { conservativeCliCapabilities } from "./cli-caps.js";
+import { applyOpenCodeBlockedCommands, claudeBlockedCommandDenies, sessionBoundaryPrompt } from "./session-guard.js";
 
 export const PERMISSION_LEVELS = ["read", "workspace", "full"] as const;
 export type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
@@ -13,6 +14,8 @@ export interface CliPermissionOptions {
   cwdIsScratch?: boolean;
   hasGitToken?: boolean;
   capabilities?: CliCapabilities;
+  extraBlockedCommands?: string[];
+  pathEnv?: string;
 }
 
 const LEVEL_RANK: Record<PermissionLevel, number> = {
@@ -82,7 +85,7 @@ export function describePermissionLevel(level: PermissionLevel): string {
     return "Read files, inspect git history, search the web, and use ordinary read-only shell commands such as chained cat, grep, ls, cut, head, wc, git log, and cd. File edits, package installs, docker, push, and pull requests stay blocked.";
   }
   if (level === "full") {
-    return "Default card level. File edits, arbitrary shell including chains, pipes, cd, heredocs and temp files, package managers, test runners, docker, subagents, and the CLI's normal tools are allowed. Claude prefers auto mode. Codex uses danger-full-access so Docker works. OpenCode uses --auto. Push and opening a pull request still wait for Viocode approval. This level does not turn on Claude bypassPermissions.";
+    return "Default card level. File edits, arbitrary shell including chains, pipes, cd, heredocs and temp files, package managers, test runners, docker, built-in subagents, and the CLI's normal tools are allowed. Claude prefers auto mode. Codex uses danger-full-access so Docker works. OpenCode uses --auto. Push and opening a pull request still wait for Viocode approval. This level does not turn on Claude bypassPermissions. Detached session tools stay blocked. At this level that block is a guardrail, not a sandbox.";
   }
   return "Stricter local card level. Card work may edit files in the job worktree and run an allowlist of ordinary development commands. Chat stays at the read level. Push and opening a pull request stay behind Viocode approval when guardrails.yaml requires it.";
 }
@@ -275,6 +278,7 @@ export function permissionPromptSection(options: {
   level: PermissionLevel;
   envNames: string[];
   cwdIsScratch?: boolean;
+  extraBlockedCommands?: string[];
 }): string {
   const names = options.envNames.length > 0 ? options.envNames.join(", ") : "(none)";
   const lines = [
@@ -301,6 +305,7 @@ export function permissionPromptSection(options: {
   } else {
     lines.push("- This is card work at the stricter workspace level. Edit files in the job worktree and run ordinary development commands such as tests and typecheck. When the work is finished and the diff is ready, emit [[CARD:READY]] [[/CARD]] and ask the user to approve the push on the card.");
   }
+  lines.push("", sessionBoundaryPrompt(options.extraBlockedCommands));
   return lines.join("\n");
 }
 
@@ -387,7 +392,11 @@ export function claudeAllowedTools(level: PermissionLevel, capabilities?: CliCap
   return [...WORKSPACE_FILE_TOOLS, "WebSearch", "WebFetch", ...WORKSPACE_BASH].join(",");
 }
 
-export function claudeDisallowedTools(level: PermissionLevel = "full"): string {
+export function claudeDisallowedTools(
+  level: PermissionLevel = "full",
+  extraBlockedCommands: readonly string[] = [],
+  pathEnv = "",
+): string {
   const denies = [
     "Bash(git push *)",
     "Bash(git push)",
@@ -395,6 +404,7 @@ export function claudeDisallowedTools(level: PermissionLevel = "full"): string {
     "Bash(gh pr merge *)",
     "Bash(gh pr create)",
     ...SENSITIVE_PATH_DENIES,
+    ...claudeBlockedCommandDenies(extraBlockedCommands, pathEnv),
   ];
   if (level === "read") denies.push(...CHAT_WRITE_DENIES);
   return denies.join(",");
@@ -436,7 +446,7 @@ export function buildClaudeArgs(prompt: string, options: CliPermissionOptions): 
     args.push("--allowedTools", claudeAllowedTools(options.level, caps));
   }
   if (caps.disallowedTools) {
-    args.push("--disallowedTools", claudeDisallowedTools(options.level));
+    args.push("--disallowedTools", claudeDisallowedTools(options.level, options.extraBlockedCommands, options.pathEnv));
   }
   if (caps.settings) {
     args.push("--settings", claudeSettingsJson(options.level));
@@ -470,7 +480,11 @@ export function buildCodexArgs(prompt: string, options: CliPermissionOptions): s
   return args;
 }
 
-export function opencodePermissionJson(level: PermissionLevel): string {
+export function opencodePermissionJson(
+  level: PermissionLevel,
+  extraBlockedCommands: readonly string[] = [],
+  pathEnv = "",
+): string {
   if (level === "read") {
     return JSON.stringify({
       "*": "deny",
@@ -481,42 +495,50 @@ export function opencodePermissionJson(level: PermissionLevel): string {
       webfetch: "allow",
       websearch: "allow",
       edit: "deny",
-      bash: {
-        "*": "deny",
-        "viocode-github *": "allow",
-        "viocode-bitbucket *": "allow",
-        "gh auth status": "allow",
-        "gh repo view *": "allow",
-        "gh repo list *": "allow",
-        "git status *": "allow",
-        "git diff *": "allow",
-        "git log *": "allow",
-        "git show *": "allow",
-        "git rev-parse *": "allow",
-        "ls *": "allow",
-        ls: "allow",
-        pwd: "allow",
-        "cat *": "allow",
-        "grep *": "allow",
-        "head *": "allow",
-        "tail *": "allow",
-        "wc *": "allow",
-        "cut *": "allow",
-        "cd *": "allow",
-      },
+      bash: applyOpenCodeBlockedCommands(
+        {
+          "*": "deny",
+          "viocode-github *": "allow",
+          "viocode-bitbucket *": "allow",
+          "gh auth status": "allow",
+          "gh repo view *": "allow",
+          "gh repo list *": "allow",
+          "git status *": "allow",
+          "git diff *": "allow",
+          "git log *": "allow",
+          "git show *": "allow",
+          "git rev-parse *": "allow",
+          "ls *": "allow",
+          ls: "allow",
+          pwd: "allow",
+          "cat *": "allow",
+          "grep *": "allow",
+          "head *": "allow",
+          "tail *": "allow",
+          "wc *": "allow",
+          "cut *": "allow",
+          "cd *": "allow",
+        },
+        extraBlockedCommands,
+        pathEnv,
+      ),
     });
   }
   if (level === "full") {
     return JSON.stringify({
       edit: "allow",
-      bash: {
-        "*": "allow",
-        "git push *": "deny",
-        "git push": "deny",
-        "gh pr create *": "deny",
-        "gh pr create": "deny",
-        "gh pr merge *": "deny",
-      },
+      bash: applyOpenCodeBlockedCommands(
+        {
+          "*": "allow",
+          "git push *": "deny",
+          "git push": "deny",
+          "gh pr create *": "deny",
+          "gh pr create": "deny",
+          "gh pr merge *": "deny",
+        },
+        extraBlockedCommands,
+        pathEnv,
+      ),
     });
   }
   const bash: Record<string, string> = { "*": "deny" };
@@ -535,7 +557,7 @@ export function opencodePermissionJson(level: PermissionLevel): string {
     edit: "allow",
     webfetch: "allow",
     websearch: "allow",
-    bash,
+    bash: applyOpenCodeBlockedCommands(bash, extraBlockedCommands, pathEnv),
   });
 }
 
